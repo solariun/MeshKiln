@@ -1,6 +1,8 @@
 // The queue and the HTTP API against a stand-in engine. SPDX-License-Identifier: MIT
 #include "Check.h"
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <functional>

@@ -12,14 +12,23 @@ static void onSignal(int) { if (server) server->stop(); }
 int main(int argc, char** argv) {
     std::string ini = "meshkiln.ini";
     bool check = false;
+    mk::Values set;
+    std::string get;
     for (int i = 1; i < argc; ++i) {
         if ((!std::strcmp(argv[i], "-c") || !std::strcmp(argv[i], "--config")) && i + 1 < argc) ini = argv[++i];
         else if (!std::strcmp(argv[i], "--check")) check = true;
+        else if (!std::strcmp(argv[i], "--get") && i + 1 < argc) get = argv[++i];
+        else if (!std::strcmp(argv[i], "--set") && i + 1 < argc && std::strchr(argv[i + 1], '=')) {
+            const std::string s = argv[++i];
+            set[s.substr(0, s.find('='))] = s.substr(s.find('=') + 1);
+        }
         else if (!std::strcmp(argv[i], "--version")) { std::printf("meshkiln %s\n", MESHKILN_VERSION); return 0; }
         else {
-            std::fprintf(stderr, "usage: meshkiln [-c FILE.ini] [--check] [--version]\n"
+            std::fprintf(stderr, "usage: meshkiln [-c FILE.ini] [--check] [--get KEY] [--set KEY=VALUE]... [--version]\n"
                                  "  -c FILE   settings (meshkiln.ini here; made with explained defaults if missing)\n"
-                                 "  --check   report problems in the settings and the engine, then stop\n");
+                                 "  --check   report problems in the settings and the engine, then stop\n"
+                                 "  --get     print one setting, such as engine.models\n"
+                                 "  --set     change settings in the file, all of them or none, then stop\n");
             return 2;
         }
     }
@@ -31,6 +40,18 @@ int main(int argc, char** argv) {
     std::vector<inix::Problem> p;
     if (!settings.load(p)) { std::fprintf(stderr, "Cannot read or create %s\n", ini.c_str()); return 1; }
     for (size_t i = 0; i < p.size(); ++i) std::fprintf(stderr, "%s:%d: %s\n", ini.c_str(), p[i].line, p[i].message.c_str());
+    if (!get.empty()) {
+        const inix::Param* q = mk::schema().find(get);
+        if (!q || q->type() == inix::Secret) { std::fprintf(stderr, "There is no setting called %s to show.\n", get.c_str()); return 1; }
+        std::printf("%s\n", settings.get(get).c_str());
+        return 0;
+    }
+    if (!set.empty()) {
+        p.clear();
+        const bool ok = settings.change(set, p);
+        for (size_t i = 0; i < p.size(); ++i) std::fprintf(stderr, "%s: %s\n", p[i].key.c_str(), p[i].message.c_str());
+        return ok ? 0 : 1;
+    }
     const std::vector<std::string> faults = mk::engineFaults(settings.all());
     for (size_t i = 0; i < faults.size(); ++i) std::fprintf(stderr, "%s\n", faults[i].c_str());
     if (check) { if (p.empty() && faults.empty()) std::printf("All is well.\n"); return p.empty() && faults.empty() ? 0 : 1; }

@@ -11,6 +11,8 @@ in `docs/API.md`.
 - A new parameter is one entry in `src/Params.cpp`: label, help, group, effect, limits. The page,
   the settings screens, the INI notes and the checks follow from it. It then needs one use, usually
   in `Queue::engineCommand` or `finishCommand`.
+- `install_linux.sh` is tested by `tests/test_install.sh` with stand-ins, and for real by
+  `.github/workflows/linux.yml` on Ubuntu. It must stay safe to run twice.
 - `make UPDATE=0 all test` before calling anything done. The tests use `tests/fake-engine.sh`; a
   real run takes about 15 minutes on an M2.
 - Update `spec.md` (changelog, decisions, evidence, open points) and `README.md` with every change.

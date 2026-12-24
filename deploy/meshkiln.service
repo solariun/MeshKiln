@@ -1,21 +1,23 @@
+# A template: install_linux.sh fills in @DIR@, @USER@ and @GROUPS@.
 [Unit]
 Description=MeshKiln, pictures to printable STL
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=meshkiln
-WorkingDirectory=/opt/meshkiln
-ExecStart=/opt/meshkiln/bin/meshkiln -c /opt/meshkiln/meshkiln.ini
-Environment=MESHKILN_HOST=0.0.0.0
+User=@USER@
+SupplementaryGroups=@GROUPS@
+WorkingDirectory=@DIR@
+ExecStart=@DIR@/bin/meshkiln -c @DIR@/meshkiln.ini
 Restart=on-failure
 # A model in progress goes back to the front of the queue and starts again.
 KillMode=mixed
 TimeoutStopSec=20
+# It may read the system and write only in its own folder.
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=/opt/meshkiln
-ProtectHome=true
+ProtectHome=read-only
+ReadWritePaths=@DIR@
 PrivateTmp=true
 
 [Install]

@@ -7,6 +7,7 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 
 | Date | Change |
 |---|---|
+| 2026-12-24 | **`install_linux.sh`** ("download Q4 and Q8 and also add all the files for that, make the q4 enabled"): D15, E7, the service template, `--get` and `--set`, a Linux build on GitHub. |
 | 2026-12-24 | **Several models at the same time** (D13, E6) and **the AI model page** (D14), both asked for. `running` in `GET /api/jobs` is now a list. Progress positions with color follow E5. |
 | 2026-12-24 | **First real run with color through the page** measured (E5); P6 closed. |
 | 2026-12-24 | **Settings as graphical panels** ("a full graphical interface to show each parameter on section internal panels, a graphical element for each item", "a panel that explains each one"): groups, effects and icons for all 60 parameters; folder picker. The work is in INIx (its D12, D13). |
@@ -31,6 +32,7 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 | D12 | **Own name, look and pictures.** The layout follows the screenshot given; no name, art or text of the service in it is used. |
 | D13 | **`queue.concurrent` (1 to 8, default 1) models are made at the same time**, each in its own engine process with its own weights in memory. The default stays 1 because two would not fit well in 16 GB and share one graphics card. Lowering it stops nobody. |
 | D14 | **The weights are explained and linked, not downloaded, by the page**: `src/Weights.cpp` is the one list of files, types and links. Downloading stays with `tools/get-models.sh`, on the server. |
+| D15 | **The Linux installer gets q4 and q8 and turns on q4**; a second run keeps a later choice. It builds as the normal user and uses root only for packages and the service. NVIDIA uses CUDA if its toolkit is there, else Vulkan. It never touches the firewall. The default elsewhere stays q8. |
 
 ## 1. Requirements
 
@@ -43,7 +45,7 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 | R5 | Every parameter managed graphically, in sections, with an explanation | done, E4 |
 | R7 | Several requests at once, number set by INI | done, E2, E6 |
 | R8 | Links to the model files and an explanation of the types | done, E4 |
-| R6 | Runs on a Linux server for the network | written, not tried: P1 |
+| R6 | Runs on a Linux server for the network | installer written, tested with stand-ins (E7): P1 |
 
 ## 2. Parts
 
@@ -57,7 +59,7 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 | `engine/` | the finishing program: closing, solid remesh, simplifying |
 | `web/` | the page and the WebGL viewer, compiled into the program |
 | `tests/` | checks, and `fake-engine.sh`, a stand-in for the engine |
-| `tools/get-models.sh`, `deploy/` | weights; Linux service |
+| `install_linux.sh`, `deploy/`, `tools/get-models.sh` | Linux installer; its service and guide; weights |
 | `external/` | trellis.cpp and INIx |
 
 ## 3. Evidence
@@ -72,12 +74,13 @@ All on macOS, Apple M2, 16 GB, 2026-12-24.
 | E4 | Page and settings | by hand, stand-in engine: 1440, 1200 and 375 px, light and dark |
 | E5 | Whole path with color, sent through the page | the same picture, 512, 12 steps: 1257 s; STL in one piece, 188,258 triangles, no open or bad edges, 76.1 cm3 at 100 mm; colored GLB shown in the viewer |
 | E6 | Three at the same time, two waiting, with expected times | page, by hand, stand-in engine |
+| E7 | The installer: q4 on, both types, shared files once, second run, uninstall, card detection | `test_install`, 20 checks on macOS with stand-ins for apt, systemd, git, make and curl |
 
 ## 4. Open
 
 | # | Point |
 |---|---|
-| P1 | Never built or run on Linux. `deploy/` is written from documentation. |
+| P1 | Never built or run on Linux yet. `.github/workflows/linux.yml` does it on Ubuntu 24.04 once pushed, without a graphics card and without making a model. Package names for Ubuntu, Debian, Fedora and Arch were looked up, those for openSUSE were not. |
 | P2 | Detail 1024 and 1536, and several sides, have not been run with the real engine; only their commands were checked. |
 | P3 | Creases of a solid model are slightly rough when seen very close. A light smoothing after the remesh may help. |
 | P4 | A base is a second piece overlapping the model, so "Pieces" says 2. Slicers join them; a real union would be cleaner. |

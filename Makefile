@@ -7,7 +7,7 @@
 #  make models     downloads the weights: WEIGHTS=q8 (default, 9 GB), q4 or f16
 #  make run        the server, with ./meshkiln.ini
 #  make test       every tests/test_*.cpp
-#  make install    under $(PREFIX): see deploy/README.md for a Linux service
+#  make install    under $(PREFIX); for a Linux service use ./install_linux.sh
 #  Variables: CXX, CXXFLAGS, PREFIX, JOBS, UPDATE=0 (leave the submodules alone),
 #             ENGINE_FLAGS, e.g. -DGGML_CUDA=ON or -DGGML_VULKAN=ON (Linux)
 # ============================================================================
@@ -62,8 +62,8 @@ models:
 	sh tools/get-models.sh $(WEIGHTS) models
 run: bin/meshkiln
 	./bin/meshkiln
-test: $(TESTS)
-	@set -e; for t in $(TESTS); do $$t; done
+test: $(TESTS) bin/meshkiln
+	@set -e; for t in $(TESTS); do $$t; done; sh tests/test_install.sh
 install: bin/meshkiln
 	install -d $(PREFIX)/bin
 	install -m 755 bin/meshkiln $(PREFIX)/bin/

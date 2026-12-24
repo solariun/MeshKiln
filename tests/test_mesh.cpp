@@ -1,5 +1,7 @@
 // Placing, measuring, writing and reading models. SPDX-License-Identifier: MIT
 #include "Check.h"
+#include <algorithm>
+#include <cstdlib>
 #include <cmath>
 #include <cstdio>
 #include <cstring>

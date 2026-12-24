@@ -1,0 +1,36 @@
+# Runs the real installer on a clean Ubuntu: packages, server, engine, settings and service.
+# The machine has no graphics card, so no model is made here.
+name: Linux
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install, without the 15 GB of weights
+        run: ./install_linux.sh --yes --backend vulkan --no-weights
+      - name: Tests
+        run: make UPDATE=0 test && make -C external/INIx test
+      - name: The engine starts
+        run: ldd build/engine/trellis-cli && ./build/engine/trellis-cli --help | head -5
+      - name: One weight file downloads and matches its checksum
+        run: sh tools/get-models.sh q4 /tmp/weights ss_dec | tee /dev/stderr | grep -q 'checksum matches'
+      - name: The service answers, with q4 turned on
+        run: |
+          systemctl is-active meshkiln
+          curl -fs http://127.0.0.1:8080/api/info
+          test "$(./bin/meshkiln --get engine.models)" = models-q4
+          curl -fs http://127.0.0.1:8080/ | grep -q '<title>'
+      - name: Uninstall
+        run: ./install_linux.sh --uninstall && ! systemctl is-active meshkiln
+      - if: failure()
+        run: sudo journalctl -u meshkiln -n 50 --no-pager || true

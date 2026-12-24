@@ -31,7 +31,18 @@ make run
 Open http://localhost:8080/. The first command takes a while: it builds the engine and downloads
 9.4 GB of weights, checking each file.
 
-For a Linux server on your network, see [deploy/README.md](deploy/README.md).
+## Install on Linux
+
+On Ubuntu 24.04 or Debian 12 and later, Fedora, Arch or openSUSE, with about 25 GB of free disk:
+
+```bash
+git clone --recursive https://github.com/solariun/MeshKiln && cd MeshKiln && ./install_linux.sh
+```
+
+It installs what is needed, builds for your graphics card, downloads the q4 and q8 weights, turns
+on **q4**, and starts a service that everyone on your network can open on port 8080. Switch to q8
+with `./install_linux.sh --use q8` or on the Settings page. Options, uninstalling and trouble:
+[deploy/README.md](deploy/README.md).
 
 ## Good pictures
 
@@ -58,7 +69,8 @@ by hand; the page notices. The most asked for:
 | `[server] host` | who can reach it: this computer or the network. Also `MESHKILN_HOST` |
 | `[access] password` | none: anyone who can open the page may change most settings |
 
-`bin/meshkiln -c OTHER.ini` uses another file. `bin/meshkiln --check` lists problems and stops.
+`bin/meshkiln -c OTHER.ini` uses another file. `bin/meshkiln --check` lists problems and stops;
+`--get KEY` and `--set KEY=VALUE` read and change the file from a script.
 
 There is no encryption and there are no accounts. Keep it on a network you trust.
 
@@ -69,7 +81,7 @@ There is no encryption and there are no accounts. Keep it on a network you trust
 | `make` | the server |
 | `make engine` | the engine and the finishing program; `ENGINE_FLAGS=-DGGML_CUDA=ON` on Linux |
 | `make models WEIGHTS=q8` | weights; `q4` is smaller, `f16` larger; see the AI model page |
-| `make test` | 92 checks, with a stand-in engine |
+| `make test` | 112 checks, with a stand-in engine |
 
 Submodules update by themselves; `UPDATE=0` leaves them alone.
 

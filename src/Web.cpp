@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "Web.h"
 
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <unistd.h>
 
