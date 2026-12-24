@@ -9,14 +9,8 @@
 #include <stdint.h>
 #include <unordered_map>
 
+#include "Stb.h"
 #include "Util.h"
-
-extern "C" {
-unsigned char* stbi_load(const char*, int*, int*, int*, int);
-int stbi_info_from_memory(const unsigned char*, int, int*, int*, int*);
-void stbi_image_free(void*);
-int stbi_write_png(const char*, int, int, int, const void*, int);
-}
 
 namespace mk {
 
@@ -27,9 +21,12 @@ struct View { const char* p; size_t count, stride; int comp; };
 
 // One accessor of a GLB, checked against the binary chunk.
 bool viewOf(const Json& doc, const char* bin, size_t binSize, int index, int width, View& out) {
+    if (index < 0) return false;
     const Json& a = doc.get("accessors").at((size_t)index);
-    const Json& b = doc.get("bufferViews").at((size_t)a.get("bufferView").asNumber(-1));
-    if (index < 0 || !a.isObject() || !b.isObject() || b.get("buffer").asNumber() != 0) return false;
+    const double view = a.get("bufferView").asNumber(-1);
+    if (!(view >= 0 && view < 1e6)) return false;
+    const Json& b = doc.get("bufferViews").at((size_t)view);
+    if (!a.isObject() || !b.isObject() || b.get("buffer").asNumber() != 0) return false;
     out.comp = (int)a.get("componentType").asNumber();
     const size_t unit = out.comp == 5126 || out.comp == 5125 ? 4 : out.comp == 5123 ? 2 : out.comp == 5121 ? 1 : 0;
     const double count = a.get("count").asNumber(-1), off = b.get("byteOffset").asNumber() + a.get("byteOffset").asNumber();
@@ -336,11 +333,10 @@ std::string objText(const Mesh& m) {
 }
 
 bool loadTexture(const std::string& path, Texture& t) {
-    int n;
-    unsigned char* p = stbi_load(path.c_str(), &t.w, &t.h, &n, 4);
+    unsigned char* p = pictureLoad(path.c_str(), t.w, t.h);
     if (!p) return false;
     t.rgba.assign(p, p + (size_t)t.w * (size_t)t.h * 4);
-    stbi_image_free(p);
+    pictureFree(p);
     return true;
 }
 
@@ -348,8 +344,7 @@ bool pictureInfo(const std::string& d, std::string& ext, int& w, int& h) {
     if (d.size() > 8 && std::memcmp(d.data(), "\x89PNG\r\n\x1a\n", 8) == 0) ext = "png";
     else if (d.size() > 3 && (unsigned char)d[0] == 0xFF && (unsigned char)d[1] == 0xD8) ext = "jpg";
     else return false;
-    int n;
-    return d.size() < 0x7FFFFFFF && stbi_info_from_memory((const unsigned char*)d.data(), (int)d.size(), &w, &h, &n) != 0;
+    return d.size() < 0x7FFFFFFF && pictureSize((const unsigned char*)d.data(), (int)d.size(), w, h);
 }
 
 // A small software renderer: three-quarter view, smooth shading, 2x2 samples.
@@ -433,7 +428,7 @@ bool writeThumbnail(const std::string& path, const Mesh& m, const Texture* tex, 
         for (int c = 0; c < 3; ++c) o[c] = (unsigned char)(s[3] > 0 ? 255 * s[c] / s[3] + 0.5f : 0);
         o[3] = (unsigned char)(255 * s[3] / 4 + 0.5f);
     }
-    return stbi_write_png(path.c_str(), size, size, 4, &out[0], size * 4) != 0;
+    return pictureWritePng(path.c_str(), size, size, &out[0]);
 }
 
 }  // namespace mk

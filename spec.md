@@ -7,6 +7,7 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 
 | Date | Change |
 |---|---|
+| 2026-12-24 | **Crash on Linux fixed**: the thumbnail of every finished model called `stbi_write_png` with a parameter missing, because the engine's copy of stb has one more and `Mesh.cpp` declared it by hand. All stb calls now go through `src/Stb.h`. |
 | 2026-12-24 | **`install_linux.sh`** ("download Q4 and Q8 and also add all the files for that, make the q4 enabled"): D15, E7, the service template, `--get` and `--set`, a Linux build on GitHub. |
 | 2026-12-24 | **Several models at the same time** (D13, E6) and **the AI model page** (D14), both asked for. `running` in `GET /api/jobs` is now a list. Progress positions with color follow E5. |
 | 2026-12-24 | **First real run with color through the page** measured (E5); P6 closed. |

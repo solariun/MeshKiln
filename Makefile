@@ -49,7 +49,7 @@ build/obj/Web.o: build/gen/Assets.h
 build/obj/%.o: src/%.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
-build/obj/stb.o: src/stb.cpp
+build/obj/stb.o: src/stb.cpp src/Stb.h
 	@mkdir -p $(@D)
 	$(CXX) -std=c++11 -O2 -w -isystem $(TRELLIS)/thirdparty/stb -c $< -o $@
 build/test_%: tests/test_%.cpp $(OBJS) $(LIBINIX)
