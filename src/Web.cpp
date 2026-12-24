@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: MIT
+#include "Web.h"
+
+#include <cstdlib>
+#include <unistd.h>
+
+#include "Assets.h"
+#include "Util.h"
+
+using inix::Request;
+using inix::Response;
+
+namespace mk {
+
+namespace {
+const char* const kSides[] = {"front", "right", "back", "left"};
+
+Response done(const Json& j = Json::object()) { return Response::json(j); }
+bool same(const std::string& a, const std::string& b) {   // time does not tell how much matched
+    unsigned d = (unsigned)(a.size() ^ b.size());
+    for (size_t i = 0; i < a.size(); ++i) d |= (unsigned)((unsigned char)a[i] ^ (unsigned char)(b.empty() ? 0 : b[i % b.size()]));
+    return d == 0;
+}
+// "Some name.stl" as a download, whatever letters it has (RFC 6266).
+std::string attachment(const std::string& name, const std::string& ext) {
+    std::string e;
+    const std::string n = name + ext;
+    for (size_t i = 0; i < n.size(); ++i) {
+        char b[4];
+        if (std::isalnum((unsigned char)n[i]) || n[i] == '.' || n[i] == '-' || n[i] == '_') e += n[i];
+        else { std::snprintf(b, sizeof b, "%%%02X", (unsigned char)n[i]); e += b; }
+    }
+    return "attachment; filename=\"" + slug(name) + ext + "\"; filename*=UTF-8''" + e;
+}
+// Splits /api/models/ID/kind after the prefix.
+void tail(const std::string& path, const std::string& prefix, std::string& id, std::string& kind) {
+    std::string t = path.size() > prefix.size() ? path.substr(prefix.size() + 1) : "";
+    const size_t s = t.rfind('/');
+    id = t.substr(0, s);
+    kind = s == std::string::npos ? "" : t.substr(s + 1);
+}
+}  // namespace
+
+std::vector<std::string> engineFaults(const Values& v) {
+    std::vector<std::string> f;
+    if (access(text(v, "engine.program").c_str(), X_OK) != 0) f.push_back("The engine is not built. On the server, run: make engine");
+    else if (access(text(v, "engine.finisher").c_str(), X_OK) != 0) f.push_back("The finishing program is not built. On the server, run: make engine");
+    const std::string dir = text(v, "engine.models") + "/";
+    std::vector<std::string> need;
+    need.push_back("dinov3"); need.push_back("ss_flow"); need.push_back("ss_dec"); need.push_back("shape_flow_512"); need.push_back("shape_dec");
+    std::string missing;
+    for (size_t i = 0; i < need.size(); ++i) if (!exists(dir + need[i] + ".gguf")) missing += (missing.empty() ? "" : ", ") + need[i] + ".gguf";
+    if (!missing.empty()) f.push_back("Weights are missing: " + missing + ". On the server, run: make models");
+    return f;
+}
+
+Web::Web(Settings& s, Queue& q, Library& l) : settings_(s), queue_(q), library_(l), editor_(s, "/api/settings") {
+    editor_.browse(true);   // the path settings are "local", so only the server itself can list folders
+    editor_.lock([this](const inix::Param& p, const Request& r) -> std::string {
+        if (p.hasTag("local") && !r.local()) return "Change this on the server itself, or in " + settings_.path() + ".";
+        return admin(r) ? "" : "Enter the settings password to change this.";
+    });
+}
+
+size_t Web::bodyLimit(Settings& s, const Request& r) {
+    if (r.path == "/api/jobs") return (size_t)s.integer("server.upload_mb") * 4 * (1u << 20) + (1u << 16);
+    if (r.path == "/api/models") return 300u << 20;
+    return 1u << 20;
+}
+
+bool Web::admin(const Request& r) const {
+    const std::string p = settings_.get("access.password");
+    return p.empty() || same(r.header("x-password"), p);
+}
+
+Response Web::info(const Request& r) const {
+    const Values v = settings_.all();
+    Json j = Json::object(), f = Json::array(), view = Json::object();
+    const std::vector<std::string> faults = engineFaults(v);
+    for (size_t i = 0; i < faults.size(); ++i) f.push(faults[i]);
+    for (Values::const_iterator i = v.begin(); i != v.end(); ++i) if (startsWith(i->first, "view.")) view.set(i->first.substr(5), i->second);
+    const std::string dir = text(v, "engine.models") + "/";
+    j.set("name", "MeshKiln").set("version", MESHKILN_VERSION).set("faults", f).set("view", view);
+    j.set("high_detail", exists(dir + "shape_flow_1024.gguf"));
+    j.set("color", exists(dir + "tex_flow_512.gguf") && exists(dir + "tex_dec.gguf"));
+    j.set("neural_background", exists(dir + "birefnet.gguf"));
+    j.set("password", !text(v, "access.password").empty()).set("admin", admin(r)).set("anyone_deletes", on(v, "access.anyone_deletes"));
+    j.set("upload_mb", integer(v, "server.upload_mb")).set("free_gb", (double)(freeBytes(text(v, "folders.converted")) >> 20) / 1024);
+    return done(j);
+}
+
+Response Web::jobs(const Request& r) {
+    const std::string owner = cleanText(r.header("x-browser"), 64);
+    std::string id, kind, err;
+    tail(r.path, "/api/jobs", id, kind);
+    if (id.empty() && r.method == "GET") return done(queue_.list(owner));
+    if (id.empty() && r.method == "POST") {
+        std::vector<inix::Part> parts;
+        if (!r.parts(parts)) return Response::error(400, "Send the request as a form with a picture called front.");
+        Values v;
+        std::vector<Picture> pics;
+        std::string name, by;
+        const size_t limit = (size_t)settings_.integer("server.upload_mb") << 20;
+        for (size_t k = 0; k < 4; ++k) for (size_t i = 0; i < parts.size(); ++i) {
+            if (parts[i].name != kSides[k] || parts[i].data.empty()) continue;
+            if (!pics.empty() && pics.back().side == kSides[k]) return Response::error(400, std::string("There are two pictures of the ") + kSides[k] + ".");
+            Picture p;
+            int w = 0, h = 0;
+            p.side = kSides[k];
+            p.data = parts[i].data;
+            if (p.data.size() > limit) return Response::error(413, "The " + p.side + " picture is larger than " + num((double)(limit >> 20)) + " MB.");
+            if (!pictureInfo(p.data, p.ext, w, h)) return Response::error(415, "The " + p.side + " picture is not a PNG or JPEG.");
+            if (w < 64 || h < 64) return Response::error(422, "The " + p.side + " picture is too small. Use at least 64 by 64, better 512 or more.");
+            if ((double)w * h > 64e6) return Response::error(422, "The " + p.side + " picture has more than 64 million pixels. Make it smaller.");
+            pics.push_back(p);
+            if (k == 0 && name.empty()) { name = parts[i].file; name = name.substr(0, name.rfind('.')); }
+        }
+        if (pics.empty() || pics[0].side != "front") return Response::error(422, "Add a picture of the front first.");
+        for (size_t i = 0; i < parts.size(); ++i) {
+            if (parts[i].name == "name" && !cleanText(parts[i].data, 80).empty()) name = parts[i].data;
+            else if (parts[i].name == "by") by = parts[i].data;
+            else if (parts[i].name.find('.') != std::string::npos) v[parts[i].name] = parts[i].data;
+        }
+        name = cleanText(name, 80);
+        const std::vector<std::string> faults = engineFaults(settings_.all());
+        if (!faults.empty()) return Response::error(503, faults[0]);
+        const std::string dir = settings_.get("engine.models") + "/";
+        if (v.count("shape.resolution") && v["shape.resolution"] != "512" && !exists(dir + "shape_flow_1024.gguf"))
+            return Response::error(503, "Detail above 512 needs shape_flow_1024.gguf. On the server, run: make models");
+        if (v.count("texture.enabled") && v["texture.enabled"] == "on" && !exists(dir + "tex_dec.gguf"))
+            return Response::error(503, "Color needs tex_dec.gguf and tex_flow_512.gguf. On the server, run: make models");
+        id = queue_.add(name.empty() ? "Model" : name, cleanText(by, 40), owner, v, pics, err);
+        if (id.empty()) return Response::error(422, err);
+        Json j = Json::object();
+        return Response::json(j.set("id", id), 202);
+    }
+    if (r.method == "DELETE" && kind.empty()) return queue_.cancel(id, owner, !settings_.get("access.password").empty() ? admin(r) : r.local(), err) ? done() : Response::error(403, err);
+    if (r.method == "POST" && kind == "first") {
+        if (!(settings_.get("access.password").empty() ? r.local() : admin(r))) return Response::error(403, "Only the person running the server can move requests ahead.");
+        return queue_.toFront(id, err) ? done() : Response::error(404, err);
+    }
+    if (r.method == "GET" && kind == "log") {
+        Response a;
+        return queue_.log(id, a.body) ? a : Response::error(404, "There is no log for that request.");
+    }
+    return Response::error(404, "There is nothing here.");
+}
+
+Response Web::models(const Request& r) {
+    std::string id, kind, err;
+    tail(r.path, "/api/models", id, kind);
+    const bool may = settings_.on("access.anyone_deletes") || (settings_.get("access.password").empty() ? r.local() : admin(r));
+    if (id.empty() && r.method == "GET") {
+        const int page = std::atoi(r.param("page", "1").c_str()), per = std::atoi(r.param("per", "24").c_str());
+        return done(library_.list(cleanText(r.param("q"), 100), r.param("filter"), r.param("sort"), (size_t)std::max(1, page), (size_t)std::min(200, std::max(1, per))));
+    }
+    if (id.empty() && r.method == "POST") {
+        id = library_.import(cleanText(r.param("name", "Model"), 80), r.body, err);
+        Json j = Json::object();
+        return id.empty() ? Response::error(422, err) : Response::json(j.set("id", id), 201);
+    }
+    const Json info = library_.info(id);
+    if (!info.isObject()) return Response::error(404, "That model is not here any more.");
+    const std::string title = info.get("title").asString();
+    if (r.method == "GET" && kind.empty()) return done(info);
+    if (r.method == "GET" && (kind == "stl" || kind == "glb" || kind == "thumb" || kind == "source")) {
+        Response a;
+        a.file = library_.file(id, kind);
+        if (a.file.empty()) return Response::error(404, "This model has no such file.");
+        a.type = inix::mimeOf(a.file);
+        if (r.query.count("download")) a.headers["Content-Disposition"] = attachment(title, a.file.substr(a.file.rfind('.')));
+        if (r.query.count("v")) a.headers["Cache-Control"] = "private, max-age=31536000, immutable";   // v changes with the file
+        return a;
+    }
+    if (r.method == "GET" && kind == "obj") {
+        Mesh m;
+        if (!loadStl(library_.file(id, "stl"), m, err)) return Response::error(500, err);
+        Response a;
+        a.type = "model/obj";
+        a.body = objText(m);
+        a.headers["Content-Disposition"] = attachment(title, ".obj");
+        return a;
+    }
+    if (!may) return Response::error(403, "Changing finished models is turned off on this server.");
+    if (r.method == "DELETE" && kind.empty()) return library_.remove(id, err) ? done() : Response::error(500, err);
+    if (r.method == "POST" && (kind == "rename" || kind == "print")) {
+        Json in;
+        if (!Json::parse(r.body, in) || !in.isObject()) return Response::error(400, "Expected a JSON object.");
+        if (kind == "rename") return library_.rename(id, cleanText(in.get("title").asString(), 80), err) ? done(library_.info(id)) : Response::error(422, err);
+        Values v;
+        for (size_t i = 0; i < in.members().size(); ++i) v[in.members()[i].first] = in.members()[i].second.asText();
+        return library_.resize(id, v, err) ? done(library_.info(id)) : Response::error(422, err);
+    }
+    return Response::error(404, "There is nothing here.");
+}
+
+Response Web::answer(const Request& r) {
+    if (r.method == "GET" || r.method == "HEAD") {
+        if (r.path == "/") return Response::asset(asset_index_html, asset_index_html_size, "text/html; charset=utf-8");
+        if (r.path == "/app.js") return Response::asset(asset_app_js, asset_app_js_size, inix::mimeOf(r.path));
+        if (r.path == "/viewer.js") return Response::asset(asset_viewer_js, asset_viewer_js_size, inix::mimeOf(r.path));
+        if (r.path == "/style.css") return Response::asset(asset_style_css, asset_style_css_size, inix::mimeOf(r.path));
+        if (r.path == "/icon.svg") return Response::asset(asset_icon_svg, asset_icon_svg_size, inix::mimeOf(r.path));
+        if (r.path == "/inix-editor.js") return inix::Editor::script();
+        if (r.path == "/inix-editor.css") return inix::Editor::style();
+        if (r.path == "/api/info") return info(r);
+    }
+    if (editor_.owns(r)) return editor_.answer(r);
+    if (r.path == "/api/jobs" || startsWith(r.path, "/api/jobs/")) return jobs(r);
+    if (r.path == "/api/models" || startsWith(r.path, "/api/models/")) return models(r);
+    return Response::error(404, "There is nothing here.");
+}
+
+}  // namespace mk

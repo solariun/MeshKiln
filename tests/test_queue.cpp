@@ -1,0 +1,174 @@
+// The queue and the HTTP API against a stand-in engine. SPDX-License-Identifier: MIT
+#include "Check.h"
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <thread>
+#include <unistd.h>
+#include "Util.h"
+#include "Web.h"
+using namespace mk;
+
+static bool waitFor(const std::function<bool()>& f, int ms = 8000) {
+    for (int i = 0; i < ms / 20; ++i) { if (f()) return true; std::this_thread::sleep_for(std::chrono::milliseconds(20)); }
+    return false;
+}
+static std::string cube() {   // a unit cube as a GLB
+    const float p[24] = {0,0,0, 1,0,0, 0,1,0, 1,1,0, 0,0,1, 1,0,1, 0,1,1, 1,1,1};
+    const unsigned t[36] = {0,2,1, 1,2,3, 4,5,6, 5,7,6, 0,1,4, 1,5,4, 2,6,3, 3,6,7, 0,4,2, 2,4,6, 1,3,5, 3,7,5};
+    std::string js = "{\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":8},{\"bufferView\":1,\"componentType\":5125,\"count\":36}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":96},{\"buffer\":0,\"byteOffset\":96,\"byteLength\":144}]}";
+    while (js.size() % 4) js += ' ';
+    const unsigned jl = (unsigned)js.size(), bl = 240, total = 28 + jl + bl;
+    std::string g("glTF\2\0\0\0", 8);
+    return g.append((const char*)&total, 4).append((const char*)&jl, 4).append("JSON").append(js).append((const char*)&bl, 4).append("BIN\0", 4).append((const char*)p, 96).append((const char*)t, 144);
+}
+
+struct Client {
+    Web& web; std::string browser, password; bool far;
+    inix::Response ask(const std::string& method, const std::string& path, const std::string& body = "", const std::string& type = "") {
+        inix::Request r;
+        r.method = method; r.body = body; r.peer = far ? "192.168.1.9" : "127.0.0.1";
+        const size_t q = path.find('?');
+        r.path = path.substr(0, q);
+        if (q != std::string::npos) { const std::string s = path.substr(q + 1); r.query[s.substr(0, s.find('='))] = s.find('=') == std::string::npos ? "" : s.substr(s.find('=') + 1); }
+        r.headers["x-browser"] = browser; r.headers["x-password"] = password; r.headers["content-type"] = type;
+        return web.answer(r);
+    }
+    Json get(const std::string& path) { Json j; Json::parse(ask("GET", path).body, j); return j; }
+    inix::Response send(const std::string& name, const std::string& pic, const std::string& extra = "", const std::string& value = "", const std::string& side = "") {
+        std::string b = "--B\r\nContent-Disposition: form-data; name=\"front\"; filename=\"f.png\"\r\n\r\n" + pic + "\r\n--B\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\n" + name;
+        if (!side.empty()) b += "\r\n--B\r\nContent-Disposition: form-data; name=\"" + side + "\"; filename=\"s.png\"\r\n\r\n" + pic;
+        if (!extra.empty()) b += "\r\n--B\r\nContent-Disposition: form-data; name=\"" + extra + "\"\r\n\r\n" + value;
+        return ask("POST", "/api/jobs", b + "\r\n--B--\r\n", "multipart/form-data; boundary=B");
+    }
+};
+static std::string idOf(const inix::Response& r) { Json j; Json::parse(r.body, j); return j.get("id").asString(); }
+
+int main() {
+    char tmp[] = "/tmp/meshkiln-test-XXXXXX";
+    if (!mkdtemp(tmp)) return 1;
+    const std::string d = tmp, engine = "tests/fake-engine.sh";
+    writeFile(d + "/cube.glb", cube());
+    setenv("MESHKILN_FAKE_GLB", (d + "/cube.glb").c_str(), 1);
+    setenv("MESHKILN_FAKE_SLEEP", "0.05", 1);
+    makeDirs(d + "/models");
+    const char* w[] = {"dinov3", "ss_flow", "ss_dec", "shape_flow_512", "shape_dec", "tex_flow_512", "tex_dec"};
+    for (int i = 0; i < 7; ++i) writeFile(d + "/models/" + w[i] + ".gguf", "x");
+    Mesh pm; std::string err, pic;
+    loadGlb(d + "/cube.glb", pm, err);
+    writeThumbnail(d + "/p.png", pm, NULL, 128);
+    readFile(d + "/p.png", pic);
+
+    const std::vector<std::string> mistakes = schema().selfCheck();
+    for (size_t i = 0; i < mistakes.size(); ++i) std::printf("  %s\n", mistakes[i].c_str());
+    CHECK(mistakes.empty());
+    Settings s(schema(), d + "/m.ini");
+    std::vector<inix::Problem> p;
+    CHECK(s.load(p) && p.empty());
+    const Values set = {{"engine.program", engine}, {"engine.finisher", engine}, {"engine.models", d + "/models"},
+                        {"folders.converted", d + "/CONVERTED"}, {"folders.work", d + "/work"}, {"engine.priority", "0"}, {"queue.paused", "on"}};
+    CHECK(s.change(set, p));
+    {
+        Library l(s);
+        CHECK(l.prepare());
+        Queue q(s, l);
+        Web web(s, q, l);
+        s.onChange([&](const std::vector<std::string>&) { q.wake(); });
+        q.start();
+        Client ann = {web, "ann", "", true}, bob = {web, "bob", "", true}, host = {web, "", "", false};
+        CHECK(ann.get("/api/info").get("faults").size() == 0);
+        // Refusals first.
+        CHECK(ann.send("x", "not a picture").status == 415 && ann.send("x", "").status == 422);
+        CHECK(ann.send("x", pic, "shape.steps", "900").status == 422 && ann.send("x", pic, "engine.program", "/bin/sh").status == 422);
+        CHECK(ann.send("x", pic, "shape.resolution", "1024").status == 503);
+        // Fair turns: Ann sends three, then Bob one; Bob is second.
+        const std::string a1 = idOf(ann.send("Ann one", pic)), a2 = idOf(ann.send("Ann two", pic)), a3 = idOf(ann.send("Ann three", pic)), b1 = idOf(bob.send("Bob one", pic, "", "", "back"));
+        Json j = ann.get("/api/jobs");
+        CHECK(j.get("waiting").size() == 4 && j.get("waiting").at(0).get("id").asString() == a1 && j.get("waiting").at(1).get("id").asString() == b1);
+        CHECK(j.get("waiting").at(0).get("mine").asBool() && !j.get("waiting").at(1).get("mine").asBool() && j.get("waiting").at(1).get("position").asNumber() == 2);
+        CHECK(ann.ask("GET", "/api/jobs").body.find("\"bob\"") == std::string::npos);   // nobody's key is shown
+        CHECK(bob.ask("DELETE", "/api/jobs/" + a2).status == 403 && ann.ask("DELETE", "/api/jobs/" + a2).status == 200);
+        CHECK(bob.ask("POST", "/api/jobs/" + b1 + "/first").status == 403 && host.ask("POST", "/api/jobs/" + b1 + "/first").status == 200);
+        CHECK(ann.get("/api/jobs").get("waiting").at(0).get("id").asString() == b1);
+        CHECK(s.change({{"queue.max_per_person", "2"}}, p) && ann.send("too many", pic).status == 422);
+        s.change({{"queue.paused", "off"}}, p);
+        CHECK(waitFor([&]() { return ann.get("/api/jobs").get("running").isObject(); }));
+        CHECK(waitFor([&]() { const Json r = ann.get("/api/jobs").get("running"); return r.get("progress").asNumber() > 0.1 && r.get("progress").asNumber() < 0.6 && r.get("stage").asString() == "Finding the rough form"; }));
+        CHECK(waitFor([&]() { const Json q2 = ann.get("/api/jobs"); return q2.get("waiting").size() == 0 && !q2.get("running").isObject(); }));
+        const Json m = ann.get("/api/models");
+        CHECK(m.get("total").asNumber() == 3 && exists(d + "/CONVERTED/Bob-one.stl"));
+        std::string log;
+        CHECK(q.log(b1, log) && log.find("back.png:back") != std::string::npos && log.find("--no-texture") != std::string::npos && log.find("--faces 200000") != std::string::npos);
+        const Json one = ann.get("/api/models/Bob-one");
+        CHECK(one.get("stats").get("watertight").asBool() && std::abs(one.get("stats").get("size").at(2).asNumber() - 100) < 0.01 && one.get("params").get("shape.seed").asString() != "0");
+        CHECK(ann.send("later", pic).status == 202 && waitFor([&]() { return ann.get("/api/jobs").get("running").get("left").asNumber(-1) >= 0; }));   // learned from the runs before
+        CHECK(waitFor([&]() { return !ann.get("/api/jobs").get("running").isObject(); }));
+
+        // The colored path: the solid STL and the colored copy are two files.
+        setenv("MESHKILN_FAKE_TEX", (d + "/tex.png").c_str(), 1);
+        writeFile(d + "/tex.png", pic);
+        ann.send("tinted", pic, "texture.enabled", "on");
+        CHECK(waitFor([&]() { return ann.get("/api/models/tinted").get("color").asBool(); }) && exists(d + "/CONVERTED/.meshkiln/tinted.color.glb") && exists(d + "/CONVERTED/.meshkiln/tinted.glb"));
+        CHECK(ann.get("/api/models?filter=color").get("total").asNumber() == 1 && ann.ask("GET", "/api/models/tinted/thumb").status == 200 && ann.ask("DELETE", "/api/models/tinted").status == 200 && !exists(d + "/CONVERTED/.meshkiln/tinted.color.glb"));
+
+        // Failures reach the person in words.
+        idOf(ann.send("oom", pic, "shape.seed", "13"));
+        CHECK(waitFor([&]() { return ann.get("/api/jobs").get("recent").at(0).get("state").asString() == "failed"; }) && ann.get("/api/jobs").get("recent").at(0).get("error").asString().find("out of memory") != std::string::npos);
+        ann.send("crash", pic, "shape.seed", "14");
+        CHECK(waitFor([&]() { return ann.get("/api/jobs").get("recent").at(0).get("error").asString().find("crashed") != std::string::npos; }));
+        // Cancel while running: stops at once, engine and all.
+        setenv("MESHKILN_FAKE_SLEEP", "5", 1);
+        const std::string slow = idOf(ann.send("slow", pic));
+        CHECK(waitFor([&]() { return ann.get("/api/jobs").get("running").get("id").asString() == slow; }));
+        CHECK(bob.ask("DELETE", "/api/jobs/" + slow).status == 403 && ann.ask("DELETE", "/api/jobs/" + slow).status == 200);
+        CHECK(waitFor([&]() { return ann.get("/api/jobs").get("recent").at(0).get("state").asString() == "cancelled"; }, 3000));
+
+        // The library.
+        CHECK(ann.ask("POST", "/api/models/Bob-one/print", "{\"print.size\":\"50\",\"print.base\":\"round\"}").status == 200);
+        CHECK(std::abs(ann.get("/api/models/Bob-one").get("stats").get("size").at(2).asNumber() - 51.5) < 1.1);
+        CHECK(ann.ask("POST", "/api/models/Bob-one/print", "{\"shape.steps\":\"5\"}").status == 422 && ann.ask("POST", "/api/models/Bob-one/print", "{\"print.size\":\"-5\"}").status == 422);
+        CHECK(ann.ask("POST", "/api/models/Bob-one/rename", "{\"title\":\"Caf\xC3\xA9\"}").status == 200 && ann.get("/api/models?q=caf").get("total").asNumber() == 1);
+        CHECK(ann.ask("GET", "/api/models/Bob-one/stl?download").headers["Content-Disposition"].find("Caf%C3%A9.stl") != std::string::npos);
+        CHECK(ann.ask("GET", "/api/models/Bob-one/obj").body.find("\nf ") != std::string::npos && ann.ask("GET", "/api/models/Bob-one/glb").status == 200);
+        CHECK(ann.ask("GET", "/api/models/../m/stl").status == 404 && ann.ask("GET", "/api/models/.meshkiln/stl").status == 404 && ann.ask("GET", "/api/jobs/../../m.ini/log").status == 404);
+        std::string stl;
+        readFile(d + "/CONVERTED/Ann-one.stl", stl);
+        CHECK(ann.ask("POST", "/api/models?name=mine", stl).status == 201 && ann.ask("POST", "/api/models?name=bad", "zzz").status == 422);
+        writeFile(d + "/CONVERTED/dropped.stl", stl);   // copied in by hand
+        CHECK(ann.ask("GET", "/api/models/dropped/thumb").status == 200 && ann.get("/api/models/dropped").get("stats").get("watertight").asBool());
+        CHECK(symlink((d + "/m.ini").c_str(), (d + "/CONVERTED/link.stl").c_str()) == 0 && ann.ask("GET", "/api/models/link/stl").status == 404);
+        const size_t trashed = listDir(d + "/CONVERTED/.trash").size();
+        CHECK(ann.ask("DELETE", "/api/models/dropped").status == 200 && !exists(d + "/CONVERTED/dropped.stl") && listDir(d + "/CONVERTED/.trash").size() > trashed);
+        s.change({{"access.anyone_deletes", "off"}}, p);
+        CHECK(ann.ask("DELETE", "/api/models/mine").status == 403 && host.ask("DELETE", "/api/models/mine").status == 200);
+
+        // Who may change settings.
+        const std::string prog = "{\"changes\":{\"engine.program\":{\"to\":\"/bin/sh\"}}}", theme = "{\"changes\":{\"view.theme\":{\"to\":\"light\"}}}";
+        CHECK(ann.ask("PUT", "/api/settings", prog).status == 403 && s.get("engine.program") == engine);
+        CHECK(ann.ask("PUT", "/api/settings", theme).status == 200);
+        s.change({{"access.password", "clay-pot"}}, p);
+        CHECK(ann.ask("PUT", "/api/settings", theme).status == 403 && host.ask("PUT", "/api/settings", theme).status == 403 && ann.ask("GET", "/api/settings").body.find("clay-pot") == std::string::npos);
+        ann.password = "clay-pot";
+        CHECK(ann.ask("PUT", "/api/settings", theme).status == 200 && ann.ask("PUT", "/api/settings", prog).status == 403);
+        ann.password = "clay-pox";
+        CHECK(ann.ask("PUT", "/api/settings", theme).status == 403);
+
+        // Stop in the middle: the request must be there again after a restart.
+        ann.send("survivor", pic);
+        CHECK(waitFor([&]() { return ann.get("/api/jobs").get("running").isObject(); }));
+        const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        q.stop();
+        CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(3));
+    }
+    setenv("MESHKILN_FAKE_SLEEP", "0", 1);
+    {
+        Library l(s);
+        Queue q(s, l);
+        q.start();
+        CHECK(waitFor([&]() { return l.info("survivor").isObject(); }));
+        q.stop();
+    }
+    removeTree(d);
+    return finish("queue");
+}

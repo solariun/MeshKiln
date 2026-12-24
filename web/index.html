@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MeshKiln</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/inix-editor.css">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <a class="brand" href="#create"><img src="/icon.svg" alt="" width="26" height="26"><b id="title">MeshKiln</b></a>
+  <nav aria-label="Pages"><a href="#create">Create</a><a href="#queue">Queue <span id="queue-count" class="count" hidden></span></a><a href="#settings">Settings</a></nav>
+  <div id="mini" class="mini" role="status"></div>
+</header>
+<div id="fault" class="fault" role="alert" hidden></div>
+<main id="page-create" class="studio">
+  <form id="create" class="create ix-kit" aria-label="New model"></form>
+  <section class="stage" aria-label="Model">
+    <div id="view" class="view"></div>
+    <div id="about" class="about"></div>
+  </section>
+  <section class="shelf" aria-label="Finished models">
+    <div class="shelf-top ix-kit"><input id="find" type="search" placeholder="Find a model" aria-label="Find a model"><button id="add" type="button" title="Add an STL file to this list">Add STL</button><input id="add-file" type="file" accept=".stl" hidden></div>
+    <div id="filters" class="filters"></div>
+    <ul id="models" class="models"></ul>
+    <div id="pages" class="pages"></div>
+  </section>
+</main>
+<main id="page-queue" class="queue" hidden></main>
+<main id="page-settings" class="settings" hidden><div id="unlock" class="unlock ix-kit" hidden></div><div id="editor"></div></main>
+<div id="toast" class="toast" role="status"></div>
+<script src="/inix-editor.js"></script>
+<script src="/viewer.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

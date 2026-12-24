@@ -1,0 +1,6 @@
+[submodule "external/trellis.cpp"]
+	path = external/trellis.cpp
+	url = https://github.com/pwilkin/trellis.cpp
+[submodule "external/INIx"]
+	path = external/INIx
+	url = ../INIx

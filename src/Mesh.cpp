@@ -1,0 +1,439 @@
+// SPDX-License-Identifier: MIT
+#include "Mesh.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <stdint.h>
+#include <unordered_map>
+
+#include "Util.h"
+
+extern "C" {
+unsigned char* stbi_load(const char*, int*, int*, int*, int);
+int stbi_info_from_memory(const unsigned char*, int, int*, int*, int*);
+void stbi_image_free(void*);
+int stbi_write_png(const char*, int, int, int, const void*, int);
+}
+
+namespace mk {
+
+namespace {
+uint32_t u32(const char* p) { uint32_t v; std::memcpy(&v, p, 4); return v; }   // both targets are little endian
+
+struct View { const char* p; size_t count, stride; int comp; };
+
+// One accessor of a GLB, checked against the binary chunk.
+bool viewOf(const Json& doc, const char* bin, size_t binSize, int index, int width, View& out) {
+    const Json& a = doc.get("accessors").at((size_t)index);
+    const Json& b = doc.get("bufferViews").at((size_t)a.get("bufferView").asNumber(-1));
+    if (index < 0 || !a.isObject() || !b.isObject() || b.get("buffer").asNumber() != 0) return false;
+    out.comp = (int)a.get("componentType").asNumber();
+    const size_t unit = out.comp == 5126 || out.comp == 5125 ? 4 : out.comp == 5123 ? 2 : out.comp == 5121 ? 1 : 0;
+    const double count = a.get("count").asNumber(-1), off = b.get("byteOffset").asNumber() + a.get("byteOffset").asNumber();
+    const double stride = b.get("byteStride").asNumber((double)unit * width);
+    if (!unit || count < 1 || off < 0 || stride < (double)unit * width) return false;
+    if (off + stride * (count - 1) + (double)unit * width > (double)binSize) return false;
+    out.p = bin + (size_t)off;
+    out.count = (size_t)count;
+    out.stride = (size_t)stride;
+    return true;
+}
+
+void bounds(const Mesh& m, float lo[3], float hi[3]) {
+    for (int c = 0; c < 3; ++c) { lo[c] = 1e30f; hi[c] = -1e30f; }
+    for (size_t i = 0; i < m.pos.size(); ++i) {
+        lo[i % 3] = std::min(lo[i % 3], m.pos[i]);
+        hi[i % 3] = std::max(hi[i % 3], m.pos[i]);
+    }
+}
+
+bool sane(const Mesh& m, std::string& err) {
+    if (m.tri.empty()) { err = "The model has no triangles."; return false; }
+    for (size_t i = 0; i < m.pos.size(); ++i)
+        if (!std::isfinite(m.pos[i])) { err = "The model has invalid coordinates."; return false; }
+    return true;
+}
+
+unsigned addVertex(Mesh& m, double x, double y, double z) {
+    m.pos.push_back((float)x); m.pos.push_back((float)y); m.pos.push_back((float)z);
+    if (!m.uv.empty()) { m.uv.push_back(0); m.uv.push_back(0); }
+    return (unsigned)(m.pos.size() / 3 - 1);
+}
+void addTri(Mesh& m, unsigned a, unsigned b, unsigned c) { m.tri.push_back(a); m.tri.push_back(b); m.tri.push_back(c); }
+
+// A closed prism from z = 0 to h: an ellipse of many sides, or a rectangle.
+void addBase(Mesh& m, bool round, double rx, double ry, double h) {
+    std::vector<std::pair<double, double> > rim;
+    if (round) for (int i = 0; i < 128; ++i) {
+        const double a = 2 * M_PI * i / 128;
+        rim.push_back(std::make_pair(rx * std::cos(a), ry * std::sin(a)));
+    } else {
+        rim.push_back(std::make_pair(-rx, -ry)); rim.push_back(std::make_pair(rx, -ry));
+        rim.push_back(std::make_pair(rx, ry)); rim.push_back(std::make_pair(-rx, ry));
+    }
+    const unsigned n = (unsigned)rim.size(), first = (unsigned)(m.pos.size() / 3);
+    for (unsigned i = 0; i < n; ++i) { addVertex(m, rim[i].first, rim[i].second, 0); addVertex(m, rim[i].first, rim[i].second, h); }
+    const unsigned bottom = addVertex(m, 0, 0, 0), top = addVertex(m, 0, 0, h);
+    for (unsigned i = 0; i < n; ++i) {
+        const unsigned a = first + 2 * i, b = first + 2 * ((i + 1) % n);
+        addTri(m, a, b, b + 1); addTri(m, a, b + 1, a + 1);
+        addTri(m, bottom, b, a); addTri(m, top, a + 1, b + 1);
+    }
+}
+
+struct Key {
+    float x, y, z;
+    bool operator==(const Key& o) const { return x == o.x && y == o.y && z == o.z; }
+};
+struct KeyHash {
+    size_t operator()(const Key& k) const {
+        uint32_t a[3];
+        std::memcpy(a, &k, 12);
+        uint64_t h = 1469598103934665603ULL;
+        for (int i = 0; i < 3; ++i) { h ^= a[i]; h *= 1099511628211ULL; h ^= h >> 29; }
+        return (size_t)h;
+    }
+};
+
+void normalOf(const float* a, const float* b, const float* c, float n[3]) {
+    const float u[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, v[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+    n[0] = u[1] * v[2] - u[2] * v[1]; n[1] = u[2] * v[0] - u[0] * v[2]; n[2] = u[0] * v[1] - u[1] * v[0];
+}
+void unit(float n[3]) {
+    const float l = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (l > 0) { n[0] /= l; n[1] /= l; n[2] /= l; }
+}
+}  // namespace
+
+bool loadGlb(const std::string& path, Mesh& m, std::string& err) {
+    std::string d;
+    m = Mesh();
+    err = "The engine's model file could not be read.";
+    if (!readFile(path, d) || d.size() < 28 || u32(&d[0]) != 0x46546C67) return false;
+    const size_t jl = u32(&d[12]);
+    if (u32(&d[16]) != 0x4E4F534A || 20 + jl + 8 > d.size()) return false;
+    const size_t bl = u32(&d[20 + jl]);
+    if (28 + jl + bl > d.size()) return false;
+    Json doc;
+    if (!Json::parse(d.substr(20, jl), doc)) return false;
+    const char* bin = d.data() + 28 + jl;
+    // The engine writes one untransformed node, so nodes are not walked.
+    const Json& meshes = doc.get("meshes");
+    for (size_t a = 0; a < meshes.size(); ++a) {
+        const Json& prims = meshes.at(a).get("primitives");
+        for (size_t b = 0; b < prims.size(); ++b) {
+            const Json& pr = prims.at(b);
+            View p, t, ix;
+            if (!viewOf(doc, bin, bl, (int)pr.get("attributes").get("POSITION").asNumber(-1), 3, p) || p.comp != 5126) return false;
+            if (!viewOf(doc, bin, bl, (int)pr.get("indices").asNumber(-1), 1, ix) || ix.comp == 5126) return false;
+            const bool uv = viewOf(doc, bin, bl, (int)pr.get("attributes").get("TEXCOORD_0").asNumber(-1), 2, t) &&
+                            t.comp == 5126 && t.count == p.count;
+            const unsigned first = (unsigned)(m.pos.size() / 3);
+            for (size_t i = 0; i < p.count; ++i) {
+                float v[3];
+                std::memcpy(v, p.p + i * p.stride, 12);
+                m.pos.push_back(v[0]); m.pos.push_back(-v[2]); m.pos.push_back(v[1]);   // Y up -> Z up
+                if (uv) { std::memcpy(v, t.p + i * t.stride, 8); m.uv.push_back(v[0]); m.uv.push_back(v[1]); }
+            }
+            for (size_t i = 0; i + 2 < ix.count; i += 3) for (int k = 0; k < 3; ++k) {
+                const char* q = ix.p + (i + (size_t)k) * ix.stride;
+                unsigned v = 0;
+                if (ix.comp == 5125) v = u32(q);
+                else if (ix.comp == 5123) { uint16_t s; std::memcpy(&s, q, 2); v = s; }
+                else v = (unsigned char)*q;
+                if (v >= p.count) return false;
+                m.tri.push_back(first + v);
+            }
+        }
+    }
+    if (m.uv.size() / 2 != m.pos.size() / 3) m.uv.clear();
+    return sane(m, err);
+}
+
+bool loadStl(const std::string& path, Mesh& m, std::string& err) {
+    std::string d;
+    m = Mesh();
+    err = "This is not an STL file.";
+    if (!readFile(path, d)) return false;
+    const size_t n = d.size() >= 84 ? u32(&d[80]) : 0;
+    std::vector<float> soup;
+    if (d.size() >= 84 && 84 + (uint64_t)n * 50 == d.size()) {
+        soup.resize(n * 9);
+        for (size_t i = 0; i < n; ++i) std::memcpy(&soup[i * 9], &d[84 + i * 50 + 12], 36);
+    } else if (startsWith(d, "solid")) {
+        const char* p = d.c_str();
+        while ((p = std::strstr(p, "vertex")) != NULL) {
+            p += 6;
+            for (int k = 0; k < 3; ++k) {
+                char* e;
+                soup.push_back((float)std::strtod(p, &e));
+                if (e == p) return false;
+                p = e;
+            }
+        }
+        if (soup.size() % 9) return false;
+    } else return false;
+    std::unordered_map<Key, unsigned, KeyHash> seen;
+    seen.reserve(soup.size() / 9);
+    for (size_t i = 0; i < soup.size(); i += 3) {
+        const Key k = {soup[i] + 0.0f, soup[i + 1] + 0.0f, soup[i + 2] + 0.0f};
+        const std::pair<std::unordered_map<Key, unsigned, KeyHash>::iterator, bool> r =
+            seen.insert(std::make_pair(k, (unsigned)(m.pos.size() / 3)));
+        if (r.second) { m.pos.push_back(k.x); m.pos.push_back(k.y); m.pos.push_back(k.z); }
+        m.tri.push_back(r.first->second);
+    }
+    return sane(m, err);
+}
+
+bool place(Mesh& m, const Values& v, std::string& err) {
+    if (!sane(m, err)) return false;
+    const double rx = real(v, "print.rotate_x") * M_PI / 180, ry = real(v, "print.rotate_y") * M_PI / 180,
+                 rz = real(v, "print.rotate_z") * M_PI / 180;
+    const double cx = std::cos(rx), sx = std::sin(rx), cy = std::cos(ry), sy = std::sin(ry), cz = std::cos(rz), sz = std::sin(rz);
+    const bool mirror = on(v, "print.mirror");
+    for (size_t i = 0; i < m.pos.size(); i += 3) {
+        double x = m.pos[i], y = m.pos[i + 1], z = m.pos[i + 2], t;
+        if (mirror) x = -x;
+        t = y * cx - z * sx; z = y * sx + z * cx; y = t;
+        t = x * cy + z * sy; z = -x * sy + z * cy; x = t;
+        t = x * cz - y * sz; y = x * sz + y * cz; x = t;
+        m.pos[i] = (float)x; m.pos[i + 1] = (float)y; m.pos[i + 2] = (float)z;
+    }
+    if (mirror) for (size_t i = 0; i < m.tri.size(); i += 3) std::swap(m.tri[i + 1], m.tri[i + 2]);
+    float lo[3], hi[3];
+    bounds(m, lo, hi);
+    const double d[3] = {hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]};
+    const std::string axis = text(v, "print.axis");
+    const double side = axis == "width" ? d[0] : axis == "depth" ? d[1] : axis == "longest" ? std::max(d[0], std::max(d[1], d[2])) : d[2];
+    if (side <= 0) { err = "The model is flat along the side to be sized."; return false; }
+    const double k = real(v, "print.size") / side;
+    const std::string base = text(v, "print.base");
+    const double bh = base == "none" ? 0 : real(v, "print.base_height");
+    // Sunk a little, so the two solids overlap and do not merely touch.
+    const double lift = bh > 0 ? bh - std::min(bh * 0.5, 0.6) : 0;
+    for (size_t i = 0; i < m.pos.size(); i += 3) {
+        m.pos[i] = (float)((m.pos[i] - (lo[0] + hi[0]) / 2.0) * k);
+        m.pos[i + 1] = (float)((m.pos[i + 1] - (lo[1] + hi[1]) / 2.0) * k);
+        m.pos[i + 2] = (float)((m.pos[i + 2] - lo[2]) * k + lift);
+    }
+    if (bh > 0) {
+        const double margin = real(v, "print.base_margin");
+        // An ellipse through the corners of the footprint is sqrt(2) times its half sides.
+        const double f = base == "round" ? std::sqrt(2.0) : 1.0;
+        addBase(m, base == "round", d[0] * k / 2 * f + margin, d[1] * k / 2 * f + margin, bh);
+    }
+    return true;
+}
+
+Stats measure(const Mesh& m) {
+    Stats s;
+    float lo[3], hi[3];
+    bounds(m, lo, hi);
+    for (int c = 0; c < 3; ++c) s.size[c] = m.pos.empty() ? 0 : hi[c] - lo[c];
+    s.triangles = m.triangles();
+    // Same position, same vertex: color seams split vertices without opening the surface.
+    std::unordered_map<Key, unsigned, KeyHash> seen;
+    seen.reserve(m.pos.size() / 3);
+    std::vector<unsigned> id(m.pos.size() / 3);
+    for (size_t i = 0; i < id.size(); ++i) {
+        const Key k = {m.pos[3 * i] + 0.0f, m.pos[3 * i + 1] + 0.0f, m.pos[3 * i + 2] + 0.0f};
+        id[i] = seen.insert(std::make_pair(k, (unsigned)seen.size())).first->second;
+    }
+    std::vector<unsigned> root(seen.size());
+    for (size_t i = 0; i < root.size(); ++i) root[i] = (unsigned)i;
+    struct Find {
+        static unsigned of(std::vector<unsigned>& r, unsigned a) {
+            while (r[a] != a) { r[a] = r[r[a]]; a = r[a]; }
+            return a;
+        }
+    };
+    // Per undirected edge: uses in one direction minus the other, and uses in all.
+    struct Edge { int dir, uses; Edge() : dir(0), uses(0) {} };
+    std::unordered_map<uint64_t, Edge> edges;
+    edges.reserve(m.tri.size() / 2 + 1);
+    double vol = 0, area = 0;
+    for (size_t i = 0; i < m.tri.size(); i += 3) {
+        const float *a = &m.pos[3 * m.tri[i]], *b = &m.pos[3 * m.tri[i + 1]], *c = &m.pos[3 * m.tri[i + 2]];
+        float n[3];
+        normalOf(a, b, c, n);
+        area += 0.5 * std::sqrt((double)n[0] * n[0] + (double)n[1] * n[1] + (double)n[2] * n[2]);
+        vol += ((double)a[0] * n[0] + (double)a[1] * n[1] + (double)a[2] * n[2]) / 6;
+        const unsigned q[3] = {id[m.tri[i]], id[m.tri[i + 1]], id[m.tri[i + 2]]};
+        if (q[0] == q[1] || q[1] == q[2] || q[0] == q[2]) continue;
+        for (int k = 0; k < 3; ++k) {
+            const unsigned u = q[k], w = q[(k + 1) % 3];
+            Edge& e = edges[((uint64_t)std::min(u, w) << 32) | std::max(u, w)];
+            e.dir += u < w ? 1 : -1;
+            ++e.uses;
+            root[Find::of(root, u)] = Find::of(root, w);
+        }
+    }
+    s.openEdges = s.badEdges = 0;
+    for (std::unordered_map<uint64_t, Edge>::const_iterator i = edges.begin(); i != edges.end(); ++i) {
+        if (i->second.uses % 2) ++s.openEdges;
+        else if (i->second.dir != 0) ++s.badEdges;
+    }
+    std::vector<char> used(root.size(), 0);
+    for (size_t i = 0; i < m.tri.size(); ++i) used[Find::of(root, id[m.tri[i]])] = 1;
+    s.pieces = (int)std::count(used.begin(), used.end(), 1);
+    s.watertight = s.triangles > 0 && s.openEdges == 0 && s.badEdges == 0;
+    s.volume = std::fabs(vol) / 1000;
+    s.area = area / 100;
+    return s;
+}
+
+Json statsJson(const Stats& s) {
+    Json j = Json::object();
+    Json d = Json::array();
+    for (int i = 0; i < 3; ++i) d.push(std::floor(s.size[i] * 100 + 0.5) / 100);
+    j.set("size", d).set("volume", s.volume).set("area", s.area).set("triangles", s.triangles);
+    j.set("open_edges", s.openEdges).set("bad_edges", s.badEdges).set("pieces", s.pieces).set("watertight", s.watertight);
+    return j;
+}
+
+bool writeStl(const std::string& path, const Mesh& m, bool ascii) {
+    std::string d;
+    if (ascii) d = "solid meshkiln\n";
+    else {
+        d.reserve(84 + m.triangles() * 50);
+        d.assign(80, 0);
+        const char head[] = "MeshKiln binary STL, millimetres";   // must not begin with "solid"
+        std::memcpy(&d[0], head, sizeof head - 1);
+        const uint32_t n = (uint32_t)m.triangles();
+        d.append((const char*)&n, 4);
+    }
+    for (size_t i = 0; i < m.tri.size(); i += 3) {
+        float f[12];
+        for (int k = 0; k < 3; ++k) std::memcpy(f + 3 + 3 * k, &m.pos[3 * m.tri[i + (size_t)k]], 12);
+        normalOf(f + 3, f + 6, f + 9, f);
+        unit(f);
+        if (ascii) {
+            char b[400];
+            const int n = std::snprintf(b, sizeof b,
+                "facet normal %.6g %.6g %.6g\nouter loop\nvertex %.9g %.9g %.9g\nvertex %.9g %.9g %.9g\nvertex %.9g %.9g %.9g\nendloop\nendfacet\n",
+                f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11]);
+            d.append(b, (size_t)n);
+        } else {
+            d.append((const char*)f, 48);
+            d.append(2, 0);
+        }
+    }
+    if (ascii) d += "endsolid meshkiln\n";
+    return writeFile(path, d);
+}
+
+std::string objText(const Mesh& m) {
+    std::string d = "# MeshKiln, millimetres, Z up\n";
+    char b[120];
+    for (size_t i = 0; i < m.pos.size(); i += 3)
+        d.append(b, (size_t)std::snprintf(b, sizeof b, "v %.7g %.7g %.7g\n", m.pos[i], m.pos[i + 1], m.pos[i + 2]));
+    for (size_t i = 0; i < m.tri.size(); i += 3)
+        d.append(b, (size_t)std::snprintf(b, sizeof b, "f %u %u %u\n", m.tri[i] + 1, m.tri[i + 1] + 1, m.tri[i + 2] + 1));
+    return d;
+}
+
+bool loadTexture(const std::string& path, Texture& t) {
+    int n;
+    unsigned char* p = stbi_load(path.c_str(), &t.w, &t.h, &n, 4);
+    if (!p) return false;
+    t.rgba.assign(p, p + (size_t)t.w * (size_t)t.h * 4);
+    stbi_image_free(p);
+    return true;
+}
+
+bool pictureInfo(const std::string& d, std::string& ext, int& w, int& h) {
+    if (d.size() > 8 && std::memcmp(d.data(), "\x89PNG\r\n\x1a\n", 8) == 0) ext = "png";
+    else if (d.size() > 3 && (unsigned char)d[0] == 0xFF && (unsigned char)d[1] == 0xD8) ext = "jpg";
+    else return false;
+    int n;
+    return d.size() < 0x7FFFFFFF && stbi_info_from_memory((const unsigned char*)d.data(), (int)d.size(), &w, &h, &n) != 0;
+}
+
+// A small software renderer: three-quarter view, smooth shading, 2x2 samples.
+bool writeThumbnail(const std::string& path, const Mesh& m, const Texture* tex, int size) {
+    if (m.tri.empty()) return false;
+    const int S = size * 2;
+    const double yaw = -28 * M_PI / 180, pitch = 14 * M_PI / 180;
+    const double cy = std::cos(yaw), sy = std::sin(yaw), cp = std::cos(pitch), sp = std::sin(pitch);
+    const size_t nv = m.pos.size() / 3;
+    std::vector<float> p(nv * 3), nrm(nv * 3, 0.0f);
+    float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+    for (size_t i = 0; i < nv; ++i) {   // screen x right, y up, z toward the viewer (who is at -Y)
+        const double x = m.pos[3 * i], y = m.pos[3 * i + 1], z = m.pos[3 * i + 2];
+        const double x1 = x * cy - y * sy, y1 = x * sy + y * cy;
+        const float q[3] = {(float)x1, (float)(z * cp + y1 * sp), (float)(-y1 * cp + z * sp)};
+        for (int c = 0; c < 3; ++c) { p[3 * i + (size_t)c] = q[c]; lo[c] = std::min(lo[c], q[c]); hi[c] = std::max(hi[c], q[c]); }
+    }
+    const double k = S * 0.88 / std::max(1e-6f, std::max(hi[0] - lo[0], hi[1] - lo[1]));
+    for (size_t i = 0; i < nv; ++i) {
+        p[3 * i] = (float)((p[3 * i] - (lo[0] + hi[0]) / 2) * k + S / 2.0);
+        p[3 * i + 1] = (float)(S / 2.0 - (p[3 * i + 1] - (lo[1] + hi[1]) / 2) * k);
+        p[3 * i + 2] = (float)(p[3 * i + 2] * k);
+    }
+    // Normals gathered by position, so color seams do not show as creases.
+    std::unordered_map<Key, unsigned, KeyHash> seen;
+    seen.reserve(nv);
+    std::vector<unsigned> id(nv);
+    for (size_t i = 0; i < nv; ++i) {
+        const Key q = {m.pos[3 * i], m.pos[3 * i + 1], m.pos[3 * i + 2]};
+        id[i] = seen.insert(std::make_pair(q, (unsigned)i)).first->second;
+    }
+    for (size_t i = 0; i < m.tri.size(); i += 3) {
+        float n[3];
+        normalOf(&p[3 * m.tri[i]], &p[3 * m.tri[i + 1]], &p[3 * m.tri[i + 2]], n);
+        for (int a = 0; a < 3; ++a) for (int c = 0; c < 3; ++c) nrm[3 * id[m.tri[i + (size_t)a]] + (size_t)c] += n[c];
+    }
+    std::vector<float> depth((size_t)S * (size_t)S, -1e30f), col((size_t)S * (size_t)S * 4, 0.0f);
+    const float key[3] = {-0.45f, -0.65f, 0.61f}, fill[3] = {0.8f, 0.1f, 0.55f};   // y is down on screen
+    for (size_t i = 0; i < m.tri.size(); i += 3) {
+        const unsigned t[3] = {m.tri[i], m.tri[i + 1], m.tri[i + 2]};
+        const float *a = &p[3 * t[0]], *b = &p[3 * t[1]], *c = &p[3 * t[2]];
+        const float det = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        if (std::fabs(det) < 1e-9f) continue;
+        const int x0 = std::max(0, (int)std::floor(std::min(a[0], std::min(b[0], c[0])))), x1 = std::min(S - 1, (int)std::ceil(std::max(a[0], std::max(b[0], c[0]))));
+        const int y0 = std::max(0, (int)std::floor(std::min(a[1], std::min(b[1], c[1])))), y1 = std::min(S - 1, (int)std::ceil(std::max(a[1], std::max(b[1], c[1]))));
+        for (int y = y0; y <= y1; ++y) for (int x = x0; x <= x1; ++x) {
+            const float px = x + 0.5f - a[0], py = y + 0.5f - a[1];
+            const float w1 = (px * (c[1] - a[1]) - py * (c[0] - a[0])) / det, w2 = (py * (b[0] - a[0]) - px * (b[1] - a[1])) / det, w0 = 1 - w1 - w2;
+            if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+            const float z = w0 * a[2] + w1 * b[2] + w2 * c[2];
+            const size_t at = (size_t)y * (size_t)S + (size_t)x;
+            if (z <= depth[at]) continue;
+            depth[at] = z;
+            float n[3];
+            for (size_t q = 0; q < 3; ++q) n[q] = w0 * nrm[3 * id[t[0]] + q] + w1 * nrm[3 * id[t[1]] + q] + w2 * nrm[3 * id[t[2]] + q];
+            unit(n);
+            // The screen's y axis is flipped, which turns every normal around.
+            const float s = n[2] > 0 ? 1.0f : -1.0f;
+            const float l1 = std::max(0.0f, s * (n[0] * key[0] + n[1] * key[1] + n[2] * key[2]));
+            const float l2 = std::max(0.0f, s * (n[0] * fill[0] + n[1] * fill[1] + n[2] * fill[2]));
+            const float light = 0.22f + 0.72f * l1 + 0.20f * l2;
+            float rgb[3] = {0.80f, 0.78f, 0.75f};
+            if (tex && !m.uv.empty() && tex->w > 0) {
+                const float u = w0 * m.uv[2 * t[0]] + w1 * m.uv[2 * t[1]] + w2 * m.uv[2 * t[2]];
+                const float v = w0 * m.uv[2 * t[0] + 1] + w1 * m.uv[2 * t[1] + 1] + w2 * m.uv[2 * t[2] + 1];
+                const int tx = std::min(tex->w - 1, std::max(0, (int)(u * (float)tex->w))), ty = std::min(tex->h - 1, std::max(0, (int)(v * (float)tex->h)));
+                for (int q = 0; q < 3; ++q) rgb[q] = 1.12f * (float)tex->rgba[((size_t)ty * (size_t)tex->w + (size_t)tx) * 4 + (size_t)q] / 255.0f;
+            }
+            for (size_t q = 0; q < 3; ++q) col[at * 4 + q] = std::min(1.0f, rgb[q] * light);
+            col[at * 4 + 3] = 1;
+        }
+    }
+    std::vector<unsigned char> out((size_t)size * (size_t)size * 4);
+    for (int y = 0; y < size; ++y) for (int x = 0; x < size; ++x) {
+        float s[4] = {0, 0, 0, 0};
+        for (int k2 = 0; k2 < 4; ++k2) {
+            const size_t at = (size_t)(2 * y + k2 / 2) * (size_t)S + (size_t)(2 * x + k2 % 2);
+            for (size_t c = 0; c < 4; ++c) s[c] += col[at * 4 + c];
+        }
+        unsigned char* o = &out[((size_t)y * (size_t)size + (size_t)x) * 4];
+        for (int c = 0; c < 3; ++c) o[c] = (unsigned char)(s[3] > 0 ? 255 * s[c] / s[3] + 0.5f : 0);
+        o[3] = (unsigned char)(255 * s[3] / 4 + 0.5f);
+    }
+    return stbi_write_png(path.c_str(), size, size, 4, &out[0], size * 4) != 0;
+}
+
+}  // namespace mk

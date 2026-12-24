@@ -1,0 +1,301 @@
+// MeshKiln - the page. SPDX-License-Identifier: MIT
+(function () {
+  "use strict";
+  const { h, control, fault, active } = InixEditor;
+  const $ = id => document.getElementById(id);
+  const store = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* private window */ } } };
+  // A random key kept in this browser says which requests are yours. It is not an account.
+  let browser = store.get("mk-browser");
+  if (!browser) { browser = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, "0")).join(""); store.set("mk-browser", browser); }
+  let password = "";
+  try { password = sessionStorage.getItem("mk-password") || ""; } catch (e) { /* none */ }
+  const headers = () => ({ "X-Browser": browser, ...(password ? { "X-Password": encodeURI(password) === password ? password : "" } : {}) });
+
+  async function api(method, path, body) {
+    let r;
+    try { r = await fetch("/api" + path, { method, headers: { ...headers(), ...(body && !(body instanceof FormData) && !(body instanceof Blob) ? { "Content-Type": "application/json" } : {}) }, body: body && !(body instanceof FormData) && !(body instanceof Blob) ? JSON.stringify(body) : body }); }
+    catch (e) { throw new Error("The server does not answer."); }
+    const j = await r.json().catch(() => ({ error: "The server's answer could not be read." }));
+    if (!r.ok) throw new Error(j.error);
+    return j;
+  }
+  let toastTimer;
+  function toast(t) { $("toast").textContent = t; $("toast").classList.add("on"); clearTimeout(toastTimer); toastTimer = setTimeout(() => $("toast").classList.remove("on"), 4500); }
+  const tell = f => async (...a) => { try { await f(...a); } catch (e) { toast(e.message); } };
+  function span(s) { s = Math.max(0, Math.round(s)); if (s < 90) return s + " s"; const m = Math.round(s / 60); return m < 90 ? m + " min" : Math.floor(m / 60) + " h " + (m % 60) + " min"; }
+  const nice = n => n.toLocaleString("en", { maximumFractionDigits: n < 10 ? 1 : 0 });
+  const url = (id, kind, v) => `/api/models/${encodeURIComponent(id)}/${kind}` + (v ? "?v=" + v : "");
+
+  let info = { view: {}, faults: [] }, schema = null, params = {}, queue = null, model = null;
+
+  // --- new model -----------------------------------------------------------------------------
+  const SIDES = ["front", "right", "back", "left"], pics = {};
+  const PRESETS = [["Quick", "rough, fastest", { "shape.resolution": "512", "shape.steps": "8", "mesh.faces": "100000" }], ["Balanced", "good prints", { "shape.resolution": "512", "shape.steps": "12", "mesh.faces": "200000" }], ["Fine", "slow, big", { "shape.resolution": "1024", "shape.steps": "12", "mesh.faces": "500000" }]];
+  let values = {}, controls = {}, updates = [], many = false, sending = false;
+  const get = k => k in values ? values[k] : "";
+
+  // Any picture the browser can open becomes a PNG the right way up, 2048 pixels at most.
+  async function toPng(file) {
+    let b;
+    try { b = await createImageBitmap(file); } catch (e) { throw new Error("This browser cannot open " + file.name + " as a picture."); }
+    const k = Math.min(1, 2048 / Math.max(b.width, b.height)), c = h("canvas", { width: Math.round(b.width * k), height: Math.round(b.height * k) });
+    c.getContext("2d").drawImage(b, 0, 0, c.width, c.height);
+    const blob = await new Promise(r => c.toBlob(r, "image/png"));
+    return new File([blob], (file.name || "picture").replace(/\.[^.]*$/, "") + ".png", { type: "image/png" });
+  }
+  const setPic = tell(async (side, file) => {
+    if (pics[side]) URL.revokeObjectURL(pics[side].url);
+    delete pics[side];
+    if (file) { const f = await toPng(file); pics[side] = { file: f, url: URL.createObjectURL(f) }; if (side === "front" && !$("name").value) $("name").value = f.name.replace(/\.png$/, "").replace(/[_-]+/g, " ").slice(0, 60); }
+    drawPics();
+  });
+  function drop(side, big) {
+    const p = pics[side], input = h("input", { type: "file", accept: "image/*", "aria-label": "Picture of the " + side, onchange: () => input.files[0] && setPic(side, input.files[0]) });
+    const el = h("div", { class: "drop" + (p ? " full" : "") }, p ? h("img", { src: p.url, alt: "Your picture of the " + side }) : big ? h("p", {}, h("b", {}, "Add a picture"), "Drop it here, paste it, or click.", h("br"), "One subject, whole, plain background.") : h("p", {}, side[0].toUpperCase() + side.slice(1)),
+      input, p ? h("button", { type: "button", onclick: e => { e.preventDefault(); setPic(side, null); } }, big ? "Remove" : "\u00d7") : null);
+    el.addEventListener("dragover", e => { e.preventDefault(); el.classList.add("over"); });
+    el.addEventListener("dragleave", () => el.classList.remove("over"));
+    el.addEventListener("drop", e => { e.preventDefault(); el.classList.remove("over"); const f = e.dataTransfer.files[0]; if (f) setPic(side, f); });
+    return el;
+  }
+  function drawPics() {
+    $("pics").replaceChildren(drop("front", true), many ? h("div", { class: "sides" }, SIDES.slice(1).map(s => drop(s))) : "");
+    refresh();
+  }
+  addEventListener("paste", e => { const f = [...(e.clipboardData ? e.clipboardData.files : [])].find(f => f.type.startsWith("image/")); if (f && !$("page-create").hidden) { e.preventDefault(); setPic(many && pics.front ? SIDES.find(s => !pics[s]) || "front" : "front", f); } });
+  addEventListener("dragover", e => e.preventDefault());
+  addEventListener("drop", e => e.preventDefault());
+
+  function field(p) {
+    const err = h("p", { class: "err", role: "alert" }), help = h("p", { hidden: true }, p.help || "");
+    const c = control(p, get(p.key), v => { values[p.key] = v; refresh(); }, { narrow: true });
+    controls[p.key] = c;
+    const flat = p.type === "switch";
+    const el = h("div", { class: "field" + (flat ? " flat" : "") }, h("div", { class: "name" }, h("label", { htmlFor: c.id }, p.label, p.help ? h("button", { type: "button", class: "why", "aria-label": "About " + p.label, onclick: e => { e.preventDefault(); help.hidden = !help.hidden; } }, "?") : null), flat ? c.el : null), flat ? null : c.el, help, err);
+    updates.push(() => { el.hidden = !active(p, get, params) || (/^image\.(blend|yaw|stages)$/.test(p.key) && count() < 2); err.textContent = el.hidden ? "" : fault(p, get(p.key)); });
+    return el;
+  }
+  const count = () => SIDES.filter(s => pics[s] && (many || s === "front")).length;
+  const SHORT = {
+    image: () => ({ auto: "automatic cut-out", birefnet: "neural cut-out", threshold: "white background" })[get("image.background")],
+    shape: () => `${get("shape.resolution")}, ${get("shape.steps")} steps`, mesh: () => (+get("mesh.faces") ? nice(+get("mesh.faces")) : "all") + " triangles",
+    print: () => `${get("print.size")} mm` + (get("print.base") === "none" ? "" : ", " + get("print.base") + " base"), texture: () => get("texture.enabled") === "on" ? "with a colored copy" : "off" };
+
+  function buildCreate() {
+    const make = schema.params.filter(p => (p.tags || []).includes("generate"));
+    const saved = (() => { try { return JSON.parse(store.get("mk-values") || "{}"); } catch (e) { return {}; } })();
+    for (const p of make) { const v = saved[p.key]; values[p.key] = v !== undefined && !fault(p, v) ? v : schema.values[p.key]; }
+    controls = {}; updates = [];
+    const sections = schema.sections.filter(s => make.some(p => p.key.startsWith(s.id + "."))).map(s => {
+      const mine = make.filter(p => p.key.startsWith(s.id + ".")), more = mine.filter(p => p.advanced), short = h("span");
+      updates.push(() => { short.textContent = SHORT[s.id] ? SHORT[s.id]() : ""; });
+      return h("details", { class: "sec", open: s.id === "print" }, h("summary", {}, s.title, short), mine.filter(p => !p.advanced).map(field), more.length ? h("details", { class: "more" }, h("summary", {}, "More"), more.map(field)) : null);
+    });
+    const views = h("input", { type: "checkbox", role: "switch", class: "ix-switch", id: "many", onchange: () => { many = views.checked; drawPics(); } });
+    const presets = h("div", { class: "presets", role: "group", "aria-label": "Quality" }, PRESETS.map(([n, s, v]) => {
+      const b = h("button", { type: "button", onclick: () => set(v) }, n, h("small", {}, s));
+      updates.push(() => { b.setAttribute("aria-pressed", Object.entries(v).every(([k, x]) => get(k) === x)); b.disabled = v["shape.resolution"] !== "512" && !info.high_detail; });
+      return b;
+    }));
+    $("create").replaceChildren(h("div", { class: "fields" }, h("div", { id: "pics" }), h("div", { class: "toggle" }, h("label", { htmlFor: "many" }, "More sides (better backs)"), views),
+      h("div", { class: "pair" }, h("div", {}, h("label", { htmlFor: "name" }, "Name of the model"), h("input", { id: "name", type: "text", maxLength: 60 })), h("div", {}, h("label", { htmlFor: "by" }, "Your name"), h("input", { id: "by", type: "text", maxLength: 40, value: store.get("mk-by") || "", placeholder: "Shown in the queue", oninput: e => store.set("mk-by", e.target.value) }))),
+      presets, sections, h("button", { type: "button", class: "link", onclick: () => set(Object.fromEntries(make.map(p => [p.key, schema.values[p.key]]))) }, "Back to the server's defaults")),
+      h("div", { class: "send" }, h("p", { id: "cost" }), h("button", { id: "send", class: "go", type: "submit" }, "Make the model")));
+    $("create").onsubmit = send;
+    drawPics();
+  }
+  function set(v) { for (const [k, x] of Object.entries(v)) if (k in controls) { values[k] = x; controls[k].set(x); } refresh(); }
+  function expected() { const t = queue && queue.times && queue.times[get("shape.resolution") + (get("texture.enabled") === "on" ? "-color" : "")]; return t ? t * get("shape.steps") / 12 : 0; }
+  function refresh() {
+    updates.forEach(f => f());
+    if (!$("cost")) return;
+    const bad = schema.params.some(p => p.key in controls && active(p, get, params) && fault(p, get(p.key))), own = expected(), n = queue ? queue.waiting.length + (queue.running ? 1 : 0) : 0;
+    const last = queue && queue.waiting.length ? queue.waiting[queue.waiting.length - 1].ready_in : queue && queue.running ? queue.running.left : 0;
+    const wait = n === 0 ? "" : n === 1 ? ", after 1 other" : `, after ${n} others`;
+    $("cost").className = bad ? "err" : "";
+    $("cost").textContent = bad ? "Fix the marked settings first." : !pics.front ? "Add a picture to begin." : own ? `About ${span(own)}${wait}${n && last !== undefined ? `, ready in about ${span(last + own)}` : ""}.` : `No estimate yet: nothing like this has run here${wait}.`;
+    $("send").disabled = bad || !pics.front || sending || info.faults.length > 0;
+    store.set("mk-values", JSON.stringify(values));
+  }
+  const send = async e => {
+    e.preventDefault();
+    if (sending) return;
+    sending = true; refresh();
+    const f = new FormData();
+    for (const s of SIDES) if (pics[s] && (many || s === "front")) f.append(s, pics[s].file);
+    f.append("name", $("name").value); f.append("by", $("by").value);
+    for (const [k, v] of Object.entries(values)) if (active(params[k], get, params)) f.append(k, v);
+    try { await api("POST", "/jobs", f); toast("In the queue. You can send another one, or close this page."); await poll(); }
+    catch (x) { toast(x.message); }
+    sending = false; refresh();
+  };
+
+  // --- the model in the middle ---------------------------------------------------------------
+  let viewer = null, mode = 0, load = 0;
+  const note = h("div", { class: "note" }), welcome = h("div", { class: "welcome" }, h("h2", {}, "Turn a picture into something you can hold"), h("p", {}, "Add a picture on the left. The finished STL appears here and in the list on the right."));
+  const MODES = [["Solid", 0], ["Triangles", 1], ["Overhangs", 2], ["Color", 3]];
+  const modeButtons = MODES.map(([t, m]) => h("button", { type: "button", title: m === 2 ? "Marks undersides steeper than 45\u00b0, which usually need supports" : "", onclick: () => { const was = mode; mode = m; if ((was === 3) !== (m === 3)) open(model.id, true); else if (viewer) { viewer.mode = m; viewer.draw(); } marks(); } }, t));
+  const looks = ["home", "front", "right", "back", "top", "under"].map(l => h("button", { type: "button", onclick: () => viewer && viewer.look(l) }, l === "home" ? "Reset" : l[0].toUpperCase() + l.slice(1)));
+  const tools = [h("div", { class: "tools" }, modeButtons), h("div", { class: "tools look" }, looks)];
+  function marks() { modeButtons.forEach((b, i) => { b.setAttribute("aria-pressed", MODES[i][1] === mode); b.hidden = MODES[i][1] === 3 && !(model && model.color); }); tools.forEach(t => { t.hidden = !model; }); welcome.hidden = !!model; }
+
+  async function open(id, keep) {
+    const turn = ++load;
+    let m;
+    try { m = await api("GET", "/models/" + encodeURIComponent(id)); } catch (e) { toast(e.message); return; }
+    if (turn !== load) return;
+    if (!m.color && mode === 3) mode = 0;
+    model = m; marks(); about(); markModels();
+    if (!viewer) { note.textContent = "Models cannot be shown in this browser."; return; }
+    note.textContent = "Loading\u2026";
+    try {
+      const color = mode === 3, buf = await (await fetch(url(id, color ? "glb" : "stl", m.version))).arrayBuffer();
+      if (turn !== load) return;
+      const base = m.params && m.params["print.base"] !== "none" && m.params["print.base_height"] ? +m.params["print.base_height"] : 0, mesh = color ? await MeshView.readGlb(buf) : MeshView.readStl(buf);
+      if (turn !== load) return;
+      viewer.bed = [+info.view.bed_x, +info.view.bed_y, +info.view.bed_z];
+      viewer.mode = mode;
+      viewer.show(mesh, color && m.stats ? [0, 0, m.stats.size[2] - base] : null, keep);
+      viewer.canvas.setAttribute("aria-label", "3D view of " + m.title);
+      note.textContent = matchMedia("(pointer: coarse)").matches ? "Drag to turn, pinch to zoom." : "Drag to turn, scroll to zoom, right-drag to move.";
+    } catch (e) { note.textContent = "This model could not be shown. " + e.message; }
+  }
+
+  function about() {
+    const m = model, s = m && m.stats;
+    if (!m) { $("about").replaceChildren(); return; }
+    const facts = [], add = (t, v, c) => facts.push(h("div", {}, h("dt", {}, t), h("dd", { class: c }, v)));
+    if (s) {
+      add("Size", s.size.map(v => nice(v)).join(" \u00d7 ") + " mm");
+      if (s.size.some((v, i) => v > +info.view["bed_" + "xyz"[i]])) add("Bed", "larger than the printer", "warn");
+      add("Triangles", nice(s.triangles));
+      add("Surface", s.watertight ? "watertight" : `${nice(s.open_edges + s.bad_edges)} faulty edges`, s.watertight ? "good" : "warn");
+      if (s.watertight) add("Solid weight", nice(s.volume * info.view.density) + " g");
+      if (s.pieces > 1) add("Pieces", nice(s.pieces));
+    }
+    if (m.seconds) add("Made in", span(m.seconds));
+    if (m.by) add("By", m.by);
+    const get2 = (k, t) => h("button", { type: "button", class: k === "stl" ? "go" : "", onclick: () => { h("a", { href: url(m.id, k) + "?download", download: "" }).click(); } }, t);
+    const may = info.anyone_deletes || host();
+    $("about").replaceChildren(h("div", { class: "top" }, m.source ? h("img", { class: "src", src: url(m.id, "source", m.version), alt: "The picture it was made from" }) : "", h("h2", {}, m.title), m.color ? get2("glb", "GLB with color") : "", get2("obj", "OBJ"), get2("stl", "Download STL")),
+      h("dl", { class: "facts" }, facts),
+      h("div", { class: "under" }, m.shape && may ? h("button", { type: "button", class: "link", onclick: resize }, "Change size or base") : "", m.params ? h("button", { type: "button", class: "link", onclick: () => { set(m.params); toast("Its settings are on the left now, seed included."); } }, "Use its settings") : "",
+        may ? h("button", { type: "button", class: "link", onclick: rename }, "Rename") : "", may ? h("button", { type: "button", class: "link", onclick: remove }, "Delete") : ""));
+  }
+  function dialog(title, body, action, run, wide) {
+    const d = h("dialog", { class: wide ? "wide" : "" }), err = h("p", { class: "bad" });
+    const go = async e => { if (e) e.preventDefault(); try { await run(); d.close(); } catch (x) { err.textContent = x.message; } };
+    d.append(h("form", { onsubmit: go }, h("h2", {}, title), body, err, h("div", { class: "end" }, h("button", { type: "button", onclick: () => d.close() }, action ? "Cancel" : "Close"), action ? h("button", { class: "go" }, action) : null)));
+    d.addEventListener("close", () => d.remove()); document.body.append(d); d.showModal();
+  }
+  function rename() { const f = h("input", { type: "text", value: model.title, maxLength: 80, "aria-label": "New name" }); dialog("Rename the model", f, "Rename", async () => { model = await api("POST", `/models/${encodeURIComponent(model.id)}/rename`, { title: f.value }); about(); models(); }); }
+  function remove() { const m = model; dialog(`Delete ${m.title}?`, h("p", {}, "It moves to the .trash folder on the server, where it can be brought back by hand."), "Delete", async () => { await api("DELETE", "/models/" + encodeURIComponent(m.id)); model = null; load++; if (viewer) viewer.clear(); note.textContent = ""; about(); marks(); models(); }); }
+  function resize() {
+    const v = { ...model.params }, ps = schema.params.filter(p => p.key.startsWith("print.")), rows = [], show = () => rows.forEach(r => r());
+    const body = h("div", { class: "ix-kit" }, h("p", { class: "sub" }, "The shape stays the same and the STL is written again, in a few seconds."), ps.map(p => {
+      const c = control(p, v[p.key], x => { v[p.key] = x; show(); }), err = h("p", { class: "err" }), el = h("div", { class: "field" }, h("div", { class: "name" }, h("label", { htmlFor: c.id }, p.label)), c.el, err);
+      rows.push(() => { el.hidden = !active(p, k => v[k] || "", params); err.textContent = el.hidden ? "" : fault(p, v[p.key]); });
+      return el;
+    }));
+    show();
+    dialog("Change size or base", body, "Write the STL again", async () => { await api("POST", `/models/${encodeURIComponent(model.id)}/print`, Object.fromEntries(ps.map(p => [p.key, v[p.key]]))); await open(model.id); models(); });
+  }
+
+  // --- finished models -----------------------------------------------------------------------
+  let find = "", filter = "", page = 1, shown = "";
+  const FILTERS = [["", "All"], ["plain", "Plain"], ["color", "Color"], ["tight", "Watertight"]];
+  const filterButtons = FILTERS.map(([v, t]) => h("button", { type: "button", onclick: () => { filter = v; page = 1; models(); } }, t));
+  function markModels() { $("models").querySelectorAll("button").forEach(b => { if (model && b.dataset.id === model.id) b.setAttribute("aria-current", "true"); else b.removeAttribute("aria-current"); }); }
+  const models = tell(async () => {
+    filterButtons.forEach((b, i) => b.setAttribute("aria-pressed", FILTERS[i][0] === filter));
+    const r = await api("GET", `/models?q=${encodeURIComponent(find)}&filter=${filter}&page=${page}&per=${info.view.per_page || 24}`);
+    page = r.page;
+    const key = JSON.stringify([r.items.map(m => [m.id, m.version]), r.pages, r.page]);
+    if (key !== shown) {
+      shown = key;
+      $("models").replaceChildren(...r.items.map(m => h("li", {}, h("button", { type: "button", "data-id": m.id, title: m.title, onclick: () => open(m.id) }, h("img", { src: url(m.id, "thumb", m.version), alt: "", loading: "lazy" }), h("b", {}, m.title), h("small", {}, m.stats ? nice(m.stats.size[2]) + " mm tall" : "")))), r.items.length ? "" : h("li", { class: "none" }, find || filter ? "Nothing matches." : "Finished models are kept here."));
+      $("pages").replaceChildren(...(r.pages > 1 ? [h("button", { type: "button", disabled: page < 2, "aria-label": "Newer", onclick: () => { page--; models(); } }, "\u2039"), `${page} of ${r.pages}`, h("button", { type: "button", disabled: page >= r.pages, "aria-label": "Older", onclick: () => { page++; models(); } }, "\u203a")] : []));
+    }
+    markModels();
+    return r;
+  });
+  let findTimer;
+  $("find").oninput = () => { clearTimeout(findTimer); findTimer = setTimeout(() => { find = $("find").value; page = 1; models(); }, 200); };
+  $("add").onclick = () => $("add-file").click();
+  $("add-file").onchange = tell(async () => { const f = $("add-file").files[0]; $("add-file").value = ""; if (!f) return; const r = await api("POST", "/models?name=" + encodeURIComponent(f.name.replace(/\.stl$/i, "")), f); await models(); open(r.id); });
+
+  // --- queue ---------------------------------------------------------------------------------
+  let seen = null;
+  const what = j => [j.detail, j.steps + " steps", j.color ? "color" : "", j.views > 1 ? j.views + " sides" : "", j.by ? "by " + j.by : ""].filter(Boolean).join(", ");
+  const host = () => info.admin && (info.password || ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname));
+  const drop1 = (j, t) => h("button", { type: "button", onclick: tell(async () => { await api("DELETE", "/jobs/" + j.id); await poll(); }) }, t);
+  function drawQueue() {
+    const q = queue, r = q.running, mine = q.waiting.filter(j => j.mine), n = q.waiting.length + (r ? 1 : 0);
+    $("queue-count").textContent = n; $("queue-count").hidden = !n;
+    $("mini").replaceChildren(...(r && r.mine ? [h("b", {}, r.name), ` ${Math.round(r.progress * 100)}%, ${r.stage.toLowerCase()}` + (r.left !== undefined ? `, about ${span(r.left)} left` : "")]
+      : mine.length ? [h("b", {}, mine[0].name), mine[0].position === 1 ? " is next" : ` is number ${mine[0].position} in line`, mine[0].starts_in !== undefined ? `, starts in about ${span(mine[0].starts_in)}` : ""]
+      : r ? [`Making ${r.name}, ${Math.round(r.progress * 100)}%`] : []));
+    if ($("page-queue").hidden) return;
+    const old = document.activeElement && document.activeElement.dataset.k;
+    $("page-queue").replaceChildren(h("div", {},
+      r ? h("div", { class: "now" + (r.mine ? " mine" : "") }, h("div", { class: "head" }, h("h2", {}, r.name + (r.mine ? " (yours)" : "")), h("span", { class: "sub" }, r.left !== undefined ? `about ${span(r.left)} left` : "no estimate yet")),
+        h("div", { class: "heat", role: "progressbar", "aria-label": "Progress", "aria-valuenow": Math.round(r.progress * 100), "aria-valuemin": 0, "aria-valuemax": 100 }, h("i", { style: `width:${r.progress * 100}%` })),
+        h("div", { class: "head" }, h("span", {}, `${r.stage}, ${Math.round(r.progress * 100)}%`), h("span", { class: "sub" }, `${what(r)}, running for ${span(r.elapsed)} `, r.mine || host() ? h("button", { type: "button", class: "link", onclick: tell(async () => { await api("DELETE", "/jobs/" + r.id); await poll(); }) }, "Stop") : "")))
+        : h("div", { class: "now" }, h("h2", {}, q.paused ? "Paused" : "Nothing is being made"), h("p", { class: "sub" }, q.paused ? "Requests are kept and start when the queue is resumed in Settings." : "A request sent now starts at once.")),
+      h("h3", {}, q.waiting.length ? `Waiting (${q.waiting.length})` : "Nobody is waiting"),
+      h("ol", { class: "line" }, q.waiting.map(j => h("li", { class: j.mine ? "mine" : "" }, h("span", { class: "n" }, j.position), h("span", {}, h("b", {}, j.name + (j.mine ? " (yours)" : "")), h("small", {}, what(j))),
+        h("span", { class: "when" }, j.starts_in === undefined ? "" : j.position === 1 && j.starts_in < 5 ? "starting" : `starts in ${span(j.starts_in)}`, j.ready_in !== undefined ? h("small", {}, `ready in ${span(j.ready_in)}`) : ""),
+        h("span", { class: "acts" }, host() && j.position > 1 ? h("button", { type: "button", onclick: tell(async () => { await api("POST", `/jobs/${j.id}/first`); await poll(); }) }, "Make next") : "", j.mine || host() ? drop1(j, "Cancel") : "")))),
+      q.recent.length ? h("h3", {}, "Finished") : "",
+      h("ul", { class: "line" }, q.recent.map(j => h("li", {}, h("span", { class: "n " + (j.state === "done" ? "good" : j.state === "failed" ? "bad" : "") }, j.state === "done" ? "\u2713" : j.state === "failed" ? "!" : "\u2013"),
+        h("span", {}, h("b", {}, j.name), h("small", { class: j.state === "failed" ? "bad" : "" }, j.state === "failed" ? j.error : j.state === "cancelled" ? "Cancelled" : `${what(j)}, took ${span(j.finished - j.started)}`)), h("time", { class: "sub" }, new Date(j.finished * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })),
+        h("span", { class: "acts" }, j.state === "done" ? h("button", { type: "button", onclick: () => { location.hash = "create"; open(j.model); } }, "Show") : "", h("button", { type: "button", "data-k": "log" + j.id, onclick: tell(async () => { const t = await fetch(`/api/jobs/${j.id}/log`); dialog("Engine log: " + j.name, h("div", { class: "log" }, t.ok ? await t.text() : "There is no log."), null, () => {}, true); }) }, "Log"), j.mine || host() ? drop1(j, "Clear") : ""))))));
+    if (old) { const b = document.querySelector(`[data-k="${CSS.escape(old)}"]`); if (b) b.focus(); }
+  }
+  async function poll() {
+    let q;
+    try { q = await api("GET", "/jobs"); } catch (e) { $("mini").textContent = e.message; return; }
+    queue = q;
+    const doneNow = q.recent.filter(j => j.state === "done"), ended = q.recent.filter(j => j.mine);
+    if (seen) {
+      for (const j of ended) if (!seen.has(j.id)) { if (j.state === "done") { toast(`${j.name} is ready.`); open(j.model); } else if (j.state === "failed") toast(`${j.name} failed. ${j.error}`); }
+      if (doneNow.some(j => !seen.has(j.id))) models();
+    }
+    seen = new Set(q.recent.map(j => j.id));
+    drawQueue(); refresh();
+  }
+  (async function loop() { for (;;) { await new Promise(r => setTimeout(r, document.hidden ? 10000 : queue && (queue.running || queue.waiting.length) ? 1500 : 4000)); await poll(); } })();
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { poll(); models(); } });
+
+  // --- settings, pages, start ----------------------------------------------------------------
+  let editor = null;
+  function lockBar() {
+    $("unlock").hidden = !(info.password && !info.admin);
+    const f = h("input", { type: "password", "aria-label": "Settings password", autocomplete: "current-password" });
+    $("unlock").replaceChildren(h("form", { onsubmit: async e => { e.preventDefault(); password = f.value; await getInfo(); if (!info.admin) { password = ""; toast("That is not the password."); } else { try { sessionStorage.setItem("mk-password", password); } catch (x) { /* none */ } if (editor) editor.reload(); } lockBar(); } }, "Changes need the settings password.", f, h("button", {}, "Unlock")));
+  }
+  function applyTheme() { const t = info.view.theme; document.documentElement.dataset.theme = t === "auto" ? (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") : t || "dark"; document.title = $("title").textContent = info.view.title || "MeshKiln"; if (viewer) viewer.draw(); }
+  async function getInfo() { info = await api("GET", "/info"); $("fault").hidden = !info.faults.length; $("fault").textContent = info.faults.join(" "); applyTheme(); }
+  async function getSchema() { schema = await api("GET", "/settings"); params = Object.fromEntries(schema.params.map(p => [p.key, p])); }
+  function route() {
+    const at = ["queue", "settings"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "create";
+    for (const p of ["create", "queue", "settings"]) $("page-" + p).hidden = p !== at;
+    document.querySelectorAll("header nav a").forEach(a => { if (a.hash === "#" + at) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
+    if (at === "settings") { lockBar(); if (!editor) editor = InixEditor.mount($("editor"), { base: "/api/settings", headers, onSaved: async () => { await getInfo(); await getSchema(); lockBar(); shown = ""; models(); if (viewer && model) open(model.id, true); } }); }
+    if (at === "queue" && queue) drawQueue();
+    if (at === "create" && viewer) viewer.draw();
+  }
+  addEventListener("hashchange", route);
+  (async () => {
+    $("view").append(welcome, ...tools, note);
+    $("filters").replaceChildren(...filterButtons);
+    try { viewer = new MeshView.Viewer($("view")); } catch (e) { note.textContent = e.message; }
+    marks();
+    try { await getInfo(); await getSchema(); } catch (e) { $("fault").hidden = false; $("fault").textContent = e.message + " Reload the page when it is back."; return; }
+    buildCreate(); route();
+    await poll();
+    const r = await api("GET", "/models?per=1").catch(() => null);
+    await models();
+    if (r && r.items.length && !model) open(r.items[0].id);
+  })();
+})();

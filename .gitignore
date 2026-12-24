@@ -1,0 +1,7 @@
+build/
+bin/
+models/
+work/
+CONVERTED/
+meshkiln.ini
+.*.history/

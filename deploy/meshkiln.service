@@ -1,0 +1,22 @@
+[Unit]
+Description=MeshKiln, pictures to printable STL
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=meshkiln
+WorkingDirectory=/opt/meshkiln
+ExecStart=/opt/meshkiln/bin/meshkiln -c /opt/meshkiln/meshkiln.ini
+Environment=MESHKILN_HOST=0.0.0.0
+Restart=on-failure
+# A model in progress goes back to the front of the queue and starts again.
+KillMode=mixed
+TimeoutStopSec=20
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/meshkiln
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
