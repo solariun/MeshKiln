@@ -5,6 +5,7 @@
 #include <csignal>
 #include <ctime>
 #include <fcntl.h>
+#include <mutex>
 #include <poll.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
@@ -22,6 +23,10 @@ double now() { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (do
 ProcessResult runProcess(const std::vector<std::string>& argv, int niceness, double timeout,
                          const std::atomic<bool>& stop, const std::function<void(const std::string&)>& onLine) {
     ProcessResult r = {false, false, false, -1, 0};
+    // Programs start one after another: a child forked between pipe() and FD_CLOEXEC would keep the
+    // other's pipe open, and that one would seem to run until both have ended.
+    static std::mutex starting;
+    std::unique_lock<std::mutex> alone(starting);
     int fd[2];
     if (argv.empty() || pipe(fd) != 0) return r;
     fcntl(fd[0], F_SETFD, FD_CLOEXEC);
@@ -48,6 +53,7 @@ ProcessResult runProcess(const std::vector<std::string>& argv, int niceness, dou
         (void)n;
         _exit(127);
     }
+    alone.unlock();
     close(fd[1]);
     if (nul >= 0) close(nul);
     if (pid < 0) { close(fd[0]); return r; }

@@ -7,6 +7,7 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 
 | Date | Change |
 |---|---|
+| 2026-12-24 | **Several models at the same time** (D13, E6) and **the AI model page** (D14), both asked for. `running` in `GET /api/jobs` is now a list. Progress positions with color follow E5. |
 | 2026-12-24 | **First real run with color through the page** measured (E5); P6 closed. |
 | 2026-12-24 | **Settings as graphical panels** ("a full graphical interface to show each parameter on section internal panels, a graphical element for each item", "a panel that explains each one"): groups, effects and icons for all 60 parameters; folder picker. The work is in INIx (its D12, D13). |
 | 2026-12-24 | **Truly solid models** (D6, E3): the engine's watertight step gave a closed but hollow shell. `engine/solid.h` replaces it. |
@@ -28,6 +29,8 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 | D10 | **STL in millimetres, Z up, resting on 0.** Size and base can change later without the engine. |
 | D11 | **Default port 8080.** |
 | D12 | **Own name, look and pictures.** The layout follows the screenshot given; no name, art or text of the service in it is used. |
+| D13 | **`queue.concurrent` (1 to 8, default 1) models are made at the same time**, each in its own engine process with its own weights in memory. The default stays 1 because two would not fit well in 16 GB and share one graphics card. Lowering it stops nobody. |
+| D14 | **The weights are explained and linked, not downloaded, by the page**: `src/Weights.cpp` is the one list of files, types and links. Downloading stays with `tools/get-models.sh`, on the server. |
 
 ## 1. Requirements
 
@@ -38,6 +41,8 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 | R3 | `CONVERTED` in the running directory, or set by INI | done |
 | R4 | Shared queue with position and expected time | done, E2 |
 | R5 | Every parameter managed graphically, in sections, with an explanation | done, E4 |
+| R7 | Several requests at once, number set by INI | done, E2, E6 |
+| R8 | Links to the model files and an explanation of the types | done, E4 |
 | R6 | Runs on a Linux server for the network | written, not tried: P1 |
 
 ## 2. Parts
@@ -47,6 +52,7 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 | `src/Params.cpp` | every parameter |
 | `src/Web.cpp`, `src/main.cpp` | requests and rights; start-up |
 | `src/Queue.cpp` | the line, the child processes, progress and time estimates |
+| `src/Weights.cpp` | the AI model's files, types and links |
 | `src/Library.cpp`, `src/Mesh.cpp` | finished models; STL, GLB, size, base, checks, thumbnails |
 | `engine/` | the finishing program: closing, solid remesh, simplifying |
 | `web/` | the page and the WebGL viewer, compiled into the program |
@@ -61,10 +67,11 @@ All on macOS, Apple M2, 16 GB, 2026-12-24.
 | # | What | How |
 |---|---|---|
 | E1 | Real picture to STL | the engine's own test picture, 512, 12 steps, no color: 937 s, 5.6 GB at most |
-| E2 | Queue: turns, limits, cancel, restart, color path, failures | `test_queue`, 50 checks, stand-in engine |
+| E2 | Queue: turns, limits, cancel, restart, color path, failures | `test_queue`, 61 checks, stand-in engine |
 | E3 | Solid: 67.9 cm3 instead of 9.9 at 100 mm, one piece, no open or bad edges, filled cross-sections | measured on the E1 model; `test_mesh`, 31 checks for the file and mesh code |
 | E4 | Page and settings | by hand, stand-in engine: 1440, 1200 and 375 px, light and dark |
 | E5 | Whole path with color, sent through the page | the same picture, 512, 12 steps: 1257 s; STL in one piece, 188,258 triangles, no open or bad edges, 76.1 cm3 at 100 mm; colored GLB shown in the viewer |
+| E6 | Three at the same time, two waiting, with expected times | page, by hand, stand-in engine |
 
 ## 4. Open
 
@@ -76,3 +83,5 @@ All on macOS, Apple M2, 16 GB, 2026-12-24.
 | P4 | A base is a second piece overlapping the model, so "Pieces" says 2. Slicers join them; a real union would be cleaner. |
 | P5 | No encryption and no accounts. For trusted networks only. |
 | P6 | No automatic builds or releases yet. |
+| P7 | Several models at once have only run with the stand-in engine. Real speed and memory use are not measured, and all of them use the one card set in `engine.gpu`. |
+| P8 | Only q8 weights have been run. What is said of q4 and f16 follows from their size and precision, not from a comparison. The sizes in `src/Weights.cpp` are those published on 2026-12-24. |

@@ -168,6 +168,9 @@ inix::Schema build() {
         .help("Stores fine relief as shading in the GLB.")
         .when("texture.enabled=on").tag("generate").advanced();
 
+    s.integer("queue.concurrent", 1).label("Models at the same time").group("Together")
+        .effect("Each model is ready sooner and memory use stays low.", "More people served at once, each more slowly; too many run out of memory.").range(1, 8).step(1)
+        .help("How many requests the server works on at once; the rest wait in line. Each one loads the engine and weights again: about 6 GB of memory at Detail 512 with q8 weights, more above. On one graphics card they share its speed. Lowering it lets running ones finish.");
     s.integer("queue.max_waiting", 50).label("Longest queue").group("Limits")
         .effect("People are turned away sooner.", "Longer lines and more pictures on disk.").range(1, 1000).step(1)
         .help("New requests are refused beyond this many waiting.");
@@ -179,7 +182,7 @@ inix::Schema build() {
         .help("Alternates between people, so one person's batch does not hold up everybody. Off is strictly first come, first served.");
     s.toggle("queue.paused", false).label("Pause").group("Order")
         .effect("Models are made as they come.", "Requests wait until you resume.")
-        .help("Finishes the current model, then waits. Requests are still accepted.");
+        .help("Finishes the models being made, then waits. Requests are still accepted.");
     s.integer("queue.keep_finished", 30).label("Finished entries kept").group("Limits")
         .effect("A shorter list.", "A longer list, more logs on disk.").range(0, 500).step(1)
         .help("How many finished requests stay listed, with their logs.")
@@ -192,7 +195,7 @@ inix::Schema build() {
         .help("meshkiln-finish, built by `make engine`.")
         .tag("local");
     s.path("engine.models", "models").required().label("Weights folder").group("Files")
-        .help("The .gguf files fetched by `make models`.")
+        .help("The .gguf files fetched by `make models`. The AI model page explains the types and links every file.")
         .tag("local");
     s.integer("engine.gpu", 0).label("Graphics card").group("Hardware")
         .effect("-1: the processor, very slow.", "The second, third and further cards.").widget("number").range(-1, 16).step(1)

@@ -8,7 +8,9 @@ networks run in a GGML engine (the llama.cpp family) on Metal, CUDA, Vulkan or R
 - **Middle**: the newest model in 3D, with solid, triangle and overhang views, size and weight.
 - **Right**: the finished models, plain STL files in `CONVERTED/`. Your own STLs can be added.
 - **Queue**: anyone on the network can send requests, follow the line and see when theirs is due.
-- **Settings**: 60 parameters in panels, each with its own graphical control beside an explanation
+- **AI model**: which types of weights there are, what each is for, links to every file, and what is
+  installed.
+- **Settings**: 61 parameters in panels, each with its own graphical control beside an explanation
   of what it does. Backed by a plain `meshkiln.ini`, with review before saving and earlier versions.
 
 Picking the project up again, or starting a new session on it? Read [spec.md](spec.md), then
@@ -51,6 +53,7 @@ by hand; the page notices. The most asked for:
 | Setting | Default |
 |---|---|
 | `[folders] converted` | `CONVERTED`, relative to where the server was started |
+| `[queue] concurrent` | 1: how many models are made at the same time, up to 8. Each needs about 6 GB at detail 512 |
 | `[server] port` | 8080, or the variable `MESHKILN_PORT` |
 | `[server] host` | who can reach it: this computer or the network. Also `MESHKILN_HOST` |
 | `[access] password` | none: anyone who can open the page may change most settings |
@@ -65,8 +68,8 @@ There is no encryption and there are no accounts. Keep it on a network you trust
 |---|---|
 | `make` | the server |
 | `make engine` | the engine and the finishing program; `ENGINE_FLAGS=-DGGML_CUDA=ON` on Linux |
-| `make models WEIGHTS=q8` | weights; `q4` is smaller, `f16` larger |
-| `make test` | 81 checks, with a stand-in engine |
+| `make models WEIGHTS=q8` | weights; `q4` is smaller, `f16` larger; see the AI model page |
+| `make test` | 92 checks, with a stand-in engine |
 
 Submodules update by themselves; `UPDATE=0` leaves them alone.
 

@@ -5,7 +5,7 @@ browser ── HTTP ──> meshkiln (C++11)                       one process, 
                       Web       requests, rights, uploads
                       Editor    settings screens (INIx) <─> meshkiln.ini
                       Queue     fair line, kept in work/jobs/ID/
-                        │ one child process at a time
+                        │ queue.concurrent child processes at a time
                         ├─ trellis-cli        picture -> raw.ply (skin) or raw.glb (textured)
                         └─ meshkiln-finish    skin -> closed, solid, simplified final.glb
                       Library   final.glb -> size, base, position -> CONVERTED/NAME.stl
@@ -50,8 +50,13 @@ A request is a folder: `job.json`, its pictures, `log.txt`. The order is worked 
 "Take turns" on, people alternate, so a batch does not block the others. Restarting the server puts
 an interrupted request back at the front.
 
+`queue.concurrent` threads work on the line, each with its own engine process; a request that ends
+wakes the others. Waiting times are worked out by handing the line to the first free place.
+
 Time left comes from what this machine did before: `work/times.json` holds a moving average for
-each detail level, with and without color, at 12 steps. The bar's stages are in `src/Queue.cpp`
+each detail level, with and without color, at 12 steps; `512@2` is
+a run that shared the machine with one other. Without a measurement, n models are taken to need n
+times as long. The bar's stages are in `src/Queue.cpp`
 (`kStages`). Measured on an M2 with 16 GB, detail 512, 12 steps, in seconds:
 
 | Stage | No color | With color |

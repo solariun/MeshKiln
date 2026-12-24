@@ -6,6 +6,7 @@
 
 #include "Assets.h"
 #include "Util.h"
+#include "Weights.h"
 
 using inix::Request;
 using inix::Response;
@@ -50,7 +51,7 @@ std::vector<std::string> engineFaults(const Values& v) {
     need.push_back("dinov3"); need.push_back("ss_flow"); need.push_back("ss_dec"); need.push_back("shape_flow_512"); need.push_back("shape_dec");
     std::string missing;
     for (size_t i = 0; i < need.size(); ++i) if (!exists(dir + need[i] + ".gguf")) missing += (missing.empty() ? "" : ", ") + need[i] + ".gguf";
-    if (!missing.empty()) f.push_back("Weights are missing: " + missing + ". On the server, run: make models");
+    if (!missing.empty()) f.push_back("Weights are missing: " + missing + ". On the server, run: make models (or see the AI model page)");
     return f;
 }
 
@@ -204,6 +205,7 @@ Response Web::answer(const Request& r) {
         if (r.path == "/inix-editor.js") return inix::Editor::script();
         if (r.path == "/inix-editor.css") return inix::Editor::style();
         if (r.path == "/api/info") return info(r);
+        if (r.path == "/api/weights") return done(weights(settings_.all()));
     }
     if (editor_.owns(r)) return editor_.answer(r);
     if (r.path == "/api/jobs" || startsWith(r.path, "/api/jobs/")) return jobs(r);

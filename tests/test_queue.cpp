@@ -93,17 +93,17 @@ int main() {
         CHECK(ann.get("/api/jobs").get("waiting").at(0).get("id").asString() == b1);
         CHECK(s.change({{"queue.max_per_person", "2"}}, p) && ann.send("too many", pic).status == 422);
         s.change({{"queue.paused", "off"}}, p);
-        CHECK(waitFor([&]() { return ann.get("/api/jobs").get("running").isObject(); }));
-        CHECK(waitFor([&]() { const Json r = ann.get("/api/jobs").get("running"); return r.get("progress").asNumber() > 0.1 && r.get("progress").asNumber() < 0.6 && r.get("stage").asString() == "Finding the rough form"; }));
-        CHECK(waitFor([&]() { const Json q2 = ann.get("/api/jobs"); return q2.get("waiting").size() == 0 && !q2.get("running").isObject(); }));
+        CHECK(waitFor([&]() { return ann.get("/api/jobs").get("running").size() > 0; }));
+        CHECK(waitFor([&]() { const Json r = ann.get("/api/jobs").get("running").at(0); return r.get("progress").asNumber() > 0.1 && r.get("progress").asNumber() < 0.6 && r.get("stage").asString() == "Finding the rough form"; }));
+        CHECK(waitFor([&]() { const Json q2 = ann.get("/api/jobs"); return q2.get("waiting").size() == 0 && q2.get("running").size() == 0; }));
         const Json m = ann.get("/api/models");
         CHECK(m.get("total").asNumber() == 3 && exists(d + "/CONVERTED/Bob-one.stl"));
         std::string log;
         CHECK(q.log(b1, log) && log.find("back.png:back") != std::string::npos && log.find("--no-texture") != std::string::npos && log.find("--faces 200000") != std::string::npos);
         const Json one = ann.get("/api/models/Bob-one");
         CHECK(one.get("stats").get("watertight").asBool() && std::abs(one.get("stats").get("size").at(2).asNumber() - 100) < 0.01 && one.get("params").get("shape.seed").asString() != "0");
-        CHECK(ann.send("later", pic).status == 202 && waitFor([&]() { return ann.get("/api/jobs").get("running").get("left").asNumber(-1) >= 0; }));   // learned from the runs before
-        CHECK(waitFor([&]() { return !ann.get("/api/jobs").get("running").isObject(); }));
+        CHECK(ann.send("later", pic).status == 202 && waitFor([&]() { return ann.get("/api/jobs").get("running").at(0).get("left").asNumber(-1) >= 0; }));   // learned from the runs before
+        CHECK(waitFor([&]() { return ann.get("/api/jobs").get("running").size() == 0; }));
 
         // The colored path: the solid STL and the colored copy are two files.
         setenv("MESHKILN_FAKE_TEX", (d + "/tex.png").c_str(), 1);
@@ -120,9 +120,37 @@ int main() {
         // Cancel while running: stops at once, engine and all.
         setenv("MESHKILN_FAKE_SLEEP", "5", 1);
         const std::string slow = idOf(ann.send("slow", pic));
-        CHECK(waitFor([&]() { return ann.get("/api/jobs").get("running").get("id").asString() == slow; }));
+        CHECK(waitFor([&]() { return ann.get("/api/jobs").get("running").at(0).get("id").asString() == slow; }));
         CHECK(bob.ask("DELETE", "/api/jobs/" + slow).status == 403 && ann.ask("DELETE", "/api/jobs/" + slow).status == 200);
         CHECK(waitFor([&]() { return ann.get("/api/jobs").get("recent").at(0).get("state").asString() == "cancelled"; }, 3000));
+
+        // Two at the same time: both run, the third waits, one ends without the other, and lowering stops nobody.
+        setenv("MESHKILN_FAKE_SLEEP", "0.1", 1);
+        CHECK(s.change({{"queue.max_per_person", "9"}, {"queue.concurrent", "2"}}, p) && !s.change({{"queue.concurrent", "9"}}, p) && !s.change({{"queue.concurrent", "0"}}, p));
+        p.clear();
+        const std::string t1 = idOf(ann.send("pair one", pic)), t2 = idOf(ann.send("pair two", pic)), t3 = idOf(ann.send("pair three", pic));
+        CHECK(waitFor([&]() { const Json x = ann.get("/api/jobs"); return x.get("running").size() == 2 && x.get("waiting").size() == 1; }));
+        j = ann.get("/api/jobs");
+        CHECK(j.get("concurrent").asNumber() == 2 && j.get("waiting").at(0).get("id").asString() == t3 && j.get("waiting").at(0).get("starts_in").asNumber(-1) >= 0);
+        CHECK(ann.ask("DELETE", "/api/jobs/" + t1).status == 200);
+        CHECK(waitFor([&]() { const Json x = ann.get("/api/jobs"); return x.get("running").size() == 2 && x.get("waiting").size() == 0; }));   // t3 took the place
+        CHECK(s.change({{"queue.concurrent", "1"}}, p) && ann.get("/api/jobs").get("running").size() == 2);
+        const std::string t4 = idOf(ann.send("pair four", pic));
+        size_t most = 0; bool early = false;
+        CHECK(waitFor([&]() {
+            const Json x = ann.get("/api/jobs");
+            most = std::max(most, x.get("running").size());
+            for (size_t i = 0; i < x.get("running").size(); ++i) if (x.get("running").at(i).get("id").asString() == t4 && x.get("running").size() > 1) early = true;
+            return x.get("running").size() == 0 && x.get("waiting").size() == 0;
+        }) && most <= 2 && !early);
+        CHECK(ann.get("/api/models/pair-two").isObject() && ann.get("/api/models/pair-two").get("stats").isObject() && ann.ask("GET", "/api/models/pair-one").status == 404 && ann.ask("GET", "/api/models/pair-three/stl").status == 200 && ann.ask("GET", "/api/models/pair-four/stl").status == 200);
+        std::string times;
+        CHECK(readFile(d + "/work/times.json", times) && times.find("\"512@2\"") != std::string::npos);
+
+        // Where the AI model's files come from, and which are here.
+        j = ann.get("/api/weights");
+        CHECK(j.get("types").size() == 3 && j.get("files").size() == 10 && j.get("installed").asString() == "other");
+        CHECK(j.get("files").at(0).get("links").get("q8").asString() == "https://huggingface.co/ilintar/trellis2-gguf/resolve/main/q8/dinov3.gguf?download=true" && j.get("files").at(5).get("have").asString().empty());
 
         // The library.
         CHECK(ann.ask("POST", "/api/models/Bob-one/print", "{\"print.size\":\"50\",\"print.base\":\"round\"}").status == 200);
@@ -156,7 +184,7 @@ int main() {
 
         // Stop in the middle: the request must be there again after a restart.
         ann.send("survivor", pic);
-        CHECK(waitFor([&]() { return ann.get("/api/jobs").get("running").isObject(); }));
+        CHECK(waitFor([&]() { return ann.get("/api/jobs").get("running").size() > 0; }));
         const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
         q.stop();
         CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(3));

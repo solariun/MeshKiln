@@ -21,17 +21,18 @@ long long now() { return (long long)std::time(NULL); }
 struct Stage { const char* tag; double plain, color; const char* label; };
 const Stage kStages[] = {
     {"[1/6]", 0.01, 0.01, "Cutting out the subject"},
-    {"[2/6]", 0.04, 0.03, "Reading the picture"},
-    {"[3/6]", 0.05, 0.04, "Finding the rough form"},
-    {"[4/7]", 0.50, 0.28, "Working out the detail"},
-    {"[5/7]", 0.90, 0.52, "Building the surface"},
-    {"[6/7]", 0.93, 0.56, "Coloring"},
-    {"[7/7]", 0.94, 0.90, "Writing the surface"},
+    {"[2/6]", 0.04, 0.04, "Reading the picture"},
+    {"[3/6]", 0.05, 0.13, "Finding the rough form"},
+    {"[4/7]", 0.50, 0.50, "Working out the detail"},
+    {"[5/7]", 0.90, 0.745, "Building the surface"},
+    {"[6/7]", 0.93, 0.755, "Coloring"},
+    {"[7/7]", 0.94, 0.91, "Writing the surface"},
     {"[finish 1/4]", 0.95, 0.95, "Closing gaps"},
     {"[finish 2/4]", 0.955, 0.955, "Making it watertight"},
     {"[finish 3/4]", 0.97, 0.97, "Simplifying"},
     {"[finish 4/4]", 0.99, 0.99, "Saving"},
 };
+const int kMostTogether = 8;   // the upper end of queue.concurrent
 const size_t kStageCount = sizeof kStages / sizeof kStages[0];
 
 // The one line of the engine's output worth showing to a person.
@@ -51,18 +52,20 @@ std::string reason(const std::string& log) {
 }
 }  // namespace
 
-Queue::Queue(Settings& s, Library& l) : settings_(s), library_(l), work_(root()), stopping_(false), cancel_(false) {}
+Queue::Queue(Settings& s, Library& l) : settings_(s), library_(l), work_(root()), stopping_(false) {}
 Queue::~Queue() { stop(); }
 
 void Queue::start() {
     load();
-    thread_ = std::thread(&Queue::loop, this);
+    // One thread for every model that could be made; those above the limit sleep.
+    for (int i = 0; i < kMostTogether; ++i) threads_.push_back(std::thread(&Queue::loop, this));
 }
 
 void Queue::stop() {
     { std::lock_guard<std::mutex> lock(m_); stopping_ = true; }
     cv_.notify_all();
-    if (thread_.joinable()) thread_.join();
+    for (size_t i = 0; i < threads_.size(); ++i) threads_[i].join();
+    threads_.clear();
 }
 
 void Queue::saveJob(const Job& j) {
@@ -166,13 +169,29 @@ std::string Queue::kind(const Values& v) {
     return text(v, "shape.resolution") + (on(v, "texture.enabled") ? "-color" : "");
 }
 
-double Queue::expected(const Values& v) const {
-    return times_.get(kind(v)).asNumber() * real(v, "shape.steps") / 12;
+int Queue::running() const {
+    int n = 0;
+    for (Jobs::const_iterator i = jobs_.begin(); i != jobs_.end(); ++i) if (i->state == "running") ++n;
+    return n;
 }
 
-void Queue::learn(const Values& v, double seconds) {
-    const double per12 = seconds * 12 / real(v, "shape.steps"), old = times_.get(kind(v)).asNumber();
-    times_.set(kind(v), old > 0 ? 0.6 * old + 0.4 * per12 : per12);
+// times.json: "512" is a run alone, "512@2" one that shared the machine with another.
+// Without a measurement for n, models side by side are taken to share the speed evenly.
+double Queue::per12(const std::string& kind, int n) const {
+    for (int d = 0; d <= kMostTogether; ++d) for (int m = n - d; m <= n + d; m += d ? 2 * d : 1) {
+        if (m < 1) continue;
+        const double t = times_.get(m == 1 ? kind : kind + "@" + num(m)).asNumber();
+        if (t > 0) return t * n / m;
+    }
+    return 0;
+}
+
+double Queue::expected(const Values& v, int n) const { return per12(kind(v), n) * real(v, "shape.steps") / 12; }
+
+void Queue::learn(const Job& j, double seconds) {
+    const std::string key = j.together == 1 ? kind(j.v) : kind(j.v) + "@" + num(j.together);
+    const double t = seconds * 12 / real(j.v, "shape.steps"), old = times_.get(key).asNumber();
+    times_.set(key, old > 0 ? 0.6 * old + 0.4 * t : t);
     writeFile(settings_.get("folders.work") + "/times.json", times_.dump());
 }
 
@@ -188,42 +207,59 @@ Json Queue::view(const Job& j, const std::string& owner) const {
 Json Queue::list(const std::string& owner) {
     std::lock_guard<std::mutex> lock(m_);
     const long long t = now();
-    Json out = Json::object(), run, waiting = Json::array(), recent = Json::array();
-    double ahead = 0;
+    Json out = Json::object(), run = Json::array(), waiting = Json::array(), recent = Json::array(), times = Json::object();
+    const std::vector<Jobs::iterator> w = line();
+    const int limit = integer(settings_.all(), "queue.concurrent"), active = running();
+    const int n = std::max(1, std::max(active, std::min(limit, active + (int)w.size())));   // how many will share the machine
+    std::vector<double> free;   // seconds until each place is free
     bool known = true;
     for (Jobs::iterator i = jobs_.begin(); i != jobs_.end(); ++i) if (i->state == "running") {
-        run = view(*i, owner);
-        const double e = expected(i->v), spent = (double)(t - i->started);
+        Json o = view(*i, owner);
+        const double e = expected(i->v, n), spent = (double)(t - i->started);
         // Early on trust the history, later the measured progress of this very run.
         double left = e > 0 ? std::max(0.0, e - spent) : -1;
         if (i->progress > 0.1) {
             const double byRun = spent * (1 - i->progress) / i->progress;
             left = left < 0 ? byRun : left * (1 - i->progress) + byRun * i->progress;
         }
-        run.set("elapsed", spent);
-        if (left >= 0) { run.set("left", left); ahead = left; } else known = false;
+        o.set("elapsed", spent);
+        if (left >= 0) { o.set("left", left); free.push_back(left); } else known = false;
+        run.push(o);
     }
-    const std::vector<Jobs::iterator> w = line();
+    std::sort(free.begin(), free.end());
+    // After the limit was lowered, the first ones to end make no room.
+    if ((int)free.size() > limit) free.erase(free.begin(), free.begin() + ((int)free.size() - limit));
+    if (known) free.resize((size_t)limit, 0.0);
     const bool paused = settings_.on("queue.paused");
     for (size_t i = 0; i < w.size(); ++i) {
         Json o = view(*w[i], owner);
         o.set("position", i + 1);
-        if (known && !paused) o.set("starts_in", ahead);
-        const double e = expected(w[i]->v);
-        if (e > 0) ahead += e; else known = false;
-        if (known && !paused) o.set("ready_in", ahead);
+        if (known && !paused) {
+            std::vector<double>::iterator place = std::min_element(free.begin(), free.end());
+            const double e = expected(w[i]->v, n);
+            o.set("starts_in", *place);
+            if (e > 0) o.set("ready_in", *place += e); else known = false;
+        }
         waiting.push(o);
     }
+    const char* const details[] = {"512", "1024", "1536"};
+    for (int i = 0; i < 6; ++i) {   // what a request sent now would take
+        const std::string k = std::string(details[i / 2]) + (i % 2 ? "-color" : "");
+        const double e = per12(k, std::max(n, std::min(limit, active + (int)w.size() + 1)));
+        if (e > 0) times.set(k, e);
+    }
+    // When a request sent now would start.
+    if (known && !paused) out.set("next_in", *std::min_element(free.begin(), free.end()));
     for (Jobs::reverse_iterator i = jobs_.rbegin(); i != jobs_.rend(); ++i)
         if (i->state != "waiting" && i->state != "running") recent.push(view(*i, owner));
-    return out.set("now", t).set("paused", paused).set("running", run).set("waiting", waiting).set("recent", recent).set("times", times_);
+    return out.set("now", t).set("paused", paused).set("running", run).set("waiting", waiting).set("recent", recent).set("times", times).set("concurrent", limit);
 }
 
 bool Queue::cancel(const std::string& id, const std::string& owner, bool rights, std::string& err) {
     std::lock_guard<std::mutex> lock(m_);
     for (Jobs::iterator i = jobs_.begin(); i != jobs_.end(); ++i) if (i->id == id) {
         if (!rights && (owner.empty() || i->owner != owner)) { err = "Only the person who sent this request can cancel it."; return false; }
-        if (i->state == "running") { cancel_ = true; return true; }
+        if (i->state == "running") { *i->cancel = true; return true; }
         if (i->state == "waiting") {
             i->state = "cancelled";
             i->finished = now();
@@ -283,12 +319,14 @@ void Queue::loop() {
             std::unique_lock<std::mutex> lock(m_);
             while (!stopping_) {
                 const std::vector<Jobs::iterator> w = line();
-                if (!w.empty() && !settings_.on("queue.paused")) {
+                if (!w.empty() && !settings_.on("queue.paused") && running() < settings_.integer("queue.concurrent")) {
                     Job& j = *w[0];
                     id = j.id;
                     j.state = "running"; j.started = now(); j.progress = 0; j.stage = "Starting";
                     lastOwner_ = j.owner;
-                    cancel_ = false;
+                    *j.cancel = false;
+                    const int n = running();
+                    for (Jobs::iterator i = jobs_.begin(); i != jobs_.end(); ++i) if (i->state == "running") i->together = i == w[0] ? n : std::max(i->together, n);
                     saveJob(j);
                     break;
                 }
@@ -371,7 +409,7 @@ void Queue::run(const std::string& id) {
     int flows = 0;
     std::atomic<bool> halt(false);
     const std::function<void(const std::string&)> line = [&](const std::string& l) {
-        if (stopping_ || cancel_) halt = true;
+        if (stopping_ || *j.cancel) halt = true;
         if (lf && log.size() < (4u << 20)) { std::fprintf(lf, "%s\n", l.c_str()); std::fflush(lf); log += l + "\n"; }
         for (size_t i = 0; i < kStageCount; ++i) if (startsWith(l, kStages[i].tag)) {
             from = color ? kStages[i].color : kStages[i].plain;
@@ -394,7 +432,7 @@ void Queue::run(const std::string& id) {
     };
     // The engine can be silent for a minute, so a watcher passes on stop requests at once.
     std::atomic<bool> over(false);
-    std::thread watch([&]() { while (!over) { if (stopping_ || cancel_) halt = true; std::this_thread::sleep_for(std::chrono::milliseconds(100)); } });
+    std::thread watch([&]() { while (!over) { if (stopping_ || *j.cancel) halt = true; std::this_thread::sleep_for(std::chrono::milliseconds(100)); } });
     const double limit = real(s, "engine.timeout") * 60;
     std::string error;
     ProcessResult r = {false, false, false, -1, 0};
@@ -427,12 +465,12 @@ void Queue::run(const std::string& id) {
     }
     std::lock_guard<std::mutex> lock(m_);
     for (Jobs::iterator i = jobs_.begin(); i != jobs_.end(); ++i) if (i->id == id) {
-        if (halted && stopping_ && !cancel_) { i->state = "waiting"; i->started = 0; saveJob(*i); break; }
+        if (halted && stopping_ && !*j.cancel) { i->state = "waiting"; i->started = 0; saveJob(*i); break; }
         i->finished = now();
         i->model = model;
         i->error = error;
         i->state = halted ? "cancelled" : model.empty() ? "failed" : "done";
-        if (!model.empty()) { i->progress = 1; learn(i->v, (double)(i->finished - i->started)); }
+        if (!model.empty()) { i->progress = 1; learn(*i, (double)(i->finished - i->started)); }
         i->stage = "";
         saveJob(*i);
         // Only the record and the log stay; the model is in the library.
@@ -442,6 +480,7 @@ void Queue::run(const std::string& id) {
         break;
     }
     prune();
+    cv_.notify_all();   // there is room for the next one
 }
 
 }  // namespace mk

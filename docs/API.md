@@ -22,9 +22,10 @@ curl -H "X-Browser: my-secret-1234" -F front=@cat.png -F name=Cat -F shape.steps
 | `POST /api/jobs/ID/first` | Make it next. Needs the settings right |
 | `GET /api/jobs/ID/log` | The engine's output, as text |
 
-`GET /api/jobs` answers `now`, `paused`, `running`, `waiting`, `recent` and `times` (seconds a run
+`GET /api/jobs` answers `now`, `paused`, `concurrent`, the lists `running`, `waiting` and `recent`,
+`next_in` (when a request sent now would start) and `times` (seconds a run
 of each kind took here, at 12 steps). Every entry has `id, name, by, mine, state, detail, steps,
-color, views, created, started, finished, error, model`. The running one adds `progress` (0 to 1),
+color, views, created, started, finished, error, model`. Running ones add `progress` (0 to 1),
 `stage`, `elapsed`, `left`. Waiting ones add `position`, `starts_in`, `ready_in`, in seconds. The
 times are missing until a similar model has been made once.
 
@@ -43,5 +44,6 @@ times are missing until a similar model has been made once.
 ## Server and settings
 
 `GET /api/info` tells what is missing (`faults`), whether color and high detail are installed,
-page preferences, whether there is a password and whether you have the right. `/api/settings` and
+page preferences, whether there is a password and whether you have the right. `GET /api/weights`
+lists the AI model's files: types, sizes, links, and which are installed. `/api/settings` and
 below is INIx: see `external/INIx/docs/SCHEMA.md`.

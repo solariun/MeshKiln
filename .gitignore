@@ -1,6 +1,7 @@
 build/
 bin/
 models/
+models-*/
 work/
 CONVERTED/
 meshkiln.ini

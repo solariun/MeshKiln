@@ -109,9 +109,9 @@
   function refresh() {
     updates.forEach(f => f());
     if (!$("cost")) return;
-    const bad = schema.params.some(p => p.key in controls && active(p, get, params) && fault(p, get(p.key))), own = expected(), n = queue ? queue.waiting.length + (queue.running ? 1 : 0) : 0;
-    const last = queue && queue.waiting.length ? queue.waiting[queue.waiting.length - 1].ready_in : queue && queue.running ? queue.running.left : 0;
-    const wait = n === 0 ? "" : n === 1 ? ", after 1 other" : `, after ${n} others`;
+    const bad = schema.params.some(p => p.key in controls && active(p, get, params) && fault(p, get(p.key))), own = expected(), full = queue && (queue.waiting.length || queue.running.length >= queue.concurrent), n = full ? queue.waiting.length + queue.running.length : 0;
+    const last = queue ? queue.next_in : 0;
+    const wait = !n ? "" : n === 1 ? ", after 1 other" : `, after ${n} others`;
     $("cost").className = bad ? "err" : "";
     $("cost").textContent = bad ? "Fix the marked settings first." : !pics.front ? "Add a picture to begin." : own ? `About ${span(own)}${wait}${n && last !== undefined ? `, ready in about ${span(last + own)}` : ""}.` : `No estimate yet: nothing like this has run here${wait}.`;
     $("send").disabled = bad || !pics.front || sending || info.faults.length > 0;
@@ -230,18 +230,19 @@
   const host = () => info.admin && (info.password || ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname));
   const drop1 = (j, t) => h("button", { type: "button", onclick: tell(async () => { await api("DELETE", "/jobs/" + j.id); await poll(); }) }, t);
   function drawQueue() {
-    const q = queue, r = q.running, mine = q.waiting.filter(j => j.mine), n = q.waiting.length + (r ? 1 : 0);
+    const q = queue, r = q.running.find(j => j.mine) || q.running[0], mine = q.waiting.filter(j => j.mine), n = q.waiting.length + q.running.length;
     $("queue-count").textContent = n; $("queue-count").hidden = !n;
     $("mini").replaceChildren(...(r && r.mine ? [h("b", {}, r.name), ` ${Math.round(r.progress * 100)}%, ${r.stage.toLowerCase()}` + (r.left !== undefined ? `, about ${span(r.left)} left` : "")]
       : mine.length ? [h("b", {}, mine[0].name), mine[0].position === 1 ? " is next" : ` is number ${mine[0].position} in line`, mine[0].starts_in !== undefined ? `, starts in about ${span(mine[0].starts_in)}` : ""]
-      : r ? [`Making ${r.name}, ${Math.round(r.progress * 100)}%`] : []));
+      : q.running.length > 1 ? [`Making ${q.running.length} models`] : r ? [`Making ${r.name}, ${Math.round(r.progress * 100)}%`] : []));
     if ($("page-queue").hidden) return;
     const old = document.activeElement && document.activeElement.dataset.k;
     $("page-queue").replaceChildren(h("div", {},
-      r ? h("div", { class: "now" + (r.mine ? " mine" : "") }, h("div", { class: "head" }, h("h2", {}, r.name + (r.mine ? " (yours)" : "")), h("span", { class: "sub" }, r.left !== undefined ? `about ${span(r.left)} left` : "no estimate yet")),
+      q.running.length ? q.running.map(r => h("div", { class: "now" + (r.mine ? " mine" : "") }, h("div", { class: "head" }, h("h2", {}, r.name + (r.mine ? " (yours)" : "")), h("span", { class: "sub" }, r.left !== undefined ? `about ${span(r.left)} left` : "no estimate yet")),
         h("div", { class: "heat", role: "progressbar", "aria-label": "Progress", "aria-valuenow": Math.round(r.progress * 100), "aria-valuemin": 0, "aria-valuemax": 100 }, h("i", { style: `width:${r.progress * 100}%` })),
-        h("div", { class: "head" }, h("span", {}, `${r.stage}, ${Math.round(r.progress * 100)}%`), h("span", { class: "sub" }, `${what(r)}, running for ${span(r.elapsed)} `, r.mine || host() ? h("button", { type: "button", class: "link", onclick: tell(async () => { await api("DELETE", "/jobs/" + r.id); await poll(); }) }, "Stop") : "")))
+        h("div", { class: "head" }, h("span", {}, `${r.stage}, ${Math.round(r.progress * 100)}%`), h("span", { class: "sub" }, `${what(r)}, running for ${span(r.elapsed)} `, r.mine || host() ? h("button", { type: "button", class: "link", onclick: tell(async () => { await api("DELETE", "/jobs/" + r.id); await poll(); }) }, "Stop") : ""))))
         : h("div", { class: "now" }, h("h2", {}, q.paused ? "Paused" : "Nothing is being made"), h("p", { class: "sub" }, q.paused ? "Requests are kept and start when the queue is resumed in Settings." : "A request sent now starts at once.")),
+      h("p", { class: "sub" }, q.concurrent > 1 ? `This server makes up to ${q.concurrent} models at the same time.` : "This server makes one model at a time.", host() ? [" ", h("a", { href: "#settings" }, "Change it in Settings, Queue")] : ""),
       h("h3", {}, q.waiting.length ? `Waiting (${q.waiting.length})` : "Nobody is waiting"),
       h("ol", { class: "line" }, q.waiting.map(j => h("li", { class: j.mine ? "mine" : "" }, h("span", { class: "n" }, j.position), h("span", {}, h("b", {}, j.name + (j.mine ? " (yours)" : "")), h("small", {}, what(j))),
         h("span", { class: "when" }, j.starts_in === undefined ? "" : j.position === 1 && j.starts_in < 5 ? "starting" : `starts in ${span(j.starts_in)}`, j.ready_in !== undefined ? h("small", {}, `ready in ${span(j.ready_in)}`) : ""),
@@ -264,8 +265,27 @@
     seen = new Set(q.recent.map(j => j.id));
     drawQueue(); refresh();
   }
-  (async function loop() { for (;;) { await new Promise(r => setTimeout(r, document.hidden ? 10000 : queue && (queue.running || queue.waiting.length) ? 1500 : 4000)); await poll(); } })();
+  (async function loop() { for (;;) { await new Promise(r => setTimeout(r, document.hidden ? 10000 : queue && (queue.running.length || queue.waiting.length) ? 1500 : 4000)); await poll(); } })();
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { poll(); models(); } });
+
+  // --- the AI model's files --------------------------------------------------------------------
+  const gb = n => n >= 1e9 ? (n / 1e9).toFixed(1) + " GB" : Math.round(n / 1e6) + " MB";
+  const out = (href, ...kids) => h("a", { href, target: "_blank", rel: "noopener noreferrer" }, ...kids);
+  const drawWeights = tell(async () => {
+    const w = await api("GET", "/weights"), name = id => (w.types.find(t => t.id === id) || {}).label, missing = w.files.filter(f => !f.have);
+    const state = !w.installed && missing.length === w.files.length ? "No files are installed yet." : (name(w.installed) ? `${name(w.installed)} is installed` : w.installed === "mixed" ? "Files of different types are installed; that works" : "Files are installed") + (missing.length ? `, without ${missing.map(f => f.name).join(", ")}.` : ", complete.");
+    $("page-model").replaceChildren(h("div", {},
+      h("h2", {}, "The AI model"), h("p", {}, "MeshKiln uses ", out(w.model, "TRELLIS.2-4B"), " by Microsoft, a set of networks that work one after another. The files come from ", out(w.source, "Hugging Face"), ", ready for the ", out(w.engine, "engine"), ". One type is enough: they hold the same networks, stored more or less exactly."),
+      h("p", { class: "have" }, h("b", {}, state), h("small", {}, "Folder on the server: " + w.folder)),
+      h("div", { class: "kinds" }, w.types.map(t => h("section", { class: w.installed === t.id ? "on" : "" }, h("h3", {}, t.label), h("p", { class: "big" }, gb(t.bytes), h("small", {}, " to download")), h("p", {}, t.says), out(t.page, "See the files")))),
+      h("h3", {}, "Download on the server"), h("p", {}, "In MeshKiln's folder, run the line for the type you want. It checks every file and continues where it stopped."),
+      h("dl", { class: "cmds" }, w.types.map(t => [h("dt", {}, t.label), h("dd", {}, h("code", {}, t.command), h("button", { type: "button", onclick: tell(async () => { if (!navigator.clipboard) throw new Error("Copying needs localhost or https. Select the line instead."); await navigator.clipboard.writeText(t.command); toast("Copied."); }) }, "Copy"))])),
+      h("p", {}, "Then choose that folder under Settings, Engine, Weights folder. It is used from the next model on."),
+      h("h3", {}, "Or download single files"), h("p", {}, "Click a size to download. Put the files, with their names unchanged, into one folder on the server."),
+      h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["File", "Needed for", ...w.types.map(t => t.id), "Installed"].map(x => h("th", {}, x)))),
+        h("tbody", {}, w.files.map(f => h("tr", {}, h("td", {}, h("b", {}, f.name), h("small", {}, f.does)), h("td", {}, f.need), w.types.map(t => h("td", {}, out(f.links[t.id], gb(f.sizes[t.id])))), h("td", { class: f.have ? "good" : "sub" }, !f.have ? "no" : f.have === "same" ? "yes" : f.have === "other" ? "yes, other size" : f.have)))))),
+      h("p", { class: "sub" }, "The files include DINOv3 by Meta, which has its own license; read it before commercial use. The engine also knows other models (Pixal3D, Direct3D-V3); MeshKiln does not use those.")));
+  });
 
   // --- settings, pages, start ----------------------------------------------------------------
   let editor = null;
@@ -275,14 +295,15 @@
     $("unlock").replaceChildren(h("form", { onsubmit: async e => { e.preventDefault(); password = f.value; await getInfo(); if (!info.admin) { password = ""; toast("That is not the password."); } else { try { sessionStorage.setItem("mk-password", password); } catch (x) { /* none */ } if (editor) editor.reload(); } lockBar(); } }, "Changes need the settings password.", f, h("button", {}, "Unlock")));
   }
   function applyTheme() { const t = info.view.theme; document.documentElement.dataset.theme = t === "auto" ? (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") : t || "dark"; document.title = $("title").textContent = info.view.title || "MeshKiln"; if (viewer) viewer.draw(); }
-  async function getInfo() { info = await api("GET", "/info"); $("fault").hidden = !info.faults.length; $("fault").textContent = info.faults.join(" "); applyTheme(); }
+  async function getInfo() { info = await api("GET", "/info"); $("fault").hidden = !info.faults.length; $("fault").replaceChildren(info.faults.join(" "), info.faults.some(f => f.startsWith("Weights")) ? h("a", { href: "#model" }, " Where to get them") : ""); applyTheme(); }
   async function getSchema() { schema = await api("GET", "/settings"); params = Object.fromEntries(schema.params.map(p => [p.key, p])); }
   function route() {
-    const at = ["queue", "settings"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "create";
-    for (const p of ["create", "queue", "settings"]) $("page-" + p).hidden = p !== at;
+    const at = ["queue", "model", "settings"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "create";
+    for (const p of ["create", "queue", "model", "settings"]) $("page-" + p).hidden = p !== at;
     document.querySelectorAll("header nav a").forEach(a => { if (a.hash === "#" + at) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
     if (at === "settings") { lockBar(); if (!editor) editor = InixEditor.mount($("editor"), { base: "/api/settings", headers, onSaved: async () => { await getInfo(); await getSchema(); lockBar(); shown = ""; models(); if (viewer && model) open(model.id, true); } }); }
     if (at === "queue" && queue) drawQueue();
+    if (at === "model") drawWeights();
     if (at === "create" && viewer) viewer.draw();
   }
   addEventListener("hashchange", route);

@@ -1,9 +1,11 @@
-// MeshKiln - the shared queue. One model is made at a time; everyone sees the whole line.
+// MeshKiln - the shared queue. `queue.concurrent` models are made at a time; everyone sees
+// the whole line.
 // It is kept on disk, so a restart loses nothing. SPDX-License-Identifier: MIT
 #pragma once
 #include <atomic>
 #include <condition_variable>
 #include <list>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -21,7 +23,9 @@ struct Job {
     std::vector<std::pair<std::string, std::string> > pictures;   // side, file name
     long long created, started, finished;
     double progress;
-    Job() : created(0), started(0), finished(0), progress(0) {}
+    int together;                               // most models made at the same time during this run
+    std::shared_ptr<std::atomic<bool> > cancel; // shared with the thread that makes it
+    Job() : created(0), started(0), finished(0), progress(0), together(1), cancel(new std::atomic<bool>(false)) {}
 };
 
 class Queue {
@@ -29,7 +33,7 @@ public:
     Queue(Settings& s, Library& l);
     ~Queue();
     void start();
-    void stop();   // the running job goes back to the front of the line
+    void stop();   // running jobs go back to the front of the line
     std::string add(const std::string& name, const std::string& by, const std::string& owner, const Values& v,
                     const std::vector<Picture>& pics, std::string& err);
     Json list(const std::string& owner);
@@ -52,8 +56,11 @@ private:
     std::vector<Jobs::iterator> line();         // waiting jobs in the order they will be made
     void prune();
     void progress(const std::string& id, double p, const std::string& stage);
-    double expected(const Values& v) const;     // seconds; 0 when nothing like it ran yet
-    void learn(const Values& v, double seconds);
+    // Seconds with `n` models made at the same time; 0 when nothing like it ran yet.
+    double expected(const Values& v, int n) const;
+    double per12(const std::string& kind, int n) const;
+    void learn(const Job& j, double seconds);
+    int running() const;
     static std::string kind(const Values& v);
     Json view(const Job& j, const std::string& owner) const;
 
@@ -65,9 +72,8 @@ private:
     Jobs jobs_;
     Json times_;
     std::string lastOwner_;
-    std::atomic<bool> stopping_, cancel_;
-    std::string running_;
-    std::thread thread_;
+    std::atomic<bool> stopping_;
+    std::vector<std::thread> threads_;
 };
 
 }  // namespace mk

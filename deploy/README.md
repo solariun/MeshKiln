@@ -58,5 +58,5 @@ using a visitor's browser to reach this server.
 
 - `sudo journalctl -u meshkiln` shows the server; each request's engine log is on the Queue page.
 - `bin/meshkiln --check` names wrong settings, missing programs and missing weights.
-- "Not enough memory is the usual cause": use Detail 512, or `make models WEIGHTS=q4` into an
+- "Not enough memory is the usual cause": use Detail 512, lower "Models at the same time", or `make models WEIGHTS=q4` into an
   empty folder.
