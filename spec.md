@@ -7,6 +7,7 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 
 | Date | Change |
 |---|---|
+| 2026-12-24 | **First real run with color through the page** measured (E5); P6 closed. |
 | 2026-12-24 | **Settings as graphical panels** ("a full graphical interface to show each parameter on section internal panels, a graphical element for each item", "a panel that explains each one"): groups, effects and icons for all 60 parameters; folder picker. The work is in INIx (its D12, D13). |
 | 2026-12-24 | **Truly solid models** (D6, E3): the engine's watertight step gave a closed but hollow shell. `engine/solid.h` replaces it. |
 | 2026-12-24 | **First version.** Asked for as a C++11 web server that only uses the engine for the best local image to STL model, with a page laid out as picture and parameters left, newest model in the middle, finished models right from a `CONVERTED` folder set by INI, and graphical management. Then added on request: shared queue, INI library and editor as a submodule, port 8080, these documents. |
@@ -63,6 +64,7 @@ All on macOS, Apple M2, 16 GB, 2026-12-24.
 | E2 | Queue: turns, limits, cancel, restart, color path, failures | `test_queue`, 50 checks, stand-in engine |
 | E3 | Solid: 67.9 cm3 instead of 9.9 at 100 mm, one piece, no open or bad edges, filled cross-sections | measured on the E1 model; `test_mesh`, 31 checks for the file and mesh code |
 | E4 | Page and settings | by hand, stand-in engine: 1440, 1200 and 375 px, light and dark |
+| E5 | Whole path with color, sent through the page | the same picture, 512, 12 steps: 1257 s; STL in one piece, 188,258 triangles, no open or bad edges, 76.1 cm3 at 100 mm; colored GLB shown in the viewer |
 
 ## 4. Open
 
@@ -73,5 +75,4 @@ All on macOS, Apple M2, 16 GB, 2026-12-24.
 | P3 | Creases of a solid model are slightly rough when seen very close. A light smoothing after the remesh may help. |
 | P4 | A base is a second piece overlapping the model, so "Pieces" says 2. Slicers join them; a real union would be cleaner. |
 | P5 | No encryption and no accounts. For trusted networks only. |
-| P6 | The first real run with color through the page had not finished when this was written; so far color was only checked with the stand-in engine. |
-| P7 | No automatic builds or releases yet. |
+| P6 | No automatic builds or releases yet. |

@@ -40,7 +40,7 @@ or base", which needs no new run.
 ## What to expect
 
 On an M2 with 16 GB, at detail 512 with 12 steps, the test picture took about 16 minutes without
-color, at up to 5.6 GB of memory. Detail 1024 and 1536 are meant for a strong graphics card. An STL
+color, at up to 5.6 GB of memory, and 21 minutes with color. Detail 1024 and 1536 are meant for a strong graphics card. An STL
 has no color; with Color on, a colored GLB is kept beside it.
 
 ## Settings

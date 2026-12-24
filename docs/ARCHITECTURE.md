@@ -52,16 +52,16 @@ an interrupted request back at the front.
 
 Time left comes from what this machine did before: `work/times.json` holds a moving average for
 each detail level, with and without color, at 12 steps. The bar's stages are in `src/Queue.cpp`
-(`kStages`). Measured on an M2 with 16 GB, detail 512, 12 steps, no color (937 s in all):
+(`kStages`). Measured on an M2 with 16 GB, detail 512, 12 steps, in seconds:
 
-| Stage | Seconds |
-|---|---|
-| rough form | 448 |
-| detail | 292 |
-| finishing, with the solid remesh | 53 |
-| everything else: loading, cut-out, decoding | about 144 |
-
-The positions for runs with color are estimates (spec.md, P6).
+| Stage | No color | With color |
+|---|---|---|
+| rough form | 448 | 453 |
+| detail | 292 | 304 |
+| coloring | | 183 |
+| finishing, with the solid remesh | 53 | about 59, with publishing |
+| everything else: loading, cut-out, decoding, unwrapping | about 144 | about 259 |
+| in all | 937 | 1257 |
 
 ## The page
 
