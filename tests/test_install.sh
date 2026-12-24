@@ -16,7 +16,8 @@ stub env 'while :; do case "$1" in *=*) shift ;; *) break ;; esac; done; exec "$
 stub apt-get ''
 stub systemctl ''
 stub getent '[ "$2" = render ]'
-stub nproc 'echo ${FAKE_CORES:-4}'
+stub nproc 'echo ${FAKE_CORES:-8}'
+stub lscpu 'echo "# CORE,SOCKET"; i=0; while [ $i -lt ${FAKE_CORES:-8} ]; do echo "$((i / 2)),0"; i=$((i + 1)); done'
 stub git ''
 stub cmake ''
 stub avahi-publish ''
@@ -40,7 +41,7 @@ fresh() {
   cp "$repo/install_linux.sh" "$t/kiln/"; cp -R "$repo/deploy" "$repo/tools" "$repo/bin" "$t/kiln/"
   : > "$t/kiln/src/Params.cpp"; : > "$t/kiln/external/INIx/Makefile"; : > "$t/kiln/external/trellis.cpp/CMakeLists.txt"
 }
-run() { (cd "$t" && PATH="$t/s:$PATH" MESHKILN_UNIT_DIR="$t/units" MESHKILN_DRI="$t/dri" MESHKILN_LIB_DIR="$t/lib" MESHKILN_MODPROBE_DIR="$t/mod" MESHKILN_SYS="$t/sys" MESHKILN_CPUINFO="$t/cpuinfo" MESHKILN_MEMINFO="$t/meminfo" bash "$t/kiln/install_linux.sh" "$@" > "$t/out" 2>&1 < /dev/null); rc=$?; }
+run() { (cd "$t" && PATH="$t/s:$PATH" MESHKILN_UNIT_DIR="$t/units" MESHKILN_DRI="$t/dri" MESHKILN_LIB_DIR="$t/lib" MESHKILN_MODPROBE_DIR="$t/mod" MESHKILN_SYS="$t/sys" MESHKILN_CPUINFO="$t/cpuinfo" MESHKILN_MEMINFO="$t/meminfo" MESHKILN_CMDLINE="$t/cmdline" bash "$t/kiln/install_linux.sh" "$@" > "$t/out" 2>&1 < /dev/null); rc=$?; }
 get() { (cd "$t/kiln" && ./bin/meshkiln --get "$1"); }
 calls() { grep -q -- "$1" "$t/calls"; }
 
@@ -49,7 +50,7 @@ fresh; run; ok "asks first, and changes nothing without an answer" '[ "$rc" -ne 
 run --yes; ok "installs" '[ "$rc" -eq 0 ]'
 ok "f16 is turned on" '[ "$(get engine.models)" = models-f16 ]'
 ok "f16 starts with the usual 12 steps" '[ "$(get shape.steps)" = 12 ]'
-ok "all threads but one" '[ "$(get engine.threads)" = 3 ]'
+ok "the threads of all cores but one" '[ "$(get engine.threads)" = 6 ]'
 ok "all three types are complete" '[ "$(ls "$t/kiln/models-f16"/*.gguf | wc -l)" -eq 10 ] && [ "$(ls "$t/kiln/models-q4"/*.gguf | wc -l)" -eq 10 ] && [ "$(ls "$t/kiln/models-q8"/*.gguf | wc -l)" -eq 10 ]'
 ok "the shared files are stored once" '[ "$t/kiln/models-q4/birefnet.gguf" -ef "$t/kiln/models-q8/birefnet.gguf" ] && [ "$t/kiln/models-q4/ss_dec.gguf" -ef "$t/kiln/models-f16/ss_dec.gguf" ] && ! [ "$t/kiln/models-q4/ss_flow.gguf" -ef "$t/kiln/models-q8/ss_flow.gguf" ]'
 ok "each type comes from its own place" 'calls "main/q4/ss_flow.gguf" && calls "main/q8/ss_flow.gguf" && calls "main/ss_flow.gguf"'
@@ -75,10 +76,10 @@ FAKE_NVIDIA=1; export FAKE_NVIDIA
 run --yes --no-weights --no-service; ok "NVIDIA without the toolkit: Vulkan, and the card is used again" 'calls "GGML_VULKAN=ON" && [ "$(get engine.gpu)" = 0 ] && [ "$(get engine.require_gpu)" = on ]'
 stub nvcc ''; run --yes --only q8 --no-service; ok "NVIDIA with the toolkit: CUDA for this very card, only q8" 'calls "GGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89" && [ "$(get engine.models)" = models-q8 ] && ! calls "main/q4/"'
 unset FAKE_NVIDIA; rm "$t/s/nvcc"; : > "$t/dri/renderD128"
-fresh; mkdir -p "$t/mod"; amd 64 31; run --yes --no-weights
+fresh; mkdir -p "$t/mod"; amd 64 58; run --yes --no-weights
 ok "a chip that may use enough already is left alone; four at once" '[ "$rc" -eq 0 ] && [ ! -e "$t/mod/meshkiln-gpu.conf" ] && ! calls update-initramfs && [ "$(get queue.concurrent)" = 4 ]'
 fresh; amd 48 23; run --yes --no-weights
-ok "25 GB for the graphics chip, after a restart" 'grep -qx "options ttm pages_limit=6553600" "$t/mod/meshkiln-gpu.conf" && calls update-initramfs && grep -q "RESTART THIS COMPUTER" "$t/out" && [ "$(get queue.concurrent)" = 4 ]'
+ok "all memory but 5 GB for the graphics chip, after a restart" 'grep -qx "options ttm pages_limit=11272192" "$t/mod/meshkiln-gpu.conf" && calls update-initramfs && grep -q "RESTART THIS COMPUTER" "$t/out" && [ "$(get queue.concurrent)" = 4 ]'
 ok "mesh.local is announced" 'grep -q "name.sh mesh\$" "$t/units/meshkiln-name.service" && calls "enable avahi-daemon meshkiln-name" && calls avahi-utils && grep -q "http://mesh.local:8080/" "$t/out"'
 ok "full speed, by a copy that is not in the service user's folder" 'cmp -s "$t/lib/power.sh" "$repo/deploy/power.sh" && grep -qx "ExecStart=/bin/sh $t/lib/power.sh $t/s/ryzenadj" "$t/units/meshkiln-power.service" && calls "enable --now meshkiln-power.timer"'
 (PATH="$t/s:$PATH" MESHKILN_SYS="$t/sys" MESHKILN_CPUINFO="$t/cpuinfo" sh "$repo/deploy/power.sh" "$t/s/ryzenadj")
@@ -87,20 +88,24 @@ echo "model name : another" > "$t/cpuinfo"; : > "$t/calls"; (PATH="$t/s:$PATH" M
 ok "no power limit is set on another processor" '! calls ryzenadj'
 run --yes --no-weights --no-name --no-power --together 2; ok "--no-name, --no-power, --together" '[ ! -e "$t/units/meshkiln-name.service" ] && [ ! -e "$t/units/meshkiln-power.timer" ] && [ "$(get queue.concurrent)" = 2 ]'
 run --uninstall; ok "--uninstall takes the GPU setting along" '[ "$rc" -eq 0 ] && [ ! -e "$t/mod/meshkiln-gpu.conf" ] && [ -z "$(ls "$t/units")" ]'
-fresh; amd 16 7; FAKE_CORES=1; export FAKE_CORES; run --yes --no-weights; unset FAKE_CORES; ok "never fewer than one thread" '[ "$(get engine.threads)" = 1 ]'
+fresh; amd 48 23; echo "ro ttm.pages_limit=6029312" > "$t/cmdline"; run --yes --no-weights; rm "$t/cmdline"
+ok "a limit in the kernel's start line is kept, and said" '[ "$rc" -eq 0 ] && [ ! -e "$t/mod/meshkiln-gpu.conf" ] && grep -q "23 GB of memory, set in the kernel" "$t/out"'
+fresh; amd 48 23; run --yes --no-weights --gpu-memory 30; ok "--gpu-memory wins" 'grep -qx "options ttm pages_limit=7864320" "$t/mod/meshkiln-gpu.conf"'
+fresh; amd 16 7; run --yes --no-weights; ok "16 GB: 11 for the graphics chip, one at a time" 'grep -qx "options ttm pages_limit=2883584" "$t/mod/meshkiln-gpu.conf" && [ "$(get queue.concurrent)" = 1 ]'
+rm "$t/mod/meshkiln-gpu.conf"; fresh; amd 16 7; FAKE_CORES=1; export FAKE_CORES; run --yes --no-weights --gpu-memory 14; unset FAKE_CORES; ok "never fewer than one thread" '[ "$(get engine.threads)" = 1 ]'
  ok "too little memory: left alone, and said" '[ "$rc" -eq 0 ] && [ ! -e "$t/mod/meshkiln-gpu.conf" ] && grep -q "too little to give" "$t/out" && [ "$(get queue.concurrent)" = 1 ]'
 
 mv "$t/s/curl" "$t/s/curl.whole"; stub curl 'case "$*" in *sSI*) ;; *) [ -e "'"$t"'/broke" ] && exec "'"$t"'/s/curl.whole" "$@"; : > "'"$t"'/broke"; exit 56 ;; esac'
 (PATH="$t/s:$PATH" PAUSE=0 sh "$repo/tools/get-models.sh" q4 "$t/again" ss_dec > "$t/out" 2>&1); mv "$t/s/curl.whole" "$t/s/curl"
 ok "a broken download goes on by itself" '[ -s "$t/again/ss_dec.gguf" ] && grep -q "the connection broke; going on (try 2)" "$t/out"'
-fresh; mkdir "$t/kiln/.git"; run --yes --only q4 --no-service; (cd "$t/kiln" && ./bin/meshkiln --set shape.steps=20)
+fresh; mkdir "$t/kiln/.git"; run --yes --only q4 --no-service; (cd "$t/kiln" && ./bin/meshkiln --set shape.steps=20 --set engine.threads=2)
 FAKE_SUM=$(sha256sum "$t/kiln/models-q4/ss_flow.gguf" 2>/dev/null || shasum -a 256 "$t/kiln/models-q4/ss_flow.gguf"); FAKE_SUM=${FAKE_SUM%% *}; export FAKE_SUM
 echo old > "$t/kiln/models-q4/ss_flow.gguf"; : > "$t/calls"; run --yes --update --only q4 --no-service
 ok "--update gets the code, once" '[ "$rc" -eq 0 ] && [ "$(grep -c "^git pull --ff-only" "$t/calls")" -eq 1 ]'
 ok "--update renews only the weights that changed; --only is kept to" '[ "$(cat "$t/kiln/models-q4/ss_flow.gguf")" = weights ] && [ "$(grep -c "curl -fL" "$t/calls")" -eq 1 ] && [ ! -e "$t/kiln/models-q8" ]'
-ok "--update keeps the settings" '[ "$(get shape.steps)" = 20 ]'
+ok "--update keeps the settings" '[ "$(get shape.steps)" = 20 ] && [ "$(get engine.threads)" = 2 ]'
 unset FAKE_SUM; run --yes --force --no-service --no-weights
-ok "--force goes back to the defaults and keeps a copy" '[ "$rc" -eq 0 ] && [ "$(get shape.steps)" != 20 ] && [ "$(get engine.models)" = models-f16 ] && grep -q "steps *= *20" "$t"/kiln/meshkiln.ini.2*'
+ok "--force goes back to the defaults and keeps a copy" '[ "$rc" -eq 0 ] && [ "$(get engine.threads)" = 6 ] && [ "$(get shape.steps)" != 20 ] && [ "$(get engine.models)" = models-f16 ] && grep -q "steps *= *20" "$t"/kiln/meshkiln.ini.2*'
 fresh; run --yes --no-weights --port 80; u=$t/units/meshkiln.service
 ok "port 80: that one right, no root, and an address without a number" '[ "$rc" -eq 0 ] && grep -qx "AmbientCapabilities=CAP_NET_BIND_SERVICE" "$u" && grep -qx "CapabilityBoundingSet=CAP_NET_BIND_SERVICE" "$u" && grep -qx "User=tester" "$u" && grep -q "http://mesh.local/$" "$t/out" && ! calls "ufw allow"'
 FAKE_UFW=1; export FAKE_UFW; run --yes --no-weights --port 8080; unset FAKE_UFW

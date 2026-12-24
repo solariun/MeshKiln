@@ -39,6 +39,7 @@ jobs:
         run: |
           ./bin/meshkiln --set shape.steps=20
           ./install_linux.sh --yes --backend vulkan --no-weights --no-packages --force
+          test "$(./bin/meshkiln --get engine.threads)" -ge 1 && test "$(./bin/meshkiln --get engine.threads)" -lt "$(nproc)"
           test "$(./bin/meshkiln --get shape.steps)" = 12 && ls meshkiln.ini.2*
       - name: Uninstall
         run: ./install_linux.sh --uninstall && ! systemctl is-active meshkiln && ! systemctl is-active meshkiln-name

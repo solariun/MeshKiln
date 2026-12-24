@@ -22,7 +22,8 @@ Usage: ./install_linux.sh [options]
   --force              start again from the default settings; the old meshkiln.ini is kept as a copy
   --together N         models made at the same time, 1 to 8
   --name NAME          reach it as http://NAME.local (default: mesh); --no-name for none
-  --gpu-memory GB      memory a built-in AMD graphics chip may use (default: 25); 0 leaves it alone
+  --gpu-memory GB      memory a built-in AMD graphics chip may use (default: all but
+                       5, kept for Linux and the server); 0 leaves it alone
   --no-power           leave the processor's speed and power settings alone
   --port N             port of the page (default: 8080, or what is set already); with 80 the address
                        needs no number: http://mesh.local/
@@ -46,7 +47,8 @@ UNIT=${MESHKILN_UNIT_DIR:-/etc/systemd/system}/meshkiln.service
 USE=""; KINDS="q4 q8 f16"; BACKEND=""; PORT=""; HOST=0.0.0.0; HOST_GIVEN=0; SERVICE=1; PACKAGES=1; DIR=""; YES=0; UNINSTALL=0
 UPDATE=0; FORCE=0; TOGETHER=""; NAME=mesh; GPU_GB=""; POWER=1; ARGS=("$@")
 UNITS=$(dirname "$UNIT"); LIB=${MESHKILN_LIB_DIR:-/usr/local/lib/meshkiln}; MODCONF=${MESHKILN_MODPROBE_DIR:-/etc/modprobe.d}/meshkiln-gpu.conf
-SYS=${MESHKILN_SYS:-/sys}; CPUINFO=${MESHKILN_CPUINFO:-/proc/cpuinfo}; MEMINFO=${MESHKILN_MEMINFO:-/proc/meminfo}
+SYS=${MESHKILN_SYS:-/sys}; CPUINFO=${MESHKILN_CPUINFO:-/proc/cpuinfo}; MEMINFO=${MESHKILN_MEMINFO:-/proc/meminfo}; CMDLINE=${MESHKILN_CMDLINE:-/proc/cmdline}
+KEEP=5   # GB of memory that the graphics chip never gets
 value() { [ $# -ge 2 ] && [ -n "$2" ] || die "$1 needs a value"; }
 kind()  { case "$2" in q4|q8|f16) KIND=$2 ;; q16) KIND=f16 ;; *) die "$1 takes q4, q8 or f16, not $2" ;; esac; }
 while [ $# -gt 0 ]; do
@@ -143,7 +145,7 @@ case "$BACKEND" in
 esac
 
 # A built-in AMD chip shares the computer's memory, up to a limit set when the driver starts.
-GPU_DEV=""; GPU_HAS=0; GPU_PAGES=""
+GPU_DEV=""; GPU_HAS=0; GPU_PAGES=""; GPU_FIXED=0
 if [ "$BACKEND" = vulkan ]; then
   for d in "$SYS"/class/drm/card[0-9]*/device; do
     [ "$(cat "$d/vendor" 2>/dev/null)" = 0x1002 ] && [ -r "$d/mem_info_gtt_total" ] || continue
@@ -151,10 +153,12 @@ if [ "$BACKEND" = vulkan ]; then
     GPU_DEV=$d; GPU_HAS=$(($(cat "$d/mem_info_gtt_total") / 1073741824)); break
   done
 fi
-if [ -n "$GPU_DEV" ] && [ "${GPU_GB:-25}" -gt 0 ]; then
-  GPU_GB=${GPU_GB:-25}; RAM=$(awk '/^MemTotal/ { print int($2 / 1048576) }' "$MEMINFO")
-  if [ "$GPU_HAS" -ge "$GPU_GB" ]; then :   # never less than it has
-  elif [ "$RAM" -lt $((GPU_GB + 6)) ]; then warn "this computer has $RAM GB of memory, too little to give the graphics chip $GPU_GB; left at $GPU_HAS"
+if [ -n "$GPU_DEV" ] && [ "${GPU_GB:-1}" -gt 0 ]; then
+  RAM=$(awk '/^MemTotal/ { print int($2 / 1048576) }' "$MEMINFO"); SLACK=0
+  [ -n "$GPU_GB" ] || { GPU_GB=$((RAM - KEEP)); SLACK=1; }   # no restart for a single GB
+  if [ $((GPU_HAS + SLACK)) -ge "$GPU_GB" ]; then :   # never less than it has
+  elif grep -qE '(^| )(ttm\.pages_limit|amdgpu\.gttsize)=' "$CMDLINE" 2>/dev/null; then GPU_FIXED=1   # that one wins over our file
+  elif [ "$RAM" -lt $((GPU_GB + KEEP)) ]; then warn "this computer has $RAM GB of memory, too little to give the graphics chip $GPU_GB; left at $GPU_HAS"
   else GPU_PAGES=$((GPU_GB * 262144)); fi
 fi
 RYZEN=0; ! grep -qE 'Ryzen AI 9 (HX )?3[67][05]' "$CPUINFO" 2>/dev/null || RYZEN=1
@@ -178,7 +182,7 @@ if [ "$SERVICE" = 1 ]; then
   [ -z "$NAME" ] || [ "$HOST" = 127.0.0.1 ] || note "name      $NAME.local, for the whole network"
   [ "$POWER" = 0 ] || note "power     full speed for the processor$([ "$RYZEN" = 0 ] || echo ", and AMD's highest limit, 54 W")"
   if [ -n "$GPU_PAGES" ]; then note "GPU       may use $GPU_GB GB of memory instead of $GPU_HAS, after a restart"
-  elif [ -n "$GPU_DEV" ]; then note "GPU       may use $GPU_HAS GB of memory already"; fi
+  elif [ -n "$GPU_DEV" ]; then note "GPU       may use $GPU_HAS GB of memory$([ "$GPU_FIXED" = 0 ] && echo " already" || echo ", set in the kernel's start line; change it there")"; fi
 fi
 note "service   $([ "$SERVICE" = 1 ] && echo "yes, running as $OWNER" || echo no)"
 { [ -f "$DIR/meshkiln.ini" ] && [ "$HOST_GIVEN" = 0 ]; } || [ "$HOST" != 0.0.0.0 ] || note "network   open to everyone on it, without a password until you set one"
@@ -283,7 +287,7 @@ if [ "$FORCE" = 1 ] && [ -f meshkiln.ini ]; then
 fi
 NEW=1; [ ! -f meshkiln.ini ] || NEW=0
 # A built-in chip with 25 GB has room for four models at Detail 512.
-if [ "$NEW" = 1 ] && [ -z "$TOGETHER" ] && [ -n "$GPU_DEV" ] && { [ -n "$GPU_PAGES" ] || [ "$GPU_HAS" -ge 25 ]; }; then TOGETHER=4; fi
+if [ "$NEW" = 1 ] && [ -z "$TOGETHER" ] && [ -n "$GPU_DEV" ] && { [ "$GPU_HAS" -ge 25 ] || { [ -n "$GPU_PAGES" ] && [ "$GPU_GB" -ge 25 ]; }; }; then TOGETHER=4; fi
 NOW=$(./bin/meshkiln --get engine.models)
 if [ -z "$USE" ]; then
   case "$NOW" in models-q4|models-q8|models-f16|*/models-q4|*/models-q8|*/models-f16) note "kept your choice of weights: $NOW" ;; *) USE=f16 ;; esac
@@ -293,10 +297,14 @@ set --
 [ -z "$PORT" ] || set -- "$@" --set "server.port=$PORT"
 # With q4, chosen for speed, 8 steps look about like 12 and take a fifth less time (spec.md, E9). The page can change it.
 if [ "$NEW" = 1 ] && [ "$USE" = q4 ]; then set -- "$@" --set shape.steps=8; fi
-# All threads but one, so the page and the system stay quick.
+# The threads of all cores but one, so the page and the system stay quick.
 if [ "$NEW" = 1 ]; then
-  ALL=$(nproc 2>/dev/null || echo 1); [ "$ALL" -gt 1 ] || ALL=2
-  set -- "$@" --set "engine.threads=$((ALL - 1))"
+  ALL=$(nproc 2>/dev/null || echo 1)
+  CORE=$({ LC_ALL=C lscpu -p=CORE,SOCKET 2>/dev/null || true; } | awk '!/^#/ && NF { if (++n[$0] > m) m = n[$0] } END { print m + 0 }')   # threads of one core
+  [ "$CORE" -ge 1 ] || CORE=1
+  THREADS=$((ALL - CORE)); [ "$THREADS" -ge 1 ] || THREADS=1
+  note "processor threads: $THREADS of $ALL, one core stays free"
+  set -- "$@" --set "engine.threads=$THREADS"
 fi
 [ -z "$TOGETHER" ] || set -- "$@" --set "queue.concurrent=$TOGETHER"
 if [ "$NEW" = 1 ] || [ "$HOST_GIVEN" = 1 ]; then set -- "$@" --set "server.host=$HOST"; fi

@@ -16,7 +16,7 @@ version and any weights that changed.
 | `--force` | back to the default settings, also the password; the old file stays as `meshkiln.ini.DATE` |
 | `--together 4` | models made at the same time, 1 to 8 |
 | `--name mesh`, `--no-name` | the name on the network, or none |
-| `--gpu-memory 25` | GB a built-in AMD chip may use; 0 leaves it alone |
+| `--gpu-memory 25` | GB a built-in AMD chip may use, instead of all but 5; 0 leaves it alone |
 | `--no-power` | leave the processor's speed and power settings alone |
 | `--only q4` | download one type only |
 | `--backend cuda`, `vulkan`, `cpu` | instead of what was found |
@@ -34,7 +34,7 @@ version and any weights that changed.
    checksums. Files that are the same in all are stored once: 31 GB in all. Every run downloads what
    is missing; `--update` also replaces what was published anew.
 4. Sets `[engine] models = models-f16` unless you chose a type before, and on a new installation
-   `[server] host = 0.0.0.0`, all processor threads but one, 8 steps if q4 was asked for, and four models at once where a built-in AMD chip may use 25 GB.
+   `[server] host = 0.0.0.0`, the threads of all processor cores but one, 8 steps if q4 was asked for, and four models at once where a built-in AMD chip may use 25 GB or more.
 5. Fills in `deploy/meshkiln.service`, starts it, and waits for the page to answer. For a port below
    1024, such as 80, the service gets that one right (`CAP_NET_BIND_SERVICE`); it never runs as root.
    Changing the port to such a number later? Run the installer with `--port`, not only the page.
@@ -44,9 +44,10 @@ version and any weights that changed.
    the most AMD specifies (`deploy/power.sh`, once a minute, because the firmware resets it). That
    costs some electricity at rest. The power limit needs RyzenAdj, which is built here if missing.
    The graphics chip needs nothing: it goes to its full clock by itself.
-8. A built-in AMD chip may use only about half of the memory by itself. If that is under 25 GB,
-   `/etc/modprobe.d/meshkiln-gpu.conf` raises it, **from the next restart**. It is a limit, not a
-   reservation: unused memory stays free for everything else. A higher one is never lowered.
+8. A built-in AMD chip may use only about half of the memory by itself.
+   `/etc/modprobe.d/meshkiln-gpu.conf` raises that to all but 5 GB, kept for Linux and the server, **from the next restart**. It is a limit, not a
+   reservation: unused memory stays free for everything else. A higher one is
+   never lowered, and one set in the kernel's start line (`ttm.pages_limit`) is left as it is.
 
 By hand, the same without the script: `make engine ENGINE_FLAGS=-DGGML_VULKAN=ON`, `make all`,
 `sh tools/get-models.sh f16 models-f16`, `bin/meshkiln --set engine.models=models-f16`, `make run`.
