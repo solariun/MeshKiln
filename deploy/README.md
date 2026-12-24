@@ -49,6 +49,9 @@ version and any weights that changed.
    reservation: unused memory stays free for everything else. A higher one is
    never lowered, and one set in the kernel's start line (`ttm.pages_limit`) is left as it is.
 
+The number of threads is worked out on the first run, with `--force`, and whenever it is 0. Your own stays:
+`bin/meshkiln --set engine.threads=N`; 0 and another run of the installer make it automatic again.
+
 By hand, the same without the script: `make engine ENGINE_FLAGS=-DGGML_VULKAN=ON`, `make all`,
 `sh tools/get-models.sh f16 models-f16`, `bin/meshkiln --set engine.models=models-f16`, `make run`.
 

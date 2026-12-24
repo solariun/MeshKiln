@@ -7,7 +7,7 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 
 | Date | Change |
 |---|---|
-| 2026-12-24 | **One whole core stays free**: `engine.threads` starts as all threads less those of one core, at least 1, also with `--force` (asked for; it was all threads less one). |
+| 2026-12-24 | **One whole core stays free**: `engine.threads` starts as all threads less those of one core, at least 1: on a first run, with `--force`, and whenever it is 0, not set. A number set by hand stays (asked for; it was all threads less one). |
 | 2026-12-24 | **The graphics chip may use all memory but 5 GB** by default, instead of 25 GB ("all the memory less 5G to run the server and linux smoothly"): D18. |
 | 2026-12-24 | **One click changes the type** on the AI model page, and **a panel says which model is online** and when another has arrived ("make choosing easy as clicking", "a panel in the screen to say when the new model is online"): D19. |
 | 2026-12-24 | **The installer turns on f16**, downloads all three types and missing files on every run, without `--update`, goes on after a broken download, and sets all threads but one (all asked for). `engine.threads` now also limits the finisher and the patched engine parts (`engine/threads.h`). |
@@ -86,7 +86,7 @@ E1 to E8 on macOS, Apple M2, 16 GB; all 2026-12-24.
 | E4 | Page and settings | by hand, stand-in engine: 1440, 1200 and 375 px, light and dark |
 | E5 | Whole path with color, sent through the page | the same picture, 512, 12 steps: 1257 s; STL in one piece, 188,258 triangles, no open or bad edges, 76.1 cm3 at 100 mm; colored GLB shown in the viewer |
 | E6 | Three at the same time, two waiting, with expected times | page, by hand, stand-in engine |
-| E7 | The installer: f16 on, all types, missing files, a broken download, shared files once, second run, uninstall, card detection | `test_install`, 47 checks on macOS with stand-ins for apt, systemd, git, make and curl |
+| E7 | The installer: f16 on, all types, missing files, a broken download, shared files once, second run, uninstall, card detection | `test_install`, 48 checks on macOS with stand-ins for apt, systemd, git, make and curl |
 | E8 | Speed on the M2, same picture and seed, with color | 1,083 s before; 779 s with the changes to the networks only. Since then the cut-out went from 166 to 15.7 s and the small decoder from 33.3 to 2.4 s, measured alone; the whole run was not repeated. One pass differs from the old engine by under 0.03% |
 | E9 | Ubuntu 25.10, Ryzen AI 9 HX 370 with Radeon 890M, Vulkan, q4, 512, 12 steps, no color, same picture and seed | 229 s with the first version of the patch, 154 s now (cut-out 23 to 9.4 s, networks 155 to 123 s, simplifying 32 to 4.6 s). 8 steps: 120 s. q8, 12 steps: 163 s. With color, 12 steps: 198 s. All one piece, no open or bad edges. Seen side by side q4 looks as clean as q8, but it left out a small flame that q8 and f16 show (E12). One picture only. Four at the same time, 12 steps: all done after 561 s, the first after 517 s, using 6.2 GB together; one after another they would take about 616 s |
 | E10 | Ubuntu 24.04 on GitHub, no graphics card | installer, build, all tests, one weight file, service and uninstall pass (before D17 and D18) |

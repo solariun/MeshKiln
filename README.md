@@ -85,7 +85,7 @@ There is no encryption and there are no accounts. Keep it on a network you trust
 | `make` | the server |
 | `make engine` | the engine and the finishing program; `ENGINE_FLAGS=-DGGML_CUDA=ON` on Linux |
 | `make models WEIGHTS=q8` | weights; `q4` is smaller, `f16` larger; see the AI model page |
-| `make test` | 149 checks, with a stand-in engine |
+| `make test` | 150 checks, with a stand-in engine |
 
 Submodules update by themselves; `UPDATE=0` leaves them alone.
 

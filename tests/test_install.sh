@@ -104,6 +104,8 @@ echo old > "$t/kiln/models-q4/ss_flow.gguf"; : > "$t/calls"; run --yes --update 
 ok "--update gets the code, once" '[ "$rc" -eq 0 ] && [ "$(grep -c "^git pull --ff-only" "$t/calls")" -eq 1 ]'
 ok "--update renews only the weights that changed; --only is kept to" '[ "$(cat "$t/kiln/models-q4/ss_flow.gguf")" = weights ] && [ "$(grep -c "curl -fL" "$t/calls")" -eq 1 ] && [ ! -e "$t/kiln/models-q8" ]'
 ok "--update keeps the settings" '[ "$(get shape.steps)" = 20 ] && [ "$(get engine.threads)" = 2 ]'
+(cd "$t/kiln" && ./bin/meshkiln --set engine.threads=0); run --yes --only q4 --no-service
+ok "threads nobody has set are worked out on any run" '[ "$(get engine.threads)" = 6 ] && [ "$(get shape.steps)" = 20 ]'
 unset FAKE_SUM; run --yes --force --no-service --no-weights
 ok "--force goes back to the defaults and keeps a copy" '[ "$rc" -eq 0 ] && [ "$(get engine.threads)" = 6 ] && [ "$(get shape.steps)" != 20 ] && [ "$(get engine.models)" = models-f16 ] && grep -q "steps *= *20" "$t"/kiln/meshkiln.ini.2*'
 fresh; run --yes --no-weights --port 80; u=$t/units/meshkiln.service

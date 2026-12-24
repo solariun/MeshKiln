@@ -297,8 +297,9 @@ set --
 [ -z "$PORT" ] || set -- "$@" --set "server.port=$PORT"
 # With q4, chosen for speed, 8 steps look about like 12 and take a fifth less time (spec.md, E9). The page can change it.
 if [ "$NEW" = 1 ] && [ "$USE" = q4 ]; then set -- "$@" --set shape.steps=8; fi
-# The threads of all cores but one, so the page and the system stay quick.
-if [ "$NEW" = 1 ]; then
+# The threads of all cores but one, so the page and the system stay quick. On a first run, with
+# --force, and whenever nobody has set a number (0); a number set by hand stays.
+if [ "$NEW" = 1 ] || [ "$(./bin/meshkiln --get engine.threads)" = 0 ]; then
   ALL=$(nproc 2>/dev/null || echo 1)
   CORE=$({ LC_ALL=C lscpu -p=CORE,SOCKET 2>/dev/null || true; } | awk '!/^#/ && NF { if (++n[$0] > m) m = n[$0] } END { print m + 0 }')   # threads of one core
   [ "$CORE" -ge 1 ] || CORE=1
