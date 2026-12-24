@@ -19,16 +19,28 @@ stub getent '[ "$2" = render ]'
 stub nproc 'echo 4'
 stub git ''
 stub cmake ''
+stub avahi-publish ''
+stub update-initramfs ''
+stub ryzenadj ''
+stub ss '[ -z "${FAKE_TAKEN:-}" ] || echo "LISTEN 0 128 0.0.0.0:80 0.0.0.0:* users:((\"$FAKE_TAKEN\",pid=1,fd=3))"'
+stub ufw '[ "$1" != status ] || [ -z "${FAKE_UFW:-}" ] || echo "Status: active"'
+# A computer with a built-in AMD chip: GB of memory in all, GB the chip may use.
+amd() {
+  d=$t/sys/class/drm/card0/device; mkdir -p "$d" "$t/mod" "$t/sys/devices/system/cpu/cpu0/cpufreq"
+  echo 0x1002 > "$d/vendor"; echo 536870912 > "$d/mem_info_vram_total"; echo $(($2 * 1073741824)) > "$d/mem_info_gtt_total"
+  echo "MemTotal: $(($1 * 1048576)) kB" > "$t/meminfo"; echo "model name : AMD Ryzen AI 9 HX 370 w/ Radeon 890M" > "$t/cpuinfo"
+  echo powersave > "$t/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
+}
 stub nvidia-smi 'case "$*" in *compute_cap*) echo 8.9 ;; *) [ -n "${FAKE_NVIDIA:-}" ] && echo "GPU 0: stand-in" ;; esac'
 stub make 'mkdir -p build/engine; for f in trellis-cli meshkiln-finish; do printf "#!/bin/sh\n" > build/engine/$f; chmod +x build/engine/$f; done'
-# curl: headers without a checksum, a small file, or the page's answer.
-stub curl 'while [ $# -gt 0 ]; do [ "$1" = -o ] && [ "$2" != /dev/null ] && echo weights > "$2"; shift; done'
+# curl: headers (with a checksum if FAKE_SUM is set), a small file, or the page's answer.
+stub curl 'case "$*" in *sSI*) [ -z "${FAKE_SUM:-}" ] || echo "x-linked-etag: \"$FAKE_SUM\"" ;; esac; while [ $# -gt 0 ]; do [ "$1" = -o ] && [ "$2" != /dev/null ] && echo weights > "$2"; shift; done'
 fresh() {
   rm -rf "$t/kiln" "$t/calls" "$t/units"; mkdir -p "$t/kiln/src" "$t/kiln/external/INIx" "$t/kiln/external/trellis.cpp" "$t/units"; : > "$t/calls"
   cp "$repo/install_linux.sh" "$t/kiln/"; cp -R "$repo/deploy" "$repo/tools" "$repo/bin" "$t/kiln/"
   : > "$t/kiln/src/Params.cpp"; : > "$t/kiln/external/INIx/Makefile"; : > "$t/kiln/external/trellis.cpp/CMakeLists.txt"
 }
-run() { (cd "$t" && PATH="$t/s:$PATH" MESHKILN_UNIT_DIR="$t/units" MESHKILN_DRI="$t/dri" bash "$t/kiln/install_linux.sh" "$@" > "$t/out" 2>&1 < /dev/null); rc=$?; }
+run() { (cd "$t" && PATH="$t/s:$PATH" MESHKILN_UNIT_DIR="$t/units" MESHKILN_DRI="$t/dri" MESHKILN_LIB_DIR="$t/lib" MESHKILN_MODPROBE_DIR="$t/mod" MESHKILN_SYS="$t/sys" MESHKILN_CPUINFO="$t/cpuinfo" MESHKILN_MEMINFO="$t/meminfo" bash "$t/kiln/install_linux.sh" "$@" > "$t/out" 2>&1 < /dev/null); rc=$?; }
 get() { (cd "$t/kiln" && ./bin/meshkiln --get "$1"); }
 calls() { grep -q -- "$1" "$t/calls"; }
 
@@ -36,6 +48,7 @@ fresh; run; ok "asks first, and changes nothing without an answer" '[ "$rc" -ne 
 : > "$t/dri/renderD128"
 run --yes; ok "installs" '[ "$rc" -eq 0 ]'
 ok "q4 is turned on" '[ "$(get engine.models)" = models-q4 ]'
+ok "q4 starts with 8 steps" '[ "$(get shape.steps)" = 8 ]'
 ok "both types are complete" '[ "$(ls "$t/kiln/models-q4"/*.gguf | wc -l)" -eq 10 ] && [ "$(ls "$t/kiln/models-q8"/*.gguf | wc -l)" -eq 10 ]'
 ok "the shared files are stored once" '[ "$t/kiln/models-q4/birefnet.gguf" -ef "$t/kiln/models-q8/birefnet.gguf" ] && ! [ "$t/kiln/models-q4/ss_flow.gguf" -ef "$t/kiln/models-q8/ss_flow.gguf" ]'
 ok "each type comes from its own place" 'calls "main/q4/ss_flow.gguf" && calls "main/q8/ss_flow.gguf"'
@@ -57,6 +70,36 @@ ok "--no-weights, --no-service, --this-computer" '[ "$(get engine.models)" = mod
 FAKE_NVIDIA=1; export FAKE_NVIDIA
 run --yes --no-weights --no-service; ok "NVIDIA without the toolkit: Vulkan, and the card is used again" 'calls "GGML_VULKAN=ON" && [ "$(get engine.gpu)" = 0 ] && [ "$(get engine.require_gpu)" = on ]'
 stub nvcc ''; run --yes --only q8 --no-service; ok "NVIDIA with the toolkit: CUDA for this very card, only q8" 'calls "GGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89" && [ "$(get engine.models)" = models-q8 ] && ! calls "main/q4/"'
+unset FAKE_NVIDIA; rm "$t/s/nvcc"; : > "$t/dri/renderD128"
+fresh; mkdir -p "$t/mod"; amd 64 31; run --yes --no-weights
+ok "a chip that may use enough already is left alone; four at once" '[ "$rc" -eq 0 ] && [ ! -e "$t/mod/meshkiln-gpu.conf" ] && ! calls update-initramfs && [ "$(get queue.concurrent)" = 4 ]'
+fresh; amd 48 23; run --yes --no-weights
+ok "25 GB for the graphics chip, after a restart" 'grep -qx "options ttm pages_limit=6553600" "$t/mod/meshkiln-gpu.conf" && calls update-initramfs && grep -q "RESTART THIS COMPUTER" "$t/out" && [ "$(get queue.concurrent)" = 4 ]'
+ok "mesh.local is announced" 'grep -q "name.sh mesh\$" "$t/units/meshkiln-name.service" && calls "enable avahi-daemon meshkiln-name" && calls avahi-utils && grep -q "http://mesh.local:8080/" "$t/out"'
+ok "full speed, by a copy that is not in the service user's folder" 'cmp -s "$t/lib/power.sh" "$repo/deploy/power.sh" && grep -qx "ExecStart=/bin/sh $t/lib/power.sh $t/s/ryzenadj" "$t/units/meshkiln-power.service" && calls "enable --now meshkiln-power.timer"'
+(PATH="$t/s:$PATH" MESHKILN_SYS="$t/sys" MESHKILN_CPUINFO="$t/cpuinfo" sh "$repo/deploy/power.sh" "$t/s/ryzenadj")
+ok "54 W and the performance setting" 'calls "ryzenadj --stapm-limit=54000" && [ "$(cat "$t/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")" = performance ]'
+echo "model name : another" > "$t/cpuinfo"; : > "$t/calls"; (PATH="$t/s:$PATH" MESHKILN_SYS="$t/sys" MESHKILN_CPUINFO="$t/cpuinfo" sh "$repo/deploy/power.sh" "$t/s/ryzenadj")
+ok "no power limit is set on another processor" '! calls ryzenadj'
+run --yes --no-weights --no-name --no-power --together 2; ok "--no-name, --no-power, --together" '[ ! -e "$t/units/meshkiln-name.service" ] && [ ! -e "$t/units/meshkiln-power.timer" ] && [ "$(get queue.concurrent)" = 2 ]'
+run --uninstall; ok "--uninstall takes the GPU setting along" '[ "$rc" -eq 0 ] && [ ! -e "$t/mod/meshkiln-gpu.conf" ] && [ -z "$(ls "$t/units")" ]'
+fresh; amd 16 7; run --yes --no-weights; ok "too little memory: left alone, and said" '[ "$rc" -eq 0 ] && [ ! -e "$t/mod/meshkiln-gpu.conf" ] && grep -q "too little to give" "$t/out" && [ "$(get queue.concurrent)" = 1 ]'
+
+fresh; mkdir "$t/kiln/.git"; run --yes --only q4 --no-service; (cd "$t/kiln" && ./bin/meshkiln --set shape.steps=20)
+FAKE_SUM=$(sha256sum "$t/kiln/models-q4/ss_flow.gguf" 2>/dev/null || shasum -a 256 "$t/kiln/models-q4/ss_flow.gguf"); FAKE_SUM=${FAKE_SUM%% *}; export FAKE_SUM
+echo old > "$t/kiln/models-q4/ss_flow.gguf"; : > "$t/calls"; run --yes --update --no-service
+ok "--update gets the code, once" '[ "$rc" -eq 0 ] && [ "$(grep -c "^git pull --ff-only" "$t/calls")" -eq 1 ]'
+ok "--update renews only the weights that changed, of the type that is here" '[ "$(cat "$t/kiln/models-q4/ss_flow.gguf")" = weights ] && [ "$(grep -c "curl -fL" "$t/calls")" -eq 1 ] && [ ! -e "$t/kiln/models-q8" ]'
+ok "--update keeps the settings" '[ "$(get shape.steps)" = 20 ]'
+unset FAKE_SUM; run --yes --force --no-service --no-weights
+ok "--force goes back to the defaults and keeps a copy" '[ "$rc" -eq 0 ] && [ "$(get shape.steps)" != 20 ] && [ "$(get engine.models)" = models-q4 ] && grep -q "steps *= *20" "$t"/kiln/meshkiln.ini.2*'
+fresh; run --yes --no-weights --port 80; u=$t/units/meshkiln.service
+ok "port 80: that one right, no root, and an address without a number" '[ "$rc" -eq 0 ] && grep -qx "AmbientCapabilities=CAP_NET_BIND_SERVICE" "$u" && grep -qx "CapabilityBoundingSet=CAP_NET_BIND_SERVICE" "$u" && grep -qx "User=tester" "$u" && grep -q "http://mesh.local/$" "$t/out" && ! calls "ufw allow"'
+FAKE_UFW=1; export FAKE_UFW; run --yes --no-weights --port 8080; unset FAKE_UFW
+ok "another port: the right is gone; a firewall lets only the local network in" '! grep -q "^Ambient\|^Capab" "$u" && calls "ufw allow from 192.168.0.0/16 to any port 8080" && ! calls "ufw allow 8080"'
+FAKE_TAKEN=other; export FAKE_TAKEN; : > "$t/calls"; run --yes --no-weights --port 80; unset FAKE_TAKEN
+ok "a port in use is named, and nothing is started" '[ "$rc" -ne 0 ] && grep -q "port 80 is used by other" "$t/out" && ! calls "restart meshkiln"'
+run --yes --name "a b"; ok "a wrong name is refused" '[ "$rc" -ne 0 ]'
 run --yes --use q5; ok "a wrong type is refused" '[ "$rc" -ne 0 ]'
 run --yes --use; ok "a missing value is refused" '[ "$rc" -ne 0 ]'
 printf 'install          %d checks, %d failed\n' "$n" "$bad"

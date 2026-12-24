@@ -1,0 +1,444 @@
+--- a/src/decimate_qem.cpp
++++ b/src/decimate_qem.cpp
+@@ -16,7 +16,7 @@
+ #include <algorithm>
+ #include <limits>
+ #include <stdexcept>
+-#include <unordered_map>
++#include <thread>
+ #include "tri_bvh.h"
+ #include "triangle_intersection.h"
+ 
+@@ -66,6 +66,15 @@
+ 
+ inline uint64_t pack_cost(int id, float c) { uint32_t b; std::memcpy(&b, &c, 4); return ((uint64_t)b << 32) | (uint32_t)id; }
+ 
++// MeshKiln: the slow parts of a round use every core. f(begin, end) must write to its own range only.
++template <class Fn> void on_cores(int n, const Fn& f) {
++    const int nt = n < 20000 ? 1 : std::max(1, (int)std::thread::hardware_concurrency());
++    std::vector<std::thread> pool;
++    for (int t = 1; t < nt; ++t) pool.emplace_back([&f, n, t, nt] { f((int)((int64_t)n * t / nt), (int)((int64_t)n * (t + 1) / nt)); });
++    f(0, (int)((int64_t)n / nt));
++    for (auto& th : pool) th.join();
++}
++
+ // One simplify round. Mutates verts (positions of kept vertices) + faces (compacted),
+ // and V/F. Returns nothing; caller reads V/F. Independent-set collapse: an edge collapses
+ // only if it is the strict minimum-cost edge over every face incident to either endpoint,
+@@ -94,24 +103,43 @@
+       for (int f = 0; f < F; ++f) for (int k = 0; k < 3; ++k) { int v = faces[3*f+k]; v2f[cur[v]++] = f; } }
+ 
+     // unique undirected edges + boundary vertices (edge used by a single face)
+-    std::unordered_map<uint64_t,int> ecount;
+-    ecount.reserve((size_t)F * 2);
+-    auto ekey = [](int a, int b) -> uint64_t { if (a > b) { int t=a; a=b; b=t; } return ((uint64_t)(uint32_t)a << 32) | (uint32_t)b; };
+-    for (int f = 0; f < F; ++f) {
+-        int a = faces[3*f], b = faces[3*f+1], c = faces[3*f+2];
+-        ecount[ekey(a,b)]++; ecount[ekey(b,c)]++; ecount[ekey(c,a)]++;
+-    }
++    // MeshKiln: read off the faces around each vertex, in vertex order, instead of a hash table.
++    auto higher = [&](int v, std::vector<int>& near) {   // neighbours above v, once per use, sorted
++        near.clear();
++        for (int j = off[v]; j < off[v+1]; ++j) {
++            const int* t = &faces[3*v2f[j]];
++            for (int k = 0; k < 3; ++k) if (t[k] == v) {
++                if (t[(k+1)%3] > v) near.push_back(t[(k+1)%3]);
++                if (t[(k+2)%3] > v) near.push_back(t[(k+2)%3]);
++            }
++        }
++        std::sort(near.begin(), near.end());
++    };
++    std::vector<int> first((size_t)V + 1, 0);
++    on_cores(V, [&](int from, int to) {
++        std::vector<int> near;
++        for (int v = from; v < to; ++v) { higher(v, near); first[v+1] = (int)(std::unique(near.begin(), near.end()) - near.begin()); }
++    });
++    for (int v = 0; v < V; ++v) first[v+1] += first[v];
++    std::vector<uint64_t> edges((size_t)first[V]);
++    std::vector<int> uses((size_t)first[V]);
++    on_cores(V, [&](int from, int to) {
++        std::vector<int> near;
++        for (int v = from; v < to; ++v) {
++            higher(v, near);
++            int at = first[v] - 1;
++            for (size_t i = 0; i < near.size(); ++i) {
++                if (!i || near[i] != near[i-1]) edges[++at] = ((uint64_t)(uint32_t)v << 32) | (uint32_t)near[i];
++                ++uses[at];
++            }
++        }
++    });
+     std::vector<uint8_t> boundary((size_t)V, 0);
+-    std::vector<uint64_t> edges; edges.reserve(ecount.size());
+-    for (auto& kv : ecount) {
+-        int a = (int)(kv.first >> 32), b = (int)(kv.first & 0xffffffffu);
+-        if (kv.second == 1) { boundary[a] = boundary[b] = 1; }
+-        edges.push_back(kv.first);
+-    }
++    for (size_t t = 0; t < edges.size(); ++t) if (uses[t] == 1) boundary[edges[t] >> 32] = boundary[edges[t] & 0xffffffffu] = 1;
+     const int E = (int)edges.size();
+ 
+-    auto valid_link = [&](int a, int b, uint64_t key) {
+-        if (ecount.at(key) != 2) return false;
++    auto valid_link = [&](int a, int b, int used) {
++        if (used != 2) return false;
+         auto neighbors = [&](int vertex) {
+             std::vector<int> result;
+             result.reserve((size_t)(off[vertex+1] - off[vertex]) * 2);
+@@ -140,7 +168,7 @@
+ 
+     // per-vertex QEM = sum of incident face plane quadrics (normalized normals)
+     std::vector<QEM> qem((size_t)V);
+-    for (int i = 0; i < V; ++i) {
++    on_cores(V, [&](int from, int to) { for (int i = from; i < to; ++i) {
+         qem[i].zero();
+         for (int j = off[i]; j < off[i+1]; ++j) {
+             int f = v2f[j];
+@@ -150,7 +178,7 @@
+             if (ln > 1e-20f) { n.x/=ln; n.y/=ln; n.z/=ln; }
+             qem[i].add_plane(n.x, n.y, n.z, -dot(n, a));
+         }
+-    }
++    } });
+ 
+     // shape-metric accumulation over the faces incident to `keep` (skip those that will be
+     // removed with `other`); returns false if any face flips normal.
+@@ -181,7 +209,7 @@
+     // edge collapse cost + collapse target
+     std::vector<float> cost((size_t)E);
+     std::vector<V3> vnew((size_t)E);
+-    for (int t = 0; t < E; ++t) {
++    on_cores(E, [&](int from, int to) { for (int t = from; t < to; ++t) {
+         int e0 = (int)(edges[t] >> 32), e1 = (int)(edges[t] & 0xffffffffu);
+         V3 v0 = vat(e0), v1 = vat(e1);
+         float w0 = 0.5f;
+@@ -200,21 +228,23 @@
+         if (!ok) { cost[t] = std::numeric_limits<float>::infinity(); continue; }
+         if (ntri > 0) skinny /= ntri;
+         c += lam_skinny * skinny * el2;
+-        if (preserve_topology && c <= thresh && !valid_link(e0, e1, edges[t])) {
++        if (preserve_topology && c <= thresh && !valid_link(e0, e1, uses[t])) {
+             cost[t] = std::numeric_limits<float>::infinity();
+             continue;
+         }
+         cost[t] = c;
+-    }
++    } });
+ 
+     // propagate each edge's (cost,id) to all faces touching either endpoint (min-reduce)
+-    std::vector<uint64_t> prop((size_t)F, UINT64_MAX);
++    // MeshKiln: by way of the vertices, which gives the same minimum with far fewer visits.
++    std::vector<uint64_t> vmin((size_t)V, UINT64_MAX), prop((size_t)F);
+     for (int t = 0; t < E; ++t) {
+-        uint64_t p = pack_cost(t, cost[t]);
+-        int e0 = (int)(edges[t] >> 32), e1 = (int)(edges[t] & 0xffffffffu);
+-        for (int j = off[e0]; j < off[e0+1]; ++j) { int f = v2f[j]; if (p < prop[f]) prop[f] = p; }
+-        for (int j = off[e1]; j < off[e1+1]; ++j) { int f = v2f[j]; if (p < prop[f]) prop[f] = p; }
++        const uint64_t p = pack_cost(t, cost[t]);
++        uint64_t &a = vmin[edges[t] >> 32], &b = vmin[edges[t] & 0xffffffffu];
++        a = std::min(a, p); b = std::min(b, p);
+     }
++    on_cores(F, [&](int from, int to) { for (int f = from; f < to; ++f)
++        prop[f] = std::min(vmin[faces[3*f]], std::min(vmin[faces[3*f+1]], vmin[faces[3*f+2]])); });
+ 
+     // collapse edges that win every incident face and are under threshold
+     std::vector<uint8_t> vdead((size_t)V, 0), fdead((size_t)F, 0);
+@@ -385,6 +415,9 @@
+ #endif
+ 
+ #ifdef TRELLIS_HAVE_VK_DECIMATE
++    // MeshKiln: with 8 threads or more the processor finishes several times sooner than this,
++    // which spends most of its time preparing each round on one core.
++    if (std::thread::hardware_concurrency() < 8)
+     // Same, on a headless Vulkan compute device (used in Vulkan-only builds with no CUDA/HIP
+     // kernel). Falls through to the CPU path on any failure or when the device lacks 64-bit atomics.
+     if (!preserve_topology && !bounded_normals && !collision_guard && decimate_qem_vk(in_verts, V0, in_faces, F0, target_faces, ov, of)) return;
+--- a/src/deform_conv_cpu.cpp
++++ b/src/deform_conv_cpu.cpp
+@@ -11,21 +11,12 @@
+ #include <cstdlib>
+ #include <thread>
+ #include <vector>
++#ifdef __APPLE__
++#include <Accelerate/Accelerate.h>
++#endif
+ 
+ namespace trellis {
+ 
+-static inline float bilinear_cpu(const float* im, int H, int W, float h, float w) {
+-    if (h <= -1.f || (float)H <= h || w <= -1.f || (float)W <= w) return 0.f;
+-    int h_low = (int)std::floor(h), w_low = (int)std::floor(w);
+-    int h_high = h_low + 1, w_high = w_low + 1;
+-    float lh = h - h_low, lw = w - w_low, hh = 1.f - lh, hw = 1.f - lw;
+-    float v1 = (h_low >= 0 && w_low >= 0)             ? im[h_low * W + w_low]   : 0.f;
+-    float v2 = (h_low >= 0 && w_high <= W - 1)        ? im[h_low * W + w_high]  : 0.f;
+-    float v3 = (h_high <= H - 1 && w_low >= 0)        ? im[h_high * W + w_low]  : 0.f;
+-    float v4 = (h_high <= H - 1 && w_high <= W - 1)   ? im[h_high * W + w_high] : 0.f;
+-    return hh * hw * v1 + hh * lw * v2 + lh * hw * v3 + lh * lw * v4;
+-}
+-
+ void deform_conv2d_cpu(const float* x, int Cin, int H, int W,
+                        const float* offset, const float* mask,
+                        const float* weight, const float* bias, int Cout, int K,
+@@ -36,51 +27,55 @@
+     const bool log_timing = std::getenv("TRELLIS_DBG_DEFORM") != nullptr;
+     auto t0 = std::chrono::steady_clock::now();
+ 
+-    // Output channels are independent, so this is embarrassingly parallel.
+-    // Partitioned across std::thread workers instead of OpenMP: no runtime
+-    // dependency on libomp (which TheRock's Windows ROCm dist doesn't ship),
+-    // and no compiler-specific pragma to keep in sync across backends.
+-    auto compute_range = [&](int oc_begin, int oc_end) {
+-        for (int oc = oc_begin; oc < oc_end; ++oc) {
+-            for (long rem = 0; rem < HW; ++rem) {
+-                const int oy = (int)(rem / W), ox = (int)(rem % W);
+-                float acc = bias ? bias[oc] : 0.f;
+-                for (int ic = 0; ic < Cin; ++ic) {
+-                    const float* xim  = x + (long)ic * HW;
+-                    const float* wrow = weight + ((long)oc * Cin + ic) * K2;   // weight[oc,ic,:,:]
+-                    for (int kh = 0; kh < K; ++kh) {
+-                        for (int kw = 0; kw < K; ++kw) {
+-                            const int t = kh * K + kw;
+-                            const float oh = offset[((long)(2*t)   * HW) + rem];
+-                            const float ow = offset[((long)(2*t+1) * HW) + rem];
+-                            const float m  = mask[((long)t * HW) + rem];
+-                            const float ph = (float)(oy - pad + kh) + oh;
+-                            const float pw = (float)(ox - pad + kw) + ow;
+-                            acc += wrow[t] * m * bilinear_cpu(xim, H, W, ph, pw);
+-                        }
+-                    }
++    // MeshKiln: every point is sampled once for all channels, then one matrix product makes the
++    // output channels. Sampling again for each output channel took minutes per picture.
++    const int in = Cin * K2;
++    std::vector<float> px((size_t)HW * Cin), wt((size_t)in * Cout);        // [pixel][ic], [t*Cin+ic][oc]
++    for (int ic = 0; ic < Cin; ++ic) for (long i = 0; i < HW; ++i) px[(size_t)i * Cin + ic] = x[(long)ic * HW + i];
++    for (int oc = 0; oc < Cout; ++oc) for (int ic = 0; ic < Cin; ++ic) for (int t = 0; t < K2; ++t)
++        wt[((size_t)t * Cin + ic) * Cout + oc] = weight[((long)oc * Cin + ic) * K2 + t];
++
++    auto compute_range = [&](long begin, long end) {
++        const int B = 64;
++        std::vector<float> col((size_t)B * in), res((size_t)B * Cout);
++        for (long r0 = begin; r0 < end; r0 += B) {
++            const int n = (int)std::min<long>(B, end - r0);
++            std::fill(col.begin(), col.end(), 0.f);
++            std::fill(res.begin(), res.end(), 0.f);
++            for (int j = 0; j < n; ++j) for (int t = 0; t < K2; ++t) {
++                const long rem = r0 + j;
++                const float h = (float)((int)(rem / W) - pad + t / K) + offset[(long)(2*t) * HW + rem];
++                const float w = (float)((int)(rem % W) - pad + t % K) + offset[(long)(2*t+1) * HW + rem];
++                if (!(h > -1.f && h < (float)H && w > -1.f && w < (float)W)) continue;   // also NaN
++                const int h0 = (int)std::floor(h), w0 = (int)std::floor(w);
++                const float lh = h - h0, lw = w - w0, m = mask[(long)t * HW + rem];
++                float* to = &col[(size_t)j * in + (size_t)t * Cin];
++                for (int c = 0; c < 4; ++c) {
++                    const int y = h0 + (c >> 1), z = w0 + (c & 1);
++                    if (y < 0 || z < 0 || y >= H || z >= W) continue;
++                    const float f = m * (c >> 1 ? lh : 1.f - lh) * (c & 1 ? lw : 1.f - lw);
++                    const float* from = &px[((size_t)y * W + z) * Cin];
++                    for (int ic = 0; ic < Cin; ++ic) to[ic] += f * from[ic];
+                 }
+-                out[(long)oc * HW + rem] = acc;
+             }
++#ifdef __APPLE__
++            cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, n, Cout, in, 1.f, col.data(), in, wt.data(), Cout, 0.f, res.data(), Cout);
++#else
++            for (int i = 0; i < in; ++i) for (int j = 0; j < n; ++j) {
++                const float c = col[(size_t)j * in + i], *a = &wt[(size_t)i * Cout];
++                float* o = &res[(size_t)j * Cout];
++                for (int oc = 0; oc < Cout; ++oc) o[oc] += c * a[oc];
++            }
++#endif
++            for (int j = 0; j < n; ++j) for (int oc = 0; oc < Cout; ++oc)
++                out[(long)oc * HW + r0 + j] = res[(size_t)j * Cout + oc] + (bias ? bias[oc] : 0.f);
+         }
+     };
+ 
+-    const unsigned hw_threads = std::thread::hardware_concurrency();
+-    const int nthreads = std::max(1, std::min<int>(Cout, hw_threads ? (int)hw_threads : 4));
+-    if (nthreads <= 1) {
+-        compute_range(0, Cout);
+-    } else {
+-        std::vector<std::thread> pool;
+-        pool.reserve(nthreads);
+-        const int chunk = (Cout + nthreads - 1) / nthreads;
+-        for (int t = 0; t < nthreads; ++t) {
+-            const int begin = t * chunk;
+-            const int end = std::min(Cout, begin + chunk);
+-            if (begin >= end) break;
+-            pool.emplace_back(compute_range, begin, end);
+-        }
+-        for (auto& th : pool) th.join();
+-    }
++    const int nthreads = std::max(1, (int)std::thread::hardware_concurrency());
++    std::vector<std::thread> pool;
++    for (int t = 0; t < nthreads; ++t) pool.emplace_back(compute_range, HW * t / nthreads, HW * (t + 1) / nthreads);
++    for (auto& th : pool) th.join();
+ 
+     if (log_timing) {
+         double ms = std::chrono::duration<double, std::milli>(
+--- a/src/deform_conv_vk.cpp
++++ b/src/deform_conv_vk.cpp
+@@ -58,6 +58,7 @@
+     VkCommandBuffer cmd = VK_NULL_HANDLE;
+     VkFence fence = VK_NULL_HANDLE;
+     Buf dbuf[6];                     // device-local: x, offset, mask, weight, bias, out
++    bool integrated = false;
+     Buf staging;                     // host-visible upload/download scratch
+ };
+ 
+@@ -139,6 +140,7 @@
+                 heap = heap > mp.memoryHeaps[i].size ? heap : mp.memoryHeaps[i].size;
+         if (rank > best_rank || (rank == best_rank && heap >= best_heap)) {
+             best_rank = rank; best_heap = heap;
++            g.integrated = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+             g.phys = pd; g.qfam = qi; g.mt_dev = mt_dev; g.mt_host = mt_host;
+             std::snprintf(best_name, sizeof(best_name), "%s", props.deviceName);
+         }
+@@ -335,7 +337,8 @@
+         if (!g.ok)
+             fprintf(stderr, "[deform_vk] no usable Vulkan compute device; using CPU fallback\n");
+     }
+-    if (g.ok && run_vk(x, Cin, H, W, offset, mask, weight, bias, Cout, K, out)) return;
++    // MeshKiln: beside an integrated GPU the processor is over ten times faster at this.
++    if (g.ok && !g.integrated && run_vk(x, Cin, H, W, offset, mask, weight, bias, Cout, K, out)) return;
+     deform_conv2d_cpu(x, Cin, H, W, offset, mask, weight, bias, Cout, K, out, gpu);
+ }
+ 
+--- a/src/dit.cpp
++++ b/src/dit.cpp
+@@ -59,26 +59,20 @@
+     return ggml_mul(c, x, gamma);   // gamma cast to f32 by caller
+ }
+ 
+-// x: [head_dim, n_heads, L]; cos/sin: [1, head_dim/2, 1, L]. Interleaved-pair rotation.
+-// The rotated pair [x_even*cos - x_odd*sin, x_odd*cos + x_even*sin] is scattered back into the
+-// output with two ggml_set_rows (single flat-grid dispatch each) rather than ggml_concat: ggml's
+-// concat launches one kernel per ne[3] slice, so the old concat over the [2,half,nh,L] pair tensor
+-// fired L (token-count) dispatches per call -> ~30M concat launches over a flow. q/k are F32 here
+-// (mul_mat output), which ggml_set_rows requires. Even/odd row indices come from ggml_arange.
++// x: [head_dim, n_heads, L]; cos/sin: [1, head_dim/2, 1, L]. Pairs are rotated.
++// MeshKiln: the pairs are first gathered into rows of all even and all odd numbers. With rows one
++// number long, as before, a graphics card starts one job per number, which took half of a Mac's time.
++// The result stays [evens, odds]: q and k are ordered alike, so their products do not change.
+ static T* apply_rope(ggml_context* c, T* x, T* cos, T* sin) {
+-    const int64_t hd = x->ne[0], nh = x->ne[1], L = x->ne[2];
+-    const int64_t half = hd / 2;
+-    T* x5 = ggml_reshape_4d(c, x, 2, half, nh, L);              // [2, half, nh, L]
+-    T* x0 = ggml_cont(c, ggml_view_4d(c, x5, 1, half, nh, L, x5->nb[1], x5->nb[2], x5->nb[3], 0));         // even
+-    T* x1 = ggml_cont(c, ggml_view_4d(c, x5, 1, half, nh, L, x5->nb[1], x5->nb[2], x5->nb[3], x5->nb[0])); // odd
+-    T* ev = ggml_sub(c, ggml_mul(c, x0, cos), ggml_mul(c, x1, sin));   // [1,half,nh,L] rotated even
+-    T* od = ggml_add(c, ggml_mul(c, x1, cos), ggml_mul(c, x0, sin));   // [1,half,nh,L] rotated odd
+-    T* ce = ggml_cast(c, ggml_arange(c, 0.0f, (float)hd, 2.0f), GGML_TYPE_I32);  // [0,2,..,hd-2]
+-    T* co = ggml_cast(c, ggml_arange(c, 1.0f, (float)hd, 2.0f), GGML_TYPE_I32);  // [1,3,..,hd-1]
+-    T* out = ggml_scale(c, ggml_reshape_4d(c, x, 1, hd, nh, L), 0.0f);  // allocated [1,hd,nh,L] scratch
+-    out = ggml_set_rows(c, out, ev, ce);
+-    out = ggml_set_rows(c, out, od, co);
+-    return ggml_reshape_3d(c, out, hd, nh, L);
++    const int64_t hd = x->ne[0], nh = x->ne[1], L = x->ne[2], half = hd / 2;
++    T* y = ggml_cont(c, ggml_permute(c, ggml_reshape_4d(c, x, 2, half, nh, L), 1, 0, 2, 3));   // [half, 2, nh, L]
++    T* x0 = ggml_view_3d(c, y, half, nh, L, y->nb[2], y->nb[3], 0);
++    T* x1 = ggml_view_3d(c, y, half, nh, L, y->nb[2], y->nb[3], y->nb[1]);
++    cos = ggml_reshape_3d(c, cos, half, 1, L);
++    sin = ggml_reshape_3d(c, sin, half, 1, L);
++    T* ev = ggml_sub(c, ggml_mul(c, x0, cos), ggml_mul(c, x1, sin));
++    T* od = ggml_add(c, ggml_mul(c, x1, cos), ggml_mul(c, x0, sin));
++    return ggml_concat(c, ev, od, 0);
+ }
+ 
+ // An FA padding mask [Lk_pad, Lq] (F16): 0 for real keys (< Lk_real), a large negative for the
+@@ -164,11 +158,18 @@
+                            : std::getenv("TRELLIS_FA_FAST") ? true
+                            : model_backend_is_htp(m);
+         const int64_t KQ_STRIDE = 256;
++        // MeshKiln: Metal reads exactly the keys it is given, so it needs neither padding nor mask.
++        const char* backend = m.backend ? ggml_backend_name(m.backend) : "";
++        const bool metal = backend[0] == 'M' && backend[1] == 'T' && backend[2] == 'L';
++        const bool vulkan = backend[0] == 'V' && backend[1] == 'u';
++        // Vulkan is a quarter faster with F16 keys and values, and closer to exact attention. V is
++        // scaled to fit F16 below. The sums stay F32, unlike with --fa-fast.
++        const bool f16kv = fa_fast || vulkan;
+         auto prep_kv = [&](T* x) {                              // -> [hd, Lk_pad, nh] BF16
+             T* p = ggml_cont(c, ggml_permute(c, x, 0, 2, 1, 3));   // [hd, Lk, nh] F32
+-            const int64_t pad = (KQ_STRIDE - (p->ne[1] % KQ_STRIDE)) % KQ_STRIDE;
++            const int64_t pad = metal ? 0 : (KQ_STRIDE - (p->ne[1] % KQ_STRIDE)) % KQ_STRIDE;
+             if (pad) p = ggml_pad(c, p, 0, (int)pad, 0, 0);        // zero-pad key dim
+-            return ggml_cast(c, p, fa_fast ? GGML_TYPE_F16 : GGML_TYPE_BF16);
++            return ggml_cast(c, p, f16kv ? GGML_TYPE_F16 : GGML_TYPE_BF16);
+         };
+         T* qf = ggml_cont(c, ggml_permute(c, q, 0, 2, 1, 3));  // [hd, Lq, nh]
+         if (qf->type != GGML_TYPE_F32) qf = ggml_cast(c, qf, GGML_TYPE_F32);
+@@ -178,7 +179,7 @@
+         // TRELLIS_FA_NOMASK=1: drop the mask. If the output is UNCHANGED, the mask is being
+         // ignored and the zero-padded keys are diluting the softmax (exp(0-rowmax) is only
+         // negligible when rowmax >> 0), which shrinks every output toward zero.
+-        static const bool fa_nomask = std::getenv("TRELLIS_FA_NOMASK") != nullptr;
++        const bool fa_nomask = metal || std::getenv("TRELLIS_FA_NOMASK") != nullptr;
+ 
+         // IMPORTANT: the padding mask depends only on KEY index, but ggml FlashAttention
+         // requires it expanded to [Lk_pad, Lq_pad]. At 37,017 self-attention tokens that one
+--- a/src/flow_runner.cpp
++++ b/src/flow_runner.cpp
+@@ -6,6 +6,7 @@
+ #include "ggml-backend.h"
+ #include "ggml-alloc.h"
+ 
++#include <algorithm>
+ #include <chrono>
+ #include <cmath>
+ #include <cstdlib>
+@@ -81,12 +82,23 @@
+     rcos_ = rcos; rsin_ = rsin;   // keep; re-upload each forward (gallocr reuses input buffers across runs)
+ }
+ 
++// MeshKiln: "no picture" is 1029 or more identical zero tokens. Attention over identical tokens is
++// attention over one, so those passes run on a second graph that has just one.
++static std::map<const DitRunner*, std::unique_ptr<DitRunner>> g_empty;
++
+ DitRunner::~DitRunner() {
++    { auto e = g_empty.find(this); if (e != g_empty.end()) { auto r = std::move(e->second); g_empty.erase(e); } }
+     exec_.reset();
+     if (ctx_)   ggml_free(ctx_);
+ }
+ 
+ std::vector<float> DitRunner::forward(const std::vector<float>& xt, float t_scaled, const FlowCond& c) {
++    if (Lc_ > 1 && !p_.proj_mode &&
++        std::all_of(c.cond, c.cond + (size_t)p_.d_cond * Lc_, [](float v) { return v == 0.0f; })) {
++        std::unique_ptr<DitRunner>& e = g_empty[this];
++        if (!e) e = std::make_unique<DitRunner>(m_, p_, N_, 1, rcos_, rsin_);
++        return e->forward(xt, t_scaled, c);
++    }
+     std::vector<float> tf; timestep_embedding(t_scaled, tf);
+     ggml_backend_tensor_set(gh0_,  xt.data(), 0, xt.size() * 4);
+     ggml_backend_tensor_set(gtf_,  tf.data(), 0, tf.size() * 4);
+--- a/src/ss_decoder.cpp
++++ b/src/ss_decoder.cpp
+@@ -31,14 +31,22 @@
+     const int pad = (k - 1) / 2;
+     const int64_t OC = w->ne[3] / IC;
+ #ifdef __APPLE__
+-    // ggml_conv_3d lowers to IM2COL_3D + GEMM; the Metal backend implements
+-    // the direct CONV_3D op but not IM2COL_3D, and trellis.cpp runs whole
+-    // graphs on one backend (no sched fallback) — so the im2col lowering
+-    // aborts on Apple GPUs. Same math, same [k,k,k,IC*OC] / [W,H,D,C]
+-    // layouts via the direct op; non-Apple backends keep the validated
+-    // im2col path.
+-    T* y = ggml_conv_3d_direct(c, w, x, 1, 1, 1, pad, pad, pad, 1, 1, 1,
+-                               IC, /*n_batch=*/1, (int)OC);  // [s0,s1,s2,OC]
++    // Metal has no IM2COL_3D, and its direct CONV_3D is a plain loop.
++    // MeshKiln: a 3D kernel is k flat ones, each on the volume moved by one along s2. Those are
++    // ordinary 2D convolutions, which Metal does as fast matrix products.
++    T* v = ggml_cont(c, ggml_permute(c, x, 0, 1, 3, 2));                  // [s0,s1,IC,s2]
++    const int64_t S2 = v->ne[3];
++    T* zero = ggml_scale(c, ggml_cont(c, ggml_view_4d(c, v, v->ne[0], v->ne[1], v->ne[2], pad ? pad : 1, v->nb[1], v->nb[2], v->nb[3], 0)), 0.0f);
++    T* vp = pad ? ggml_concat(c, ggml_concat(c, zero, v, 3), zero, 3) : v;
++    T* y = nullptr;
++    for (int d = 0; d < k; ++d) {
++        T* flat = ggml_cont(c, ggml_view_3d(c, w, k, k, IC * OC, w->nb[1], w->nb[3], (size_t)d * w->nb[2]));
++        flat = ggml_cast(c, ggml_reshape_4d(c, flat, k, k, IC, OC), GGML_TYPE_F32);
++        T* part = ggml_cont(c, ggml_view_4d(c, vp, v->ne[0], v->ne[1], v->ne[2], S2, vp->nb[1], vp->nb[2], vp->nb[3], (size_t)d * vp->nb[3]));
++        T* o = ggml_conv_2d(c, flat, part, 1, 1, pad, pad, 1, 1);          // [s0,s1,OC,s2]
++        y = y ? ggml_add(c, y, o) : o;
++    }
++    y = ggml_cont(c, ggml_permute(c, y, 0, 1, 3, 2));                     // [s0,s1,s2,OC]
+ #else
+     T* y = ggml_conv_3d(c, w, x, IC, 1, 1, 1, pad, pad, pad, 1, 1, 1);  // [s0,s1,s2,OC]
+ #endif

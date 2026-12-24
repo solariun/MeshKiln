@@ -30,7 +30,17 @@ jobs:
           curl -fs http://127.0.0.1:8080/api/info
           test "$(./bin/meshkiln --get engine.models)" = models-q4
           curl -fs http://127.0.0.1:8080/ | grep -q '<title>'
+      - name: mesh.local is announced, and full speed is kept
+        run: |
+          systemctl is-active meshkiln-name meshkiln-power.timer
+          for i in 1 2 3 4 5 6 7 8; do avahi-resolve -4 -n mesh.local && break; sleep 2; done | grep -q mesh.local
+          systemctl show meshkiln-power.service -p Result | grep -q success
+      - name: Back to the defaults
+        run: |
+          ./bin/meshkiln --set shape.steps=20
+          ./install_linux.sh --yes --backend vulkan --no-weights --no-packages --force
+          test "$(./bin/meshkiln --get shape.steps)" = 8 && ls meshkiln.ini.2*
       - name: Uninstall
-        run: ./install_linux.sh --uninstall && ! systemctl is-active meshkiln
+        run: ./install_linux.sh --uninstall && ! systemctl is-active meshkiln && ! systemctl is-active meshkiln-name
       - if: failure()
         run: sudo journalctl -u meshkiln -n 50 --no-pager || true

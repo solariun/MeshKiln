@@ -16,7 +16,15 @@ Usage: ./install_linux.sh [options]
   --only q4|q8         download only this type, and turn it on
   --no-weights         download no weights
   --backend NAME       cuda, vulkan or cpu (default: chosen for this machine)
-  --port N             port of the page (default: 8080, or what is set already)
+  --update             get the newest MeshKiln, and check every weight file against what is
+                       published now, downloading those that changed
+  --force              start again from the default settings; the old meshkiln.ini is kept as a copy
+  --together N         models made at the same time, 1 to 8
+  --name NAME          reach it as http://NAME.local (default: mesh); --no-name for none
+  --gpu-memory GB      memory a built-in AMD graphics chip may use (default: 25); 0 leaves it alone
+  --no-power           leave the processor's speed and power settings alone
+  --port N             port of the page (default: 8080, or what is set already); with 80 the address
+                       needs no number: http://mesh.local/
   --this-computer      do not open the page to the network
   --no-service         build and set up only; start it yourself with: make run
   --no-packages        do not install system packages
@@ -35,13 +43,23 @@ have() { command -v "$1" >/dev/null 2>&1; }
 REPO=https://github.com/solariun/MeshKiln
 UNIT=${MESHKILN_UNIT_DIR:-/etc/systemd/system}/meshkiln.service
 USE=""; KINDS="q4 q8"; BACKEND=""; PORT=""; HOST=0.0.0.0; HOST_GIVEN=0; SERVICE=1; PACKAGES=1; DIR=""; YES=0; UNINSTALL=0
+UPDATE=0; FORCE=0; TOGETHER=""; NAME=mesh; GPU_GB=""; POWER=1; KINDS_GIVEN=0; ARGS=("$@")
+UNITS=$(dirname "$UNIT"); LIB=${MESHKILN_LIB_DIR:-/usr/local/lib/meshkiln}; MODCONF=${MESHKILN_MODPROBE_DIR:-/etc/modprobe.d}/meshkiln-gpu.conf
+SYS=${MESHKILN_SYS:-/sys}; CPUINFO=${MESHKILN_CPUINFO:-/proc/cpuinfo}; MEMINFO=${MESHKILN_MEMINFO:-/proc/meminfo}
 value() { [ $# -ge 2 ] && [ -n "$2" ] || die "$1 needs a value"; }
 kind()  { case "$2" in q4|q8) ;; *) die "$1 takes q4 or q8, not $2" ;; esac; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --use)           value "$@"; kind "$@"; USE=$2; shift ;;
-    --only)          value "$@"; kind "$@"; USE=$2; KINDS=$2; shift ;;
-    --no-weights)    KINDS="" ;;
+    --only)          value "$@"; kind "$@"; USE=$2; KINDS=$2; KINDS_GIVEN=1; shift ;;
+    --no-weights)    KINDS=""; KINDS_GIVEN=1 ;;
+    --update)        UPDATE=1 ;;
+    --force)         FORCE=1 ;;
+    --together)      value "$@"; TOGETHER=$2; shift ;;
+    --name)          value "$@"; NAME=$2; shift ;;
+    --no-name)       NAME="" ;;
+    --gpu-memory)    value "$@"; GPU_GB=$2; shift ;;
+    --no-power)      POWER=0 ;;
     --backend)       value "$@"; BACKEND=$2; shift ;;
     --port)          value "$@"; PORT=$2; shift ;;
     --this-computer) HOST=127.0.0.1; HOST_GIVEN=1 ;;
@@ -57,6 +75,10 @@ while [ $# -gt 0 ]; do
 done
 case "$BACKEND" in ""|cuda|vulkan|cpu) ;; *) die "--backend takes cuda, vulkan or cpu, not $BACKEND" ;; esac
 case "$PORT" in *[!0-9]*) die "--port takes a number" ;; esac
+case "$TOGETHER" in ""|[1-8]) ;; *) die "--together takes 1 to 8, not $TOGETHER" ;; esac
+case "$GPU_GB" in *[!0-9]*) die "--gpu-memory takes a number of GB" ;; esac
+NAME=${NAME%.local}
+case "$NAME" in -*|*-|*[!A-Za-z0-9-]*) die "--name takes letters, digits and dashes, such as mesh" ;; esac
 [ "$(uname -s)" = Linux ] || die "this installer is for Linux. On a Mac see README.md."
 
 # Everything is built and owned by a normal user; only packages and the service need root.
@@ -67,10 +89,22 @@ else
   SUDO=sudo; OWNER=$(id -un)
 fi
 
+# The module's limit is read when the graphics driver starts, which can be before the disk is there.
+boot_image() {
+  if have update-initramfs; then $SUDO update-initramfs -u
+  elif have dracut; then $SUDO dracut -f
+  elif have mkinitcpio; then $SUDO mkinitcpio -P
+  else warn "could not renew the start-up image; the GPU memory setting may not take effect"; fi
+}
+
 if [ "$UNINSTALL" = 1 ]; then
   [ -e "$UNIT" ] || die "the service is not installed"
   $SUDO systemctl disable --now meshkiln
-  $SUDO rm -f "$UNIT"
+  for u in meshkiln-name.service meshkiln-power.timer; do
+    if [ -e "$UNITS/$u" ]; then $SUDO systemctl disable --now "$u"; fi
+  done
+  $SUDO rm -f "$UNIT" "$UNITS/meshkiln-name.service" "$UNITS/meshkiln-power.service" "$UNITS/meshkiln-power.timer" "$LIB/power.sh" "$LIB/ryzenadj"
+  if [ -e "$MODCONF" ]; then $SUDO rm -f "$MODCONF"; boot_image; echo "The GPU memory setting goes back at the next restart."; fi
   $SUDO systemctl daemon-reload
   echo "The service is gone. The program, settings, weights and finished models are where they were."
   exit 0
@@ -107,6 +141,31 @@ case "$BACKEND" in
   vulkan) FLAGS="-DGGML_VULKAN=ON" ;;
 esac
 
+# A built-in AMD chip shares the computer's memory, up to a limit set when the driver starts.
+GPU_DEV=""; GPU_HAS=0; GPU_PAGES=""
+if [ "$BACKEND" = vulkan ]; then
+  for d in "$SYS"/class/drm/card[0-9]*/device; do
+    [ "$(cat "$d/vendor" 2>/dev/null)" = 0x1002 ] && [ -r "$d/mem_info_gtt_total" ] || continue
+    [ "$(cat "$d/mem_info_vram_total" 2>/dev/null || echo 0)" -lt 4294967296 ] || [ -n "$GPU_GB" ] || continue
+    GPU_DEV=$d; GPU_HAS=$(($(cat "$d/mem_info_gtt_total") / 1073741824)); break
+  done
+fi
+if [ -n "$GPU_DEV" ] && [ "${GPU_GB:-25}" -gt 0 ]; then
+  GPU_GB=${GPU_GB:-25}; RAM=$(awk '/^MemTotal/ { print int($2 / 1048576) }' "$MEMINFO")
+  if [ "$GPU_HAS" -ge "$GPU_GB" ]; then :   # never less than it has
+  elif [ "$RAM" -lt $((GPU_GB + 6)) ]; then warn "this computer has $RAM GB of memory, too little to give the graphics chip $GPU_GB; left at $GPU_HAS"
+  else GPU_PAGES=$((GPU_GB * 262144)); fi
+fi
+RYZEN=0; ! grep -qE 'Ryzen AI 9 (HX )?3[67][05]' "$CPUINFO" 2>/dev/null || RYZEN=1
+RYZENADJ=$(command -v ryzenadj || true)
+
+# An update stays with the types that are here.
+if [ "$UPDATE" = 1 ] && [ "$KINDS_GIVEN" = 0 ]; then
+  HERE_KINDS=""; for k in q4 q8; do if [ -f "$DIR/models-$k/.complete" ]; then HERE_KINDS="$HERE_KINDS $k"; fi; done
+  if [ -n "$HERE_KINDS" ]; then KINDS=${HERE_KINDS# }; fi
+  case " $KINDS " in *" ${USE:-${KINDS%% *}} "*) ;; *) KINDS="$KINDS $USE" ;; esac
+fi
+
 PM=""
 if [ "$PACKAGES" = 1 ]; then
   for p in apt-get dnf pacman zypper; do if have "$p"; then PM=$p; break; fi; done
@@ -119,6 +178,14 @@ note "folder    $DIR$([ "$CLONE" = 0 ] || echo ", cloned from $REPO")"
 note "graphics  $BACKEND"
 note "weights   ${KINDS:-none}$([ -z "$KINDS" ] || echo " (q4 6.5 GB, q8 10 GB; both together 15.5 GB)")"
 note "turned on ${USE:-q4, unless you chose another before}"
+[ "$UPDATE" = 0 ] || note "update    the newest code, and weights that changed"
+[ "$FORCE" = 0 ] || [ ! -f "$DIR/meshkiln.ini" ] || note "settings  back to the defaults, also the password; a copy of the old file stays"
+if [ "$SERVICE" = 1 ]; then
+  [ -z "$NAME" ] || [ "$HOST" = 127.0.0.1 ] || note "name      $NAME.local, for the whole network"
+  [ "$POWER" = 0 ] || note "power     full speed for the processor$([ "$RYZEN" = 0 ] || echo ", and AMD's highest limit, 54 W")"
+  if [ -n "$GPU_PAGES" ]; then note "GPU       may use $GPU_GB GB of memory instead of $GPU_HAS, after a restart"
+  elif [ -n "$GPU_DEV" ]; then note "GPU       may use $GPU_HAS GB of memory already"; fi
+fi
 note "service   $([ "$SERVICE" = 1 ] && echo "yes, running as $OWNER" || echo no)"
 { [ -f "$DIR/meshkiln.ini" ] && [ "$HOST_GIVEN" = 0 ]; } || [ "$HOST" != 0.0.0.0 ] || note "network   open to everyone on it, without a password until you set one"
 [ "$BACKEND" != cpu ] || warn "no graphics card was found. On the processor a model can take hours."
@@ -136,20 +203,28 @@ if [ "$PACKAGES" = 1 ]; then
     apt-get)
       set -- build-essential cmake git curl ca-certificates
       [ "$BACKEND" != vulkan ] || set -- "$@" libvulkan-dev glslc spirv-headers mesa-vulkan-drivers
+      [ "$SERVICE" = 0 ] || [ -z "$NAME" ] || set -- "$@" avahi-daemon avahi-utils
+      [ "$SERVICE$POWER$RYZEN" != 111 ] || [ -n "$RYZENADJ" ] || set -- "$@" libpci-dev
       $SUDO apt-get update
       $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" ||
         die "a package could not be installed. If it is glslc: Ubuntu has it from 24.04, Debian from 12. On older ones install the Vulkan SDK from vulkan.lunarg.com and add --no-packages." ;;
     dnf)
       set -- gcc gcc-c++ make cmake git curl
       [ "$BACKEND" != vulkan ] || set -- "$@" vulkan-headers vulkan-loader-devel glslc spirv-headers-devel mesa-vulkan-drivers
+      [ "$SERVICE" = 0 ] || [ -z "$NAME" ] || set -- "$@" avahi avahi-tools
+      [ "$SERVICE$POWER$RYZEN" != 111 ] || [ -n "$RYZENADJ" ] || set -- "$@" pciutils-devel
       $SUDO dnf install -y "$@" ;;
     pacman)
       set -- base-devel cmake git curl
       [ "$BACKEND" != vulkan ] || set -- "$@" vulkan-headers vulkan-icd-loader shaderc spirv-headers
+      [ "$SERVICE" = 0 ] || [ -z "$NAME" ] || set -- "$@" avahi
+      [ "$SERVICE$POWER$RYZEN" != 111 ] || [ -n "$RYZENADJ" ] || set -- "$@" pciutils
       $SUDO pacman -S --needed --noconfirm "$@" ;;
     zypper)
       set -- gcc gcc-c++ make cmake git curl
       [ "$BACKEND" != vulkan ] || set -- "$@" vulkan-devel shaderc spirv-headers Mesa-vulkan-drivers
+      [ "$SERVICE" = 0 ] || [ -z "$NAME" ] || set -- "$@" avahi avahi-utils
+      [ "$SERVICE$POWER$RYZEN" != 111 ] || [ -n "$RYZENADJ" ] || set -- "$@" pciutils-devel
       $SUDO zypper --non-interactive install "$@" ;;
   esac
 fi
@@ -165,9 +240,12 @@ if [ "$CLONE" = 1 ] && [ ! -f "$DIR/src/Params.cpp" ]; then
   $SUDO mkdir -p "$DIR"
   [ -z "$SUDO" ] || $SUDO chown "$OWNER" "$DIR"
   git clone "$REPO" "$DIR"
-elif [ "$CLONE" = 1 ]; then
+elif { [ "$CLONE" = 1 ] || [ "$UPDATE" = 1 ]; } && [ -z "${MESHKILN_UPDATED:-}" ]; then
   say "Updating MeshKiln"
-  (cd "$DIR" && git pull --ff-only)
+  [ -e "$DIR/.git" ] || die "$DIR is not a git clone, so it cannot be updated"
+  (cd "$DIR" && git pull --ff-only) || die "the update did not go through. Changes made in $DIR stand in its way; see: git -C $DIR status"
+  # Go on with the installer that belongs to the new version.
+  MESHKILN_UPDATED=1 exec bash "$DIR/install_linux.sh" ${ARGS[@]+"${ARGS[@]}"} --yes
 fi
 cd "$DIR"
 if [ -e .git ]; then git submodule update --init --recursive; fi
@@ -195,13 +273,19 @@ for k in $KINDS; do
   for f in birefnet ss_dec; do for o in q4 q8; do
     if [ ! -e "models-$k/$f.gguf" ] && [ -s "models-$o/$f.gguf" ]; then ln "models-$o/$f.gguf" "models-$k/$f.gguf"; fi
   done; done
-  sh tools/get-models.sh "$k" "models-$k"
+  CHECK=$UPDATE sh tools/get-models.sh "$k" "models-$k"
   touch "models-$k/.complete"
 done
 
 # --- settings --------------------------------------------------------------------------------
 say "Settings"
+if [ "$FORCE" = 1 ] && [ -f meshkiln.ini ]; then
+  OLD=meshkiln.ini.$(date +%Y%m%d-%H%M%S)
+  mv meshkiln.ini "$OLD"; note "the old settings are in $DIR/$OLD"
+fi
 NEW=1; [ ! -f meshkiln.ini ] || NEW=0
+# A built-in chip with 25 GB has room for four models at Detail 512.
+if [ "$NEW" = 1 ] && [ -z "$TOGETHER" ] && [ -n "$GPU_DEV" ] && { [ -n "$GPU_PAGES" ] || [ "$GPU_HAS" -ge 25 ]; }; then TOGETHER=4; fi
 NOW=$(./bin/meshkiln --get engine.models)
 if [ -z "$USE" ]; then
   case "$NOW" in models-q4|models-q8|*/models-q4|*/models-q8) note "kept your choice of weights: $NOW" ;; *) USE=q4 ;; esac
@@ -209,6 +293,9 @@ fi
 set --
 [ -z "$USE" ] || set -- "$@" --set "engine.models=models-$USE"
 [ -z "$PORT" ] || set -- "$@" --set "server.port=$PORT"
+# With q4, 8 steps look like 12 and take a fifth less time (spec.md, E9). The page can change it.
+if [ "$NEW" = 1 ] && [ "$USE" = q4 ]; then set -- "$@" --set shape.steps=8; fi
+[ -z "$TOGETHER" ] || set -- "$@" --set "queue.concurrent=$TOGETHER"
 if [ "$NEW" = 1 ] || [ "$HOST_GIVEN" = 1 ]; then set -- "$@" --set "server.host=$HOST"; fi
 if [ "$BACKEND" = cpu ]; then set -- "$@" --set engine.gpu=-1 --set engine.require_gpu=off
 elif [ "$(./bin/meshkiln --get engine.gpu)" = -1 ]; then set -- "$@" --set engine.gpu=0 --set engine.require_gpu=on; fi
@@ -230,11 +317,22 @@ if [ "$SERVICE" = 1 ]; then
   # The groups that may use the graphics card, as far as this distribution has them.
   GROUPS_LINE=""
   for g in video render; do if getent group "$g" >/dev/null; then GROUPS_LINE="$GROUPS_LINE $g"; fi; done
-  TMP=$(mktemp)
-  sed -e "s|@DIR@|$DIR|g" -e "s|@USER@|$OWNER|g" -e "s|@GROUPS@|${GROUPS_LINE# }|g" deploy/meshkiln.service > "$TMP"
-  $SUDO install -m 644 "$TMP" "$UNIT"
-  rm -f "$TMP"
+  # Ports below 1024 are for root only, unless the service is given just that one right.
+  PORTS_LINE=""
+  if [ "$PORT" -lt 1024 ]; then PORTS_LINE="AmbientCapabilities=CAP_NET_BIND_SERVICE\\nCapabilityBoundingSet=CAP_NET_BIND_SERVICE"; fi
+  unit() {   # a template from deploy/, filled in
+    TMP=$(mktemp)
+    sed -e "s|@DIR@|$DIR|g" -e "s|@USER@|$OWNER|g" -e "s|@GROUPS@|${GROUPS_LINE# }|g" -e "s|@NAME@|$NAME|g" -e "s|@LIB@|$LIB|g" -e "s|@TOOL@|$RYZENADJ|g" -e "s|^@PORTS@$|$PORTS_LINE|" "deploy/$1" > "$TMP"
+    $SUDO install -m 644 "$TMP" "$UNITS/$1"
+    rm -f "$TMP"
+  }
+  unit meshkiln.service
   $SUDO systemctl daemon-reload
+  # Another program on this port would make the page look installed while it answers instead.
+  if have ss; then
+    TAKEN=$($SUDO ss -ltnpH "sport = :$PORT" 2>/dev/null | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | head -n 1)
+    [ -z "$TAKEN" ] || [ "$TAKEN" = meshkiln ] || die "port $PORT is used by $TAKEN. Stop that program, or choose another port with --port"
+  fi
   $SUDO systemctl enable meshkiln
   $SUDO systemctl restart meshkiln
   for i in 1 2 3 4 5 6 7 8 9 10; do
@@ -242,15 +340,76 @@ if [ "$SERVICE" = 1 ]; then
     [ "$i" != 10 ] || die "the service does not answer. See: sudo journalctl -u meshkiln -n 50"
     sleep 1
   done
+
+  # A firewall that is on would keep the network out. Only local addresses are let in.
+  if [ "$HOST" != 127.0.0.1 ]; then
+    if have ufw && $SUDO ufw status 2>/dev/null | grep -q '^Status: active'; then
+      say "Firewall: port $PORT for the local network"
+      for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do $SUDO ufw allow from "$net" to any port "$PORT" proto tcp comment MeshKiln; done
+      [ -z "$NAME" ] || $SUDO ufw allow in proto udp to 224.0.0.251 port 5353 comment MeshKiln
+    elif have firewall-cmd && $SUDO firewall-cmd --state >/dev/null 2>&1; then
+      warn "firewalld is on. Let the network in: sudo firewall-cmd --permanent --add-port=$PORT/tcp --add-service=mdns && sudo firewall-cmd --reload"
+    fi
+  fi
+
+  [ "$HOST" != 127.0.0.1 ] || NAME=""
+  if [ -n "$NAME" ] && ! have avahi-publish; then warn "avahi-publish is missing, so there is no $NAME.local"; NAME=""; fi
+  if [ -n "$NAME" ]; then
+    say "Name: $NAME.local"
+    unit meshkiln-name.service
+    $SUDO systemctl daemon-reload
+    $SUDO systemctl enable avahi-daemon meshkiln-name
+    $SUDO systemctl start avahi-daemon
+    $SUDO systemctl restart meshkiln-name
+  elif [ -e "$UNITS/meshkiln-name.service" ]; then
+    $SUDO systemctl disable --now meshkiln-name
+    $SUDO rm -f "$UNITS/meshkiln-name.service"
+  fi
+
+  if [ "$POWER" = 1 ]; then
+    say "Full speed"
+    if [ "$RYZEN" = 1 ] && [ -z "$RYZENADJ" ] && have cmake; then
+      # Sets the power limit. No distribution package has it, so this exact version is built here.
+      R=build/RyzenAdj
+      if { [ -d "$R/.git" ] || git clone -q https://github.com/FlyGoat/RyzenAdj "$R"; } &&
+         git -C "$R" checkout -q 5775fc3e6dbb25c7030ee2d100a1bdd6e8bf2d0a &&
+         cmake -S "$R" -B "$R/build" -DCMAKE_BUILD_TYPE=Release > /dev/null && cmake --build "$R/build" > /dev/null; then
+        $SUDO install -d -m 755 "$LIB"; $SUDO install -m 755 "$R/build/ryzenadj" "$LIB/ryzenadj"; RYZENADJ=$LIB/ryzenadj
+      else warn "RyzenAdj could not be built; the power limit stays as it is"; fi
+    fi
+    # Root runs this, so it is a copy only root can change.
+    $SUDO install -d -m 755 "$LIB"
+    $SUDO install -m 755 deploy/power.sh "$LIB/power.sh"
+    unit meshkiln-power.service; unit meshkiln-power.timer
+    $SUDO systemctl daemon-reload
+    $SUDO systemctl enable --now meshkiln-power.timer
+    $SUDO systemctl start meshkiln-power.service || warn "full speed could not be set. See: journalctl -u meshkiln-power"
+  elif [ -e "$UNITS/meshkiln-power.timer" ]; then
+    $SUDO systemctl disable --now meshkiln-power.timer
+    $SUDO rm -f "$UNITS/meshkiln-power.timer" "$UNITS/meshkiln-power.service"
+  fi
+
+  if [ -n "$GPU_PAGES" ]; then
+    say "GPU memory: $GPU_GB GB"
+    LINE="options ttm pages_limit=$GPU_PAGES"
+    if [ "$(cat "$MODCONF" 2>/dev/null || true)" != "$LINE" ]; then
+      printf '%s\n' "$LINE" | $SUDO tee "$MODCONF" > /dev/null
+      boot_image
+    fi
+    RESTART=1
+  fi
 fi
 
 say "Done"
+[ "${RESTART:-0}" = 0 ] || note "RESTART THIS COMPUTER once, so the graphics chip gets its $GPU_GB GB: sudo reboot"
 [ "$SERVICE" = 1 ] || note "start it with: cd $DIR && make run"
-note "this computer   http://localhost:$PORT/"
+AT=":$PORT"; [ "$PORT" != 80 ] || AT=""
+note "this computer   http://localhost$AT/"
 if [ "$HOST" != 127.0.0.1 ]; then
+  [ "$SERVICE" = 0 ] || [ -z "$NAME" ] || note "the network     http://$NAME.local$AT/"
   ADDRESS=$(hostname -I 2>/dev/null | awk '{ print $1 }' || true)
-  [ -z "$ADDRESS" ] || note "the network     http://$ADDRESS:$PORT/"
-  note "If a firewall is on, let port $PORT in from your own network only."
+  [ -z "$ADDRESS" ] || note "the network     http://$ADDRESS$AT/"
   note "Anyone there can use it and change most settings. A password: Settings, Access."
 fi
+note "update          ./install_linux.sh --update"
 note "switch weights  ./install_linux.sh --use q8   (or Settings, Engine, Weights folder)"

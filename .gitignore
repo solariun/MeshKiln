@@ -5,4 +5,5 @@ models-*/
 work/
 CONVERTED/
 meshkiln.ini
+meshkiln.ini.*
 .*.history/

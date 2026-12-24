@@ -44,14 +44,14 @@ inix::Schema build() {
         .tag("generate").advanced();
 
     s.choice("shape.resolution", "512").label("Detail").group("Quality")
-        .option("512", "512", "One network. About 15 minutes on an M2 with 16 GB.")
+        .option("512", "512", "One network. A few minutes on a recent graphics chip, about 10 on an M2.")
         .option("1024", "1024", "Finer surface, a second network, far longer.")
         .option("1536", "1536", "The finest. Meant for a strong graphics card.")
         .help("Voxel grid the surface is decoded on. 512 is the light path; 1024 and 1536 run a second network and need several times the time and memory.")
         .tag("generate");
     s.integer("shape.steps", 12).label("Steps").group("Quality")
         .effect("Faster, rougher. Below 8 parts can go missing.", "Cleaner shapes. Time grows in step with it; above 25 little is gained.").range(2, 50).step(1)
-        .help("Sampling steps of each network. 12 is what the model was tuned for; fewer is faster and rougher.")
+        .help("Sampling steps of each network. 12 is what the model was tuned for; 8 takes about a fifth less time and often looks the same.")
         .tag("generate");
     s.integer("shape.seed", 0).label("Seed").widget("number").group("Variation").range(0, 2147483647).step(1)
         .help("The same seed and settings give the same model. 0 picks a new one each time and records it.")

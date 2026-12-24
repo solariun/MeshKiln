@@ -5,19 +5,24 @@
 ```
 
 Run it as your normal user, in a clone of this repository. It shows what it will do and asks
-first; `sudo` is used only for packages and the service. Running it again after `git pull`
-updates, or continues where a download stopped, and keeps your settings.
-
-Not yet run on a real Linux machine with a graphics card (spec.md, P1).
+first; `sudo` is used for packages, services and system settings only. Running it again continues
+where a download stopped and keeps your settings. `./install_linux.sh --update` gets the newest
+version and any weights that changed.
 
 | Option | |
 |---|---|
 | `--use q8` | turn on q8 instead of q4; both are downloaded anyway |
+| `--update` | newest code, rebuilt, and every weight file compared with what is published now |
+| `--force` | back to the default settings, also the password; the old file stays as `meshkiln.ini.DATE` |
+| `--together 4` | models made at the same time, 1 to 8 |
+| `--name mesh`, `--no-name` | the name on the network, or none |
+| `--gpu-memory 25` | GB a built-in AMD chip may use; 0 leaves it alone |
+| `--no-power` | leave the processor's speed and power settings alone |
 | `--only q4` | download one type only |
 | `--backend cuda`, `vulkan`, `cpu` | instead of what was found |
-| `--port 8090`, `--this-computer` | another port; not open to the network |
+| `--port 80`, `--this-computer` | another port; not open to the network. With 80 the address is just http://mesh.local/ |
 | `--no-service`, `--no-weights`, `--no-packages` | leave that part out |
-| `--uninstall` | removes the service; files and models stay |
+| `--uninstall` | removes the services and the GPU setting; files and models stay |
 
 ## What it does
 
@@ -27,8 +32,20 @@ Not yet run on a real Linux machine with a graphics card (spec.md, P1).
    other card, also NVIDIA) or, with a warning, the processor.
 3. Downloads q4 to `models-q4` and q8 to `models-q8`, checked against their checksums. Files that
    are the same in both are stored once: 15.5 GB in all.
-4. Sets `[engine] models = models-q4`, and on a new installation `[server] host = 0.0.0.0`.
-5. Fills in `deploy/meshkiln.service`, starts it, and waits for the page to answer.
+4. Sets `[engine] models = models-q4`, and on a new installation `[server] host = 0.0.0.0`, 8 steps
+   for q4, and four models at once where a built-in AMD chip may use 25 GB.
+5. Fills in `deploy/meshkiln.service`, starts it, and waits for the page to answer. For a port below
+   1024, such as 80, the service gets that one right (`CAP_NET_BIND_SERVICE`); it never runs as root.
+   Changing the port to such a number later? Run the installer with `--port`, not only the page.
+6. `meshkiln-name` announces **http://mesh.local:8080** through avahi (`deploy/name.sh`) and follows
+   a changed address. The computer's own name stays.
+7. `meshkiln-power` keeps the processor on its performance setting, and a Ryzen AI 9 300 at 54 W,
+   the most AMD specifies (`deploy/power.sh`, once a minute, because the firmware resets it). That
+   costs some electricity at rest. The power limit needs RyzenAdj, which is built here if missing.
+   The graphics chip needs nothing: it goes to its full clock by itself.
+8. A built-in AMD chip may use only about half of the memory by itself. If that is under 25 GB,
+   `/etc/modprobe.d/meshkiln-gpu.conf` raises it, **from the next restart**. It is a limit, not a
+   reservation: unused memory stays free for everything else. A higher one is never lowered.
 
 By hand, the same without the script: `make engine ENGINE_FLAGS=-DGGML_VULKAN=ON`, `make all`,
 `sh tools/get-models.sh q4 models-q4`, `bin/meshkiln --set engine.models=models-q4`, `make run`.
@@ -39,8 +56,8 @@ Everybody who can reach the page may add requests and change most settings, as a
 is no encryption, so keep it off the internet. To keep the settings to yourself, set a password
 under Settings, Access. Program paths, folders, the address and the port change only from the
 server itself, or by editing `meshkiln.ini`; a changed file is read again without a restart, except
-for the address and port. The installer leaves the firewall alone: if one is on, let the port in
-from your own network only.
+for the address and port. If the firewall `ufw` is on, the installer lets the port in from local
+addresses only; for `firewalld` it prints the command.
 
 A name other than an IP address, a plain host name, or one ending in `.local`, `.lan` or `.home`
 must be listed under Settings, Access, Extra host names. That check stops web pages elsewhere from

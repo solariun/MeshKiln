@@ -12,7 +12,7 @@ const char kSource[] = "https://huggingface.co/ilintar/trellis2-gguf";
 
 struct Type { const char *id, *folder, *label, *says; };
 const Type kTypes[] = {
-    {"q4", "q4/", "Small (q4)", "Most networks stored in about 4 bits per number. The smallest download and the least memory; fine detail can suffer. For machines that run out of memory with q8."},
+    {"q4", "q4/", "Small (q4)", "Most networks stored in about 4 bits per number. The smallest download, the least memory and slightly the fastest; it looked as good as q8 in our comparison of one picture. What the Linux installer turns on."},
     {"q8", "q8/", "Balanced (q8)", "About 8 bits per number, usually very close to the original. What MeshKiln downloads by itself, and what it was tested with: up to 5.6 GB of memory at Detail 512 on a Mac."},
     {"f16", "", "Full (f16)", "16 bits per number, the precision the engine calculates in. The largest download and the most memory. For graphics cards with plenty of room."},
 };

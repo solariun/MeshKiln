@@ -7,6 +7,8 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 
 | Date | Change |
 |---|---|
+| 2026-12-24 | **Home server** ("services for enabling mesh.local", "25G ram as vram for the GPU", "at least 4 sessions", "use all the power from it"): `install_linux.sh` announces mesh.local, raises the GPU memory limit, sets full speed, updates code and weights, and goes back to defaults (D17, D18). Port 80 works without root (`--port 80`). q4 starts with 8 steps (E9). |
+| 2026-12-24 | **Speed** ("enhance the speed to the limit"): `engine/speed.patch` (D16, E8, E9). |
 | 2026-12-24 | **Crash on Linux fixed**: the thumbnail of every finished model called `stbi_write_png` with a parameter missing, because the engine's copy of stb has one more and `Mesh.cpp` declared it by hand. All stb calls now go through `src/Stb.h`. |
 | 2026-12-24 | **`install_linux.sh`** ("download Q4 and Q8 and also add all the files for that, make the q4 enabled"): D15, E7, the service template, `--get` and `--set`, a Linux build on GitHub. |
 | 2026-12-24 | **Several models at the same time** (D13, E6) and **the AI model page** (D14), both asked for. `running` in `GET /api/jobs` is now a list. Progress positions with color follow E5. |
@@ -33,7 +35,10 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 | D12 | **Own name, look and pictures.** The layout follows the screenshot given; no name, art or text of the service in it is used. |
 | D13 | **`queue.concurrent` (1 to 8, default 1) models are made at the same time**, each in its own engine process with its own weights in memory. The default stays 1 because two would not fit well in 16 GB and share one graphics card. Lowering it stops nobody. |
 | D14 | **The weights are explained and linked, not downloaded, by the page**: `src/Weights.cpp` is the one list of files, types and links. Downloading stays with `tools/get-models.sh`, on the server. |
-| D15 | **The Linux installer gets q4 and q8 and turns on q4**; a second run keeps a later choice. It builds as the normal user and uses root only for packages and the service. NVIDIA uses CUDA if its toolkit is there, else Vulkan. It never touches the firewall. The default elsewhere stays q8. |
+| D15 | **The Linux installer gets q4 and q8 and turns on q4**; a second run keeps a later choice. It builds as the normal user and uses root only for packages and the service. NVIDIA uses CUDA if its toolkit is there, else Vulkan. It lets the port through `ufw` from local addresses only, if that is on (asked for: "access. permission and so on"), and stops if another program has the port. The default elsewhere stays q8. |
+| D16 | **Speed changes are a patch on copies of the engine's files** (`engine/speed.patch`, applied by `engine/finish.cmake` at each configure). The submodule stays as it came (D4). If an engine update no longer fits, the build warns and goes on without the patch. Only changes that keep the results are in it: rotary positions computed on whole rows; one token for the "no picture" pass; no padding for Metal; F16 keys and values on Vulkan with sums still in F32 (`--fa-fast` also lowers the sums, which the engine's authors found harmful, so it is not used); deformable convolution and simplifying on all processor cores; the small decoder's 3D convolution as 2D ones on Apple. |
+| D17 | **mesh.local is an extra name**, announced by `meshkiln-name`; the computer keeps its own. A name already taken on the network is not fought over. |
+| D18 | **Full speed stays within the maker's limits**: the performance setting, and 54 W on a Ryzen AI 9 300, AMD's maximum. What root runs is root's own copy. GPU memory is a limit, never lowered, set for the next restart. |
 
 ## 1. Requirements
 
@@ -46,7 +51,7 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 | R5 | Every parameter managed graphically, in sections, with an explanation | done, E4 |
 | R7 | Several requests at once, number set by INI | done, E2, E6 |
 | R8 | Links to the model files and an explanation of the types | done, E4 |
-| R6 | Runs on a Linux server for the network | installer written, tested with stand-ins (E7): P1 |
+| R6 | Runs on a Linux server for the network | built and run on Ubuntu with an AMD chip, E9, E10; the services there: P1 |
 
 ## 2. Parts
 
@@ -65,7 +70,7 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 
 ## 3. Evidence
 
-All on macOS, Apple M2, 16 GB, 2026-12-24.
+E1 to E8 on macOS, Apple M2, 16 GB; all 2026-12-24.
 
 | # | What | How |
 |---|---|---|
@@ -75,17 +80,21 @@ All on macOS, Apple M2, 16 GB, 2026-12-24.
 | E4 | Page and settings | by hand, stand-in engine: 1440, 1200 and 375 px, light and dark |
 | E5 | Whole path with color, sent through the page | the same picture, 512, 12 steps: 1257 s; STL in one piece, 188,258 triangles, no open or bad edges, 76.1 cm3 at 100 mm; colored GLB shown in the viewer |
 | E6 | Three at the same time, two waiting, with expected times | page, by hand, stand-in engine |
-| E7 | The installer: q4 on, both types, shared files once, second run, uninstall, card detection | `test_install`, 20 checks on macOS with stand-ins for apt, systemd, git, make and curl |
+| E7 | The installer: q4 on, both types, shared files once, second run, uninstall, card detection | `test_install`, 38 checks on macOS with stand-ins for apt, systemd, git, make and curl |
+| E8 | Speed on the M2, same picture and seed, with color | 1,083 s before; 779 s with the changes to the networks only. Since then the cut-out went from 166 to 15.7 s and the small decoder from 33.3 to 2.4 s, measured alone; the whole run was not repeated. One pass differs from the old engine by under 0.03% |
+| E9 | Ubuntu 25.10, Ryzen AI 9 HX 370 with Radeon 890M, Vulkan, q4, 512, 12 steps, no color, same picture and seed | 229 s with the first version of the patch, 154 s now (cut-out 23 to 9.4 s, networks 155 to 123 s, simplifying 32 to 4.6 s). 8 steps: 120 s. q8, 12 steps: 163 s. With color, 12 steps: 198 s. All one piece, no open or bad edges. Seen side by side, q4 at 12 and 8 steps show no loss against q8. One picture only. Four at the same time, 12 steps: all done after 561 s, the first after 517 s, using 6.2 GB together; one after another they would take about 616 s |
+| E10 | Ubuntu 24.04 on GitHub, no graphics card | installer, build, all tests, one weight file, service and uninstall pass (before D17 and D18) |
+| E11 | Two pictures at once through the page on the machine of E9, 8 steps | both finished after 216 s, one piece and closed, with thumbnails; `--update`'s check found all ten q4 files up to date |
 
 ## 4. Open
 
 | # | Point |
 |---|---|
-| P1 | Never built or run on Linux yet. `.github/workflows/linux.yml` does it on Ubuntu 24.04 once pushed, without a graphics card and without making a model. Package names for Ubuntu, Debian, Fedora and Arch were looked up, those for openSUSE were not. |
+| P1 | The mesh.local, power and GPU memory services have run with stand-ins only. GitHub's run tests the first two once pushed. Package names for openSUSE were not looked up. NVIDIA has not been tried. |
 | P2 | Detail 1024 and 1536, and several sides, have not been run with the real engine; only their commands were checked. |
 | P3 | Creases of a solid model are slightly rough when seen very close. A light smoothing after the remesh may help. |
 | P4 | A base is a second piece overlapping the model, so "Pieces" says 2. Slicers join them; a real union would be cleaner. |
 | P5 | No encryption and no accounts. For trusted networks only. |
 | P6 | No automatic builds or releases yet. |
-| P7 | Several models at once have only run with the stand-in engine. Real speed and memory use are not measured, and all of them use the one card set in `engine.gpu`. |
-| P8 | Only q8 weights have been run. What is said of q4 and f16 follows from their size and precision, not from a comparison. The sizes in `src/Weights.cpp` are those published on 2026-12-24. |
+| P7 | Several models at once share one graphics card, the one in `engine.gpu`; so four at once make only about a tenth more per hour, and each waits longer (E9). Not measured with color or above 512. |
+| P8 | f16 has not been run, and q4 against q8 was compared on one picture. The sizes in `src/Weights.cpp` are those published on 2026-12-24. |

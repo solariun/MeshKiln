@@ -1,0 +1,7 @@
+# A template: install_linux.sh fills in @LIB@ and @TOOL@.
+[Unit]
+Description=MeshKiln, full speed for the processor and graphics
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh @LIB@/power.sh @TOOL@

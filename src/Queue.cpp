@@ -21,16 +21,16 @@ long long now() { return (long long)std::time(NULL); }
 struct Stage { const char* tag; double plain, color; const char* label; };
 const Stage kStages[] = {
     {"[1/6]", 0.01, 0.01, "Cutting out the subject"},
-    {"[2/6]", 0.04, 0.04, "Reading the picture"},
-    {"[3/6]", 0.05, 0.13, "Finding the rough form"},
-    {"[4/7]", 0.50, 0.50, "Working out the detail"},
-    {"[5/7]", 0.90, 0.745, "Building the surface"},
-    {"[6/7]", 0.93, 0.755, "Coloring"},
-    {"[7/7]", 0.94, 0.91, "Writing the surface"},
-    {"[finish 1/4]", 0.95, 0.95, "Closing gaps"},
-    {"[finish 2/4]", 0.955, 0.955, "Making it watertight"},
-    {"[finish 3/4]", 0.97, 0.97, "Simplifying"},
-    {"[finish 4/4]", 0.99, 0.99, "Saving"},
+    {"[2/6]", 0.06, 0.05, "Reading the picture"},
+    {"[3/6]", 0.065, 0.053, "Finding the rough form"},
+    {"[4/7]", 0.61, 0.48, "Working out the detail"},
+    {"[5/7]", 0.87, 0.685, "Building the surface"},
+    {"[6/7]", 0.93, 0.73, "Coloring"},
+    {"[7/7]", 0.93, 0.9, "Writing the surface"},
+    {"[finish 1/4]", 0.935, 0.96, "Closing gaps"},
+    {"[finish 2/4]", 0.94, 0.962, "Making it watertight"},
+    {"[finish 3/4]", 0.965, 0.977, "Simplifying"},
+    {"[finish 4/4]", 0.99, 0.995, "Saving"},
 };
 const int kMostTogether = 8;   // the upper end of queue.concurrent
 const size_t kStageCount = sizeof kStages / sizeof kStages[0];
@@ -414,7 +414,7 @@ void Queue::run(const std::string& id) {
         for (size_t i = 0; i < kStageCount; ++i) if (startsWith(l, kStages[i].tag)) {
             from = color ? kStages[i].color : kStages[i].plain;
             to = i + 1 < kStageCount ? (color ? kStages[i + 1].color : kStages[i + 1].plain) : 1;
-            if (!color && i == 4) to = 0.94;
+            if (!color && i == 4) to = 0.93;
             flows = 0;
             progress(id, from, kStages[i].label);
         }

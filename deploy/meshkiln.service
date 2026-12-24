@@ -1,4 +1,5 @@
-# A template: install_linux.sh fills in @DIR@, @USER@ and @GROUPS@.
+# A template: install_linux.sh fills in @DIR@, @USER@ and @GROUPS@, and @PORTS@ with the permission
+# to use a port below 1024, such as 80, when one is set. It never runs as root.
 [Unit]
 Description=MeshKiln, pictures to printable STL
 After=network-online.target
@@ -8,6 +9,7 @@ Wants=network-online.target
 User=@USER@
 SupplementaryGroups=@GROUPS@
 WorkingDirectory=@DIR@
+@PORTS@
 ExecStart=@DIR@/bin/meshkiln -c @DIR@/meshkiln.ini
 Restart=on-failure
 # A model in progress goes back to the front of the queue and starts again.

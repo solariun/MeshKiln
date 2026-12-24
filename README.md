@@ -40,8 +40,9 @@ git clone --recursive https://github.com/solariun/MeshKiln && cd MeshKiln && ./i
 ```
 
 It installs what is needed, builds for your graphics card, downloads the q4 and q8 weights, turns
-on **q4**, and starts a service that everyone on your network can open on port 8080. Switch to q8
-with `./install_linux.sh --use q8` or on the Settings page. Options, uninstalling and trouble:
+on **q4**, tunes the machine for speed, and starts a service that everyone on your network can open
+at **http://mesh.local:8080** (`--port 80` makes it just http://mesh.local/). Later, `./install_linux.sh --update` gets the newest code and weights,
+and `--force` goes back to the default settings. Switch to q8 with `--use q8` or on the Settings page. Options, uninstalling and trouble:
 [deploy/README.md](deploy/README.md).
 
 ## Good pictures
@@ -52,8 +53,9 @@ or base", which needs no new run.
 
 ## What to expect
 
-On an M2 with 16 GB, at detail 512 with 12 steps, the test picture took about 16 minutes without
-color, at up to 5.6 GB of memory, and 21 minutes with color. Detail 1024 and 1536 are meant for a strong graphics card. An STL
+At detail 512 with 12 steps, one picture took 2 minutes 34 seconds on a Ryzen AI 9 HX 370 with its
+built-in graphics and q4 weights, 3 minutes 18 with color, and 2 minutes with 8 steps. An M2 with
+16 GB takes roughly 10 minutes. Several at a time share the graphics chip: four together took 9 minutes. Detail 1024 and 1536 are meant for a strong graphics card. An STL
 has no color; with Color on, a colored GLB is kept beside it.
 
 ## Settings
@@ -81,7 +83,7 @@ There is no encryption and there are no accounts. Keep it on a network you trust
 | `make` | the server |
 | `make engine` | the engine and the finishing program; `ENGINE_FLAGS=-DGGML_CUDA=ON` on Linux |
 | `make models WEIGHTS=q8` | weights; `q4` is smaller, `f16` larger; see the AI model page |
-| `make test` | 112 checks, with a stand-in engine |
+| `make test` | 130 checks, with a stand-in engine |
 
 Submodules update by themselves; `UPDATE=0` leaves them alone.
 

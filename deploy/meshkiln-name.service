@@ -1,0 +1,19 @@
+# A template: install_linux.sh fills in @DIR@, @USER@ and @NAME@.
+[Unit]
+Description=MeshKiln is reached as @NAME@.local
+Requires=avahi-daemon.service
+After=avahi-daemon.service network-online.target
+Wants=network-online.target
+
+[Service]
+User=@USER@
+ExecStart=/bin/sh @DIR@/deploy/name.sh @NAME@
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

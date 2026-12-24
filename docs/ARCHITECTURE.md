@@ -57,16 +57,25 @@ Time left comes from what this machine did before: `work/times.json` holds a mov
 each detail level, with and without color, at 12 steps; `512@2` is
 a run that shared the machine with one other. Without a measurement, n models are taken to need n
 times as long. The bar's stages are in `src/Queue.cpp`
-(`kStages`). Measured on an M2 with 16 GB, detail 512, 12 steps, in seconds:
+(`kStages`). Measured on a Ryzen AI 9 HX 370 (Radeon 890M, Vulkan) with q4, detail 512, 12 steps,
+in seconds:
 
 | Stage | No color | With color |
 |---|---|---|
-| rough form | 448 | 453 |
-| detail | 292 | 304 |
-| coloring | | 183 |
-| finishing, with the solid remesh | 53 | about 59, with publishing |
-| everything else: loading, cut-out, decoding, unwrapping | about 144 | about 259 |
-| in all | 937 | 1257 |
+| cut-out and reading the picture | 10 | 11 |
+| rough form | 84 | 85 |
+| detail | 40 | 40 |
+| surface | 9 | 9 |
+| coloring | | 34 |
+| unwrapping and writing | under 1 | 11 |
+| finishing, with the solid remesh | 10 | 8 |
+| in all | 154 | 198 |
+
+## Speed
+
+`engine/speed.patch` changes copies of six engine files at build time (spec.md, D16). To change it:
+edit copies of the files, and write the difference from the originals with paths `a/src/...` and
+`b/src/...`. `make engine` applies it, or warns.
 
 ## The page
 

@@ -1,0 +1,9 @@
+[Unit]
+Description=MeshKiln, keep full speed
+
+[Timer]
+OnBootSec=10s
+OnUnitInactiveSec=60s
+
+[Install]
+WantedBy=timers.target
