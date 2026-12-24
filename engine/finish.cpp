@@ -7,7 +7,7 @@
 // (which would cost two more networks and several minutes).
 //
 //   meshkiln-finish IN.ply OUT.glb --res N [--faces N] [--band N] [--remesh on|off]
-//                   [--solid on|off] [--smooth N] [--drop F]
+//                   [--solid on|off] [--smooth N] [--drop F] [--threads N]
 //
 // C++17 because the engine's headers are; the server itself is strict C++11.
 #include <algorithm>
@@ -28,7 +28,7 @@
 static int run(int argc, char** argv) {
     if (argc < 3) {
         std::fprintf(stderr, "usage: %s IN.ply OUT.glb --res N [--faces N] [--band N] "
-                             "[--remesh on|off] [--solid on|off] [--smooth N] [--drop F]\n", argv[0]);
+                             "[--remesh on|off] [--solid on|off] [--smooth N] [--drop F] [--threads N]\n", argv[0]);
         return 2;
     }
     const std::string in = argv[1], out = argv[2];
@@ -43,6 +43,7 @@ static int run(int argc, char** argv) {
         else if (a == "--faces") faces = std::atoi(v);
         else if (a == "--band") band = std::atoi(v);
         else if (a == "--smooth") smooth = std::atoi(v);
+        else if (a == "--threads") trellis::g_cpu_threads = std::atoi(v);
         else if (a == "--drop") drop = (float)std::atof(v);
         else if (a == "--solid") solid = std::string(v) != "off";
         else if (a == "--remesh") remesh = std::string(v) != "off";

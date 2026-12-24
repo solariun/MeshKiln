@@ -391,6 +391,7 @@ std::vector<std::string> Queue::finishCommand(const Job& j, const std::string& d
                              "--solid", text(j.v, "mesh.solid"),
                              "--smooth", text(j.v, "mesh.smooth"), "--drop", num(real(j.v, "mesh.drop") / 100)};
     a.insert(a.end(), o, o + sizeof o / sizeof o[0]);
+    if (integer(s, "engine.threads") > 0) { a.push_back("--threads"); a.push_back(text(s, "engine.threads")); }
     return a;
 }
 

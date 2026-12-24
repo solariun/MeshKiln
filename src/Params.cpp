@@ -214,7 +214,7 @@ inix::Schema build() {
         .help("Fails at once instead of running for hours on the processor.");
     s.integer("engine.threads", 0).label("Processor threads").group("Hardware")
         .effect("Leaves cores for other programs.", "Faster on the processor, a busier computer.").range(0, 256).step(1)
-        .help("0 uses all cores.")
+        .help("For each model being made. 0 uses all of them; the Linux installer sets all but one.")
         .advanced();
     s.integer("engine.priority", 5).label("Yield to other programs").group("Hardware")
         .effect("Models finish sooner; the computer feels slower.", "The computer stays responsive; models take longer.").range(0, 19).step(1)

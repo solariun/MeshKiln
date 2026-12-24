@@ -1,6 +1,14 @@
 --- a/src/decimate_qem.cpp
 +++ b/src/decimate_qem.cpp
-@@ -16,7 +16,7 @@
+@@ -6,6 +6,7 @@
+ // threshold-ladder driver (thresh=1e-8, x10 when a round removes <1% of faces, until the
+ // face target is met). This replaces the meshopt/FQMS stand-in whose non-adaptive, sliny
+ // output was the geometry-quality gap vs the reference (issues #1/#2).
++#include "threads.h"   // MeshKiln
+ #include "uv_bake.h"
+ #include <vector>
+ #include <cstdint>
+@@ -16,7 +17,7 @@
  #include <algorithm>
  #include <limits>
  #include <stdexcept>
@@ -9,13 +17,13 @@
  #include "tri_bvh.h"
  #include "triangle_intersection.h"
  
-@@ -66,6 +66,15 @@
+@@ -66,6 +67,15 @@
  
  inline uint64_t pack_cost(int id, float c) { uint32_t b; std::memcpy(&b, &c, 4); return ((uint64_t)b << 32) | (uint32_t)id; }
  
 +// MeshKiln: the slow parts of a round use every core. f(begin, end) must write to its own range only.
 +template <class Fn> void on_cores(int n, const Fn& f) {
-+    const int nt = n < 20000 ? 1 : std::max(1, (int)std::thread::hardware_concurrency());
++    const int nt = n < 20000 ? 1 : cores();
 +    std::vector<std::thread> pool;
 +    for (int t = 1; t < nt; ++t) pool.emplace_back([&f, n, t, nt] { f((int)((int64_t)n * t / nt), (int)((int64_t)n * (t + 1) / nt)); });
 +    f(0, (int)((int64_t)n / nt));
@@ -25,7 +33,7 @@
  // One simplify round. Mutates verts (positions of kept vertices) + faces (compacted),
  // and V/F. Returns nothing; caller reads V/F. Independent-set collapse: an edge collapses
  // only if it is the strict minimum-cost edge over every face incident to either endpoint,
-@@ -94,24 +103,43 @@
+@@ -94,24 +104,43 @@
        for (int f = 0; f < F; ++f) for (int k = 0; k < 3; ++k) { int v = faces[3*f+k]; v2f[cur[v]++] = f; } }
  
      // unique undirected edges + boundary vertices (edge used by a single face)
@@ -84,7 +92,7 @@
          auto neighbors = [&](int vertex) {
              std::vector<int> result;
              result.reserve((size_t)(off[vertex+1] - off[vertex]) * 2);
-@@ -140,7 +168,7 @@
+@@ -140,7 +169,7 @@
  
      // per-vertex QEM = sum of incident face plane quadrics (normalized normals)
      std::vector<QEM> qem((size_t)V);
@@ -93,7 +101,7 @@
          qem[i].zero();
          for (int j = off[i]; j < off[i+1]; ++j) {
              int f = v2f[j];
-@@ -150,7 +178,7 @@
+@@ -150,7 +179,7 @@
              if (ln > 1e-20f) { n.x/=ln; n.y/=ln; n.z/=ln; }
              qem[i].add_plane(n.x, n.y, n.z, -dot(n, a));
          }
@@ -102,7 +110,7 @@
  
      // shape-metric accumulation over the faces incident to `keep` (skip those that will be
      // removed with `other`); returns false if any face flips normal.
-@@ -181,7 +209,7 @@
+@@ -181,7 +210,7 @@
      // edge collapse cost + collapse target
      std::vector<float> cost((size_t)E);
      std::vector<V3> vnew((size_t)E);
@@ -111,7 +119,7 @@
          int e0 = (int)(edges[t] >> 32), e1 = (int)(edges[t] & 0xffffffffu);
          V3 v0 = vat(e0), v1 = vat(e1);
          float w0 = 0.5f;
-@@ -200,21 +228,23 @@
+@@ -200,21 +229,23 @@
          if (!ok) { cost[t] = std::numeric_limits<float>::infinity(); continue; }
          if (ntri > 0) skinny /= ntri;
          c += lam_skinny * skinny * el2;
@@ -142,19 +150,27 @@
  
      // collapse edges that win every incident face and are under threshold
      std::vector<uint8_t> vdead((size_t)V, 0), fdead((size_t)F, 0);
-@@ -385,6 +415,9 @@
+@@ -385,6 +416,9 @@
  #endif
  
  #ifdef TRELLIS_HAVE_VK_DECIMATE
 +    // MeshKiln: with 8 threads or more the processor finishes several times sooner than this,
 +    // which spends most of its time preparing each round on one core.
-+    if (std::thread::hardware_concurrency() < 8)
++    if (cores() < 8)
      // Same, on a headless Vulkan compute device (used in Vulkan-only builds with no CUDA/HIP
      // kernel). Falls through to the CPU path on any failure or when the device lacks 64-bit atomics.
      if (!preserve_topology && !bounded_normals && !collision_guard && decimate_qem_vk(in_verts, V0, in_faces, F0, target_faces, ov, of)) return;
 --- a/src/deform_conv_cpu.cpp
 +++ b/src/deform_conv_cpu.cpp
-@@ -11,21 +11,12 @@
+@@ -2,6 +2,7 @@
+ // torchvision.ops.deform_conv2d v2/modulated). Used by BiRefNet's ASPPDeformable
+ // on builds without the CUDA kernel (Vulkan / CPU-only). Host arrays in/out, same
+ // NCHW C-order layout as the CUDA path; parallelized over output channels.
++#include "threads.h"   // MeshKiln
+ #include "deform_conv.h"
+ 
+ #include <algorithm>
+@@ -11,21 +12,12 @@
  #include <cstdlib>
  #include <thread>
  #include <vector>
@@ -179,7 +195,7 @@
  void deform_conv2d_cpu(const float* x, int Cin, int H, int W,
                         const float* offset, const float* mask,
                         const float* weight, const float* bias, int Cout, int K,
-@@ -36,51 +27,55 @@
+@@ -36,51 +28,55 @@
      const bool log_timing = std::getenv("TRELLIS_DBG_DEFORM") != nullptr;
      auto t0 = std::chrono::steady_clock::now();
  
@@ -268,7 +284,7 @@
 -        }
 -        for (auto& th : pool) th.join();
 -    }
-+    const int nthreads = std::max(1, (int)std::thread::hardware_concurrency());
++    const int nthreads = cores();
 +    std::vector<std::thread> pool;
 +    for (int t = 0; t < nthreads; ++t) pool.emplace_back(compute_range, HW * t / nthreads, HW * (t + 1) / nthreads);
 +    for (auto& th : pool) th.join();
@@ -409,6 +425,31 @@
      std::vector<float> tf; timestep_embedding(t_scaled, tf);
      ggml_backend_tensor_set(gh0_,  xt.data(), 0, xt.size() * 4);
      ggml_backend_tensor_set(gtf_,  tf.data(), 0, tf.size() * 4);
+--- a/src/remesh_dc.cpp
++++ b/src/remesh_dc.cpp
+@@ -1,3 +1,4 @@
++#include "threads.h"   // MeshKiln
+ #include "remesh_dc.h"
+ #include "tri_bvh.h"
+ #include <algorithm>
+@@ -33,7 +34,7 @@
+ }
+ 
+ void parallel_for(int64_t n, const std::function<void(int64_t, int64_t)>& fn) {
+-    const int nt = std::max(1u, std::thread::hardware_concurrency());
++    const int nt = cores();
+     std::vector<std::thread> ts;
+     const int64_t chunk = (n + nt - 1) / nt;
+     for (int t = 0; t < nt; ++t) {
+@@ -78,7 +79,7 @@
+     {
+         const int F = (int)iF;
+         std::vector<std::vector<uint64_t>> parts;
+-        const int hw = (int)std::max(1u, std::thread::hardware_concurrency());
++        const int hw = cores();
+         // Each worker previously allocated a full res^3 candidate bitset.  At
+         // res=1024 that is 128 MiB per worker, so a 32-thread CPU consumed ~4 GiB
+         // here before any geometry/BVH memory.  Cap only the replication memory;
 --- a/src/ss_decoder.cpp
 +++ b/src/ss_decoder.cpp
 @@ -31,14 +31,22 @@
@@ -442,3 +483,19 @@
  #else
      T* y = ggml_conv_3d(c, w, x, IC, 1, 1, 1, pad, pad, pad, 1, 1, 1);  // [s0,s1,s2,OC]
  #endif
+--- a/src/uv_bake.cpp
++++ b/src/uv_bake.cpp
+@@ -1,3 +1,4 @@
++#include "threads.h"   // MeshKiln
+ #include "uv_bake.h"
+ #include "voxel_pbr_sampler.h"
+ #include "xatlas.h"
+@@ -1915,7 +1916,7 @@
+         }
+         n_baked += baked; n_miss += miss; n_flip += flip;
+     };
+-    const int nthreads = std::max(1u, std::min(std::thread::hardware_concurrency(), 64u));
++    const int nthreads = std::min(cores(), 64);
+     std::vector<std::thread> pool;
+     const int chunk = (T + nthreads - 1) / nthreads;
+     for (int i = 0; i < nthreads; ++i) {

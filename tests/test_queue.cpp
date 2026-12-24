@@ -153,6 +153,21 @@ int main() {
         j = ann.get("/api/weights");
         CHECK(j.get("types").size() == 3 && j.get("files").size() == 10 && j.get("installed").asString() == "other");
         CHECK(j.get("files").at(0).get("links").get("q8").asString() == "https://huggingface.co/ilintar/trellis2-gguf/resolve/main/q8/dinov3.gguf?download=true" && j.get("files").at(5).get("have").asString().empty());
+        // One click changes the type, only to one that is complete, and only with the right to.
+        const char* names[] = {"dinov3", "ss_flow", "ss_dec", "shape_flow_512", "shape_dec"};
+        const off_t sizes[] = {606773440, 2586488480LL, 147379392, 2586636032LL, 948745344};
+        const std::string before = s.get("engine.models"), beside = d + "/models-f16";
+        makeDirs(beside);
+        for (int i = 0; i < 5; ++i) { writeFile(beside + "/" + names[i] + ".gguf", ""); CHECK(truncate((beside + "/" + names[i] + ".gguf").c_str(), i == 4 ? 5 : sizes[i]) == 0); }
+        CHECK(ann.ask("POST", "/api/weights", "{\"use\":\"f16\"}").status == 422 && ann.ask("POST", "/api/weights", "{\"use\":\"../x\"}").status == 422);
+        CHECK(truncate((beside + "/shape_dec.gguf").c_str(), sizes[4]) == 0 && ann.get("/api/weights").get("types").at(2).get("ready").asBool());
+        s.change({{"access.password", "a long password"}}, p);
+        CHECK(ann.ask("POST", "/api/weights", "{\"use\":\"f16\"}").status == 403);
+        s.change({{"access.password", ""}}, p);
+        CHECK(ann.ask("POST", "/api/weights", "{\"use\":\"f16\"}").status == 200 && s.get("engine.models") == beside && ann.get("/api/weights").get("types").at(2).get("used").asBool());
+        j = ann.get("/api/jobs").get("ai");
+        CHECK(j.get("online").asBool() && j.get("id").asString() == "f16" && j.get("types").size() == 0);   // in use, though not all ten files are here
+        s.change({{"engine.models", before}}, p);
 
         // The library.
         CHECK(ann.ask("POST", "/api/models/Bob-one/print", "{\"print.size\":\"50\",\"print.base\":\"round\"}").status == 200);

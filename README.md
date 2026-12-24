@@ -8,7 +8,7 @@ networks run in a GGML engine (the llama.cpp family) on Metal, CUDA, Vulkan or R
 - **Middle**: the newest model in 3D, with solid, triangle and overhang views, size and weight.
 - **Right**: the finished models, plain STL files in `CONVERTED/`. Your own STLs can be added.
 - **Queue**: anyone on the network can send requests, follow the line and see when theirs is due.
-- **AI model**: which types of weights there are, what each is for, links to every file, and what is
+- **AI model**: one click changes the type; which types of weights there are, what each is for, links to every file, and what is
   installed.
 - **Settings**: 61 parameters in panels, each with its own graphical control beside an explanation
   of what it does. Backed by a plain `meshkiln.ini`, with review before saving and earlier versions.
@@ -33,16 +33,17 @@ Open http://localhost:8080/. The first command takes a while: it builds the engi
 
 ## Install on Linux
 
-On Ubuntu 24.04 or Debian 12 and later, Fedora, Arch or openSUSE, with about 25 GB of free disk:
+On Ubuntu 24.04 or Debian 12 and later, Fedora, Arch or openSUSE, with about 40 GB of free disk:
 
 ```bash
 git clone --recursive https://github.com/solariun/MeshKiln && cd MeshKiln && ./install_linux.sh
 ```
 
-It installs what is needed, builds for your graphics card, downloads the q4 and q8 weights, turns
-on **q4**, tunes the machine for speed, and starts a service that everyone on your network can open
+It installs what is needed, builds for your graphics card, downloads the q4, q8 and f16 weights, turns
+on **f16**, the most exact, tunes the machine for speed, and starts a service that everyone on your network can open
 at **http://mesh.local:8080** (`--port 80` makes it just http://mesh.local/). Later, `./install_linux.sh --update` gets the newest code and weights,
-and `--force` goes back to the default settings. Switch to q8 with `--use q8` or on the Settings page. Options, uninstalling and trouble:
+and `--force` goes back to the default settings. Switch types with one click on the AI model page, or with `--use q4`. Running it
+again downloads any weight file that is missing. Options, uninstalling and trouble:
 [deploy/README.md](deploy/README.md).
 
 ## Good pictures
@@ -54,7 +55,8 @@ or base", which needs no new run.
 ## What to expect
 
 At detail 512 with 12 steps, one picture took 2 minutes 34 seconds on a Ryzen AI 9 HX 370 with its
-built-in graphics and q4 weights, 3 minutes 18 with color, and 2 minutes with 8 steps. An M2 with
+built-in graphics and q4 weights, 3 minutes 18 with color, and 2 minutes with 8 steps. With f16, the installer's choice,
+it took 3 minutes 10. An M2 with
 16 GB takes roughly 10 minutes. Several at a time share the graphics chip: four together took 9 minutes. Detail 1024 and 1536 are meant for a strong graphics card. An STL
 has no color; with Color on, a colored GLB is kept beside it.
 
@@ -83,7 +85,7 @@ There is no encryption and there are no accounts. Keep it on a network you trust
 | `make` | the server |
 | `make engine` | the engine and the finishing program; `ENGINE_FLAGS=-DGGML_CUDA=ON` on Linux |
 | `make models WEIGHTS=q8` | weights; `q4` is smaller, `f16` larger; see the AI model page |
-| `make test` | 130 checks, with a stand-in engine |
+| `make test` | 146 checks, with a stand-in engine |
 
 Submodules update by themselves; `UPDATE=0` leaves them alone.
 

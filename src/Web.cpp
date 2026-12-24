@@ -97,7 +97,7 @@ Response Web::jobs(const Request& r) {
     const std::string owner = cleanText(r.header("x-browser"), 64);
     std::string id, kind, err;
     tail(r.path, "/api/jobs", id, kind);
-    if (id.empty() && r.method == "GET") return done(queue_.list(owner));
+    if (id.empty() && r.method == "GET") return done(queue_.list(owner).set("ai", online(settings_.all(), engineFaults(settings_.all()).empty())));
     if (id.empty() && r.method == "POST") {
         std::vector<inix::Part> parts;
         if (!r.parts(parts)) return Response::error(400, "Send the request as a form with a picture called front.");
@@ -209,6 +209,20 @@ Response Web::answer(const Request& r) {
         if (r.path == "/inix-editor.css") return inix::Editor::style();
         if (r.path == "/api/info") return info(r);
         if (r.path == "/api/weights") return done(weights(settings_.all()));
+    }
+    // Choosing among the types that are here is for everyone who may change settings. The folder
+    // itself stays "local": nobody can point the server anywhere else this way.
+    if (r.path == "/api/weights" && r.method == "POST") {
+        Json in;
+        if (!admin(r)) return Response::error(403, "Enter the settings password first, on the Settings page.");
+        if (!Json::parse(r.body, in) || !in.isObject()) return Response::error(400, "Expected a JSON object.");
+        const std::string folder = weightsFolder(settings_.all(), in.get("use").asString());
+        if (folder.empty()) return Response::error(422, "That type is not on this server yet. Download it first.");
+        std::vector<inix::Problem> p;
+        Values v;
+        v["engine.models"] = folder;
+        if (!settings_.change(v, p)) return Response::error(500, p.empty() ? "The setting could not be saved." : p[0].message);
+        return done(weights(settings_.all()));
     }
     if (editor_.owns(r)) return editor_.answer(r);
     if (r.path == "/api/jobs" || startsWith(r.path, "/api/jobs/")) return jobs(r);

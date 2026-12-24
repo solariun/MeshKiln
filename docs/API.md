@@ -45,5 +45,7 @@ times are missing until a similar model has been made once.
 
 `GET /api/info` tells what is missing (`faults`), whether color and high detail are installed,
 page preferences, whether there is a password and whether you have the right. `GET /api/weights`
-lists the AI model's files: types, sizes, links, and which are installed. `/api/settings` and
+lists the AI model's files: types, sizes, links, which are installed (`ready`) and in use (`used`).
+`GET /api/jobs` says in `ai` which type is in use, whether it works, and which are complete.
+`POST /api/weights` with `{"use": "f16"}` changes to a type that is on the server, from the next model on. `/api/settings` and
 below is INIx: see `external/INIx/docs/SCHEMA.md`.

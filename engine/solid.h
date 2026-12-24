@@ -18,12 +18,13 @@
 #include <unordered_map>
 #include <vector>
 
+#include "threads.h"
 #include "tri_bvh.h"
 
 namespace mk {
 
 template <class F> void parallel(int64_t n, F f) {
-    const int nt = (int)std::max(1u, std::thread::hardware_concurrency());
+    const int nt = trellis::cores();
     std::vector<std::thread> t;
     for (int i = 0; i < nt; ++i) t.emplace_back([=]() { f(n * i / nt, n * (i + 1) / nt); });
     for (auto& x : t) x.join();

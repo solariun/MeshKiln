@@ -73,7 +73,7 @@ in seconds:
 
 ## Speed
 
-`engine/speed.patch` changes copies of six engine files at build time (spec.md, D16). To change it:
+`engine/speed.patch` changes copies of eight engine files at build time (spec.md, D16). To change it:
 edit copies of the files, and write the difference from the originals with paths `a/src/...` and
 `b/src/...`. `make engine` applies it, or warns.
 

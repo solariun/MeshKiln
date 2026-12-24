@@ -12,9 +12,9 @@ const char kSource[] = "https://huggingface.co/ilintar/trellis2-gguf";
 
 struct Type { const char *id, *folder, *label, *says; };
 const Type kTypes[] = {
-    {"q4", "q4/", "Small (q4)", "Most networks stored in about 4 bits per number. The smallest download, the least memory and slightly the fastest; it looked as good as q8 in our comparison of one picture. What the Linux installer turns on."},
+    {"q4", "q4/", "Small (q4)", "Most networks stored in about 4 bits per number. The smallest download, the least memory and the fastest. As clean as the others in our comparison of one picture, but it left out a small part."},
     {"q8", "q8/", "Balanced (q8)", "About 8 bits per number, usually very close to the original. What MeshKiln downloads by itself, and what it was tested with: up to 5.6 GB of memory at Detail 512 on a Mac."},
-    {"f16", "", "Full (f16)", "16 bits per number, the precision the engine calculates in. The largest download and the most memory. For graphics cards with plenty of room."},
+    {"f16", "", "Full (f16)", "16 bits per number, the precision the engine calculates in. The largest download, the most memory and about a fifth slower than q4. What the Linux installer turns on. For graphics cards with plenty of room."},
 };
 // Sizes in bytes as published on 2026-12-24. They also tell which type a file on disk is.
 struct File { const char *name, *does, *need; double q4, q8, f16; };
@@ -31,8 +31,50 @@ const File kFiles[] = {
     {"tex_dec", "Turns the colors into an image.", "color", 845414272, 881344576, 948713888},
 };
 const size_t kTypeCount = sizeof kTypes / sizeof kTypes[0], kFileCount = sizeof kFiles / sizeof kFiles[0];
+const size_t kAlways = 5;   // the first files above, without which no model is made
 double sizeOf(const File& f, size_t type) { return type == 0 ? f.q4 : type == 1 ? f.q8 : f.f16; }
+
+// How many of a type's files a folder holds complete; 0 if one that is always needed is not.
+size_t holds(const std::string& folder, size_t type) {
+    size_t n = 0;
+    for (size_t i = 0; i < kFileCount; ++i) {
+        struct stat st;
+        if (stat((folder + "/" + kFiles[i].name + ".gguf").c_str(), &st) == 0 && (double)st.st_size == sizeOf(kFiles[i], type)) ++n;
+        else if (i < kAlways) return 0;
+    }
+    return n;
+}
+// The folder with that type: the one in use, or models-TYPE or models beside it. Empty if there is none.
+std::string findType(const std::string& now, size_t type, size_t& files) {
+    std::string base = now;
+    while (base.size() > 1 && base[base.size() - 1] == '/') base.erase(base.size() - 1);
+    const size_t s = base.rfind('/');
+    base = s == std::string::npos ? "" : base.substr(0, s + 1);
+    const std::string at[] = {now, base + "models-" + kTypes[type].id, base + "models"};
+    for (size_t i = 0; i < 3; ++i) if ((files = holds(at[i], type)) > 0) return at[i];
+    return "";
+}
 }  // namespace
+
+std::string weightsFolder(const Values& v, const std::string& type) {
+    size_t n = 0;
+    for (size_t t = 0; t < kTypeCount; ++t) if (type == kTypes[t].id) return findType(text(v, "engine.models"), t, n);
+    return "";
+}
+
+Json online(const Values& v, bool works) {
+    const std::string folder = text(v, "engine.models");
+    Json o = Json::object(), types = Json::array();
+    o.set("online", works).set("id", "").set("label", "AI model");
+    for (size_t t = 0; t < kTypeCount; ++t) {
+        size_t n = 0;
+        const std::string at = findType(folder, t, n);
+        if (at == folder && !at.empty()) o.set("id", kTypes[t].id).set("label", kTypes[t].label);
+        Json one = Json::object();
+        if (n == kFileCount) types.push(one.set("id", kTypes[t].id).set("label", kTypes[t].label));
+    }
+    return o.set("types", types);
+}
 
 Json weights(const Values& v) {
     const std::string folder = text(v, "engine.models");
@@ -61,7 +103,9 @@ Json weights(const Values& v) {
         // Each type in its own folder, so that trying another one replaces nothing.
         o.set("id", id).set("label", kTypes[t].label).set("says", kTypes[t].says).set("bytes", total[t]).set("folder", "models-" + id);
         o.set("page", std::string(kSource) + "/tree/main" + (sub.empty() ? "" : "/" + id)).set("command", "sh tools/get-models.sh " + id + " models-" + id);
-        types.push(o);
+        size_t have = 0;
+        const std::string at = findType(folder, t, have);
+        types.push(o.set("ready", !at.empty()).set("used", at == folder).set("have", (double)have));
     }
     return out.set("source", kSource).set("model", "https://huggingface.co/microsoft/TRELLIS.2-4B").set("engine", "https://github.com/pwilkin/trellis.cpp")
         .set("folder", folder).set("installed", installed).set("types", types).set("files", files);

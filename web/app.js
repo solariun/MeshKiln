@@ -253,10 +253,29 @@
         h("span", { class: "acts" }, j.state === "done" ? h("button", { type: "button", onclick: () => { location.hash = "create"; open(j.model); } }, "Show") : "", h("button", { type: "button", "data-k": "log" + j.id, onclick: tell(async () => { const t = await fetch(`/api/jobs/${j.id}/log`); dialog("Engine log: " + j.name, h("div", { class: "log" }, t.ok ? await t.text() : "There is no log."), null, () => {}, true); }) }, "Log"), j.mine || host() ? drop1(j, "Clear") : ""))))));
     if (old) { const b = document.querySelector(`[data-k="${CSS.escape(old)}"]`); if (b) b.focus(); }
   }
+  // Which AI model is at work, always in view, and a panel when that changes or one has arrived.
+  let ai = null;
+  async function use(t) { await api("POST", "/weights", { use: t.id }); await getInfo(); await getSchema(); if (editor) editor.reload(); if (!$("page-model").hidden) await drawWeights(); await poll(); }
+  function news(title, words, t) {
+    const close = () => $("news").replaceChildren();
+    $("news").replaceChildren(h("section", { class: "ix-kit" }, h("h2", {}, h("i", {}), title), h("p", {}, words), h("div", {}, t ? h("button", { type: "button", class: "go", onclick: tell(async () => { close(); await use(t); }) }, "Use it") : "", h("button", { type: "button", onclick: close }, t ? "Not now" : "OK"))));
+  }
+  function drawAi(now) {
+    const was = ai, has = (a, id) => a.types.some(t => t.id === id);
+    ai = now;
+    $("ai").hidden = false;
+    $("ai").classList.toggle("on", now.online);
+    $("ai").replaceChildren(h("i", {}), h("span", {}, now.label), h("small", {}, now.online ? "online" : "not ready"));
+    if (!was) return;
+    if ((now.id !== was.id || now.types.length !== was.types.length) && !$("page-model").hidden) drawWeights();
+    if (now.online && (now.id !== was.id || !was.online)) return news(`${now.label} is online`, "New models are made with it from now on. Ones already being made finish with the type they started with.");
+    const fresh = now.types.find(t => t.id !== now.id && !has(was, t.id));
+    if (fresh) news(`${fresh.label} has arrived`, `It is complete on the server and ready to use. ${now.label} is in use now.`, fresh);
+  }
   async function poll() {
     let q;
     try { q = await api("GET", "/jobs"); } catch (e) { $("mini").textContent = e.message; return; }
-    queue = q;
+    queue = q; drawAi(q.ai);
     const doneNow = q.recent.filter(j => j.state === "done"), ended = q.recent.filter(j => j.mine);
     if (seen) {
       for (const j of ended) if (!seen.has(j.id)) { if (j.state === "done") { toast(`${j.name} is ready.`); open(j.model); } else if (j.state === "failed") toast(`${j.name} failed. ${j.error}`); }
@@ -275,12 +294,14 @@
     const w = await api("GET", "/weights"), name = id => (w.types.find(t => t.id === id) || {}).label, missing = w.files.filter(f => !f.have);
     const state = !w.installed && missing.length === w.files.length ? "No files are installed yet." : (name(w.installed) ? `${name(w.installed)} is installed` : w.installed === "mixed" ? "Files of different types are installed; that works" : "Files are installed") + (missing.length ? `, without ${missing.map(f => f.name).join(", ")}.` : ", complete.");
     $("page-model").replaceChildren(h("div", {},
-      h("h2", {}, "The AI model"), h("p", {}, "MeshKiln uses ", out(w.model, "TRELLIS.2-4B"), " by Microsoft, a set of networks that work one after another. The files come from ", out(w.source, "Hugging Face"), ", ready for the ", out(w.engine, "engine"), ". One type is enough: they hold the same networks, stored more or less exactly."),
+      h("h2", {}, "The AI model"), h("p", {}, "MeshKiln uses ", out(w.model, "TRELLIS.2-4B"), " by Microsoft, a set of networks that work one after another. The files come from ", out(w.source, "Hugging Face"), ", ready for the ", out(w.engine, "engine"), ". All types hold the same networks, stored more or less exactly. Click one to use it."),
       h("p", { class: "have" }, h("b", {}, state), h("small", {}, "Folder on the server: " + w.folder)),
-      h("div", { class: "kinds" }, w.types.map(t => h("section", { class: w.installed === t.id ? "on" : "" }, h("h3", {}, t.label), h("p", { class: "big" }, gb(t.bytes), h("small", {}, " to download")), h("p", {}, t.says), out(t.page, "See the files")))),
+      h("div", { class: "kinds" }, w.types.map(t => h("section", { class: t.used ? "on" : "" }, h("h3", {}, t.label), h("p", { class: "big" }, gb(t.bytes)), h("p", {}, t.says),
+        h("button", { type: "button", class: t.ready && !t.used ? "go" : "", disabled: !t.ready || t.used, "aria-pressed": String(t.used), onclick: tell(() => use(t)) }, t.used ? "In use" : t.ready ? "Use this" : "Not downloaded"),
+        h("small", {}, t.ready && t.have < w.files.length ? `${w.files.length - t.have} files for color, cut-out or high detail are missing. ` : "", out(t.page, "See the files"))))),
       h("h3", {}, "Download on the server"), h("p", {}, "In MeshKiln's folder, run the line for the type you want. It checks every file and continues where it stopped."),
       h("dl", { class: "cmds" }, w.types.map(t => [h("dt", {}, t.label), h("dd", {}, h("code", {}, t.command), h("button", { type: "button", onclick: tell(async () => { if (!navigator.clipboard) throw new Error("Copying needs localhost or https. Select the line instead."); await navigator.clipboard.writeText(t.command); toast("Copied."); }) }, "Copy"))])),
-      h("p", {}, "Then choose that folder under Settings, Engine, Weights folder. It is used from the next model on."),
+      h("p", {}, "Then click the type above. Run install_linux.sh again to get every type at once."),
       h("h3", {}, "Or download single files"), h("p", {}, "Click a size to download. Put the files, with their names unchanged, into one folder on the server."),
       h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["File", "Needed for", ...w.types.map(t => t.id), "Installed"].map(x => h("th", {}, x)))),
         h("tbody", {}, w.files.map(f => h("tr", {}, h("td", {}, h("b", {}, f.name), h("small", {}, f.does)), h("td", {}, f.need), w.types.map(t => h("td", {}, out(f.links[t.id], gb(f.sizes[t.id])))), h("td", { class: f.have ? "good" : "sub" }, !f.have ? "no" : f.have === "same" ? "yes" : f.have === "other" ? "yes, other size" : f.have)))))),

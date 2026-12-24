@@ -12,6 +12,7 @@
 <header>
   <a class="brand" href="#create"><img src="/icon.svg" alt="" width="26" height="26"><b id="title">MeshKiln</b></a>
   <nav aria-label="Pages"><a href="#create">Create</a><a href="#queue">Queue <span id="queue-count" class="count" hidden></span></a><a href="#model">AI model</a><a href="#settings">Settings</a></nav>
+  <a id="ai" class="ai" href="#model" hidden></a>
   <div id="mini" class="mini" role="status"></div>
 </header>
 <div id="fault" class="fault" role="alert" hidden></div>
@@ -31,6 +32,7 @@
 <main id="page-queue" class="queue" hidden></main>
 <main id="page-model" class="weights" hidden></main>
 <main id="page-settings" class="settings" hidden><div id="unlock" class="unlock ix-kit" hidden></div><div id="editor"></div></main>
+<aside id="news" class="news" role="status" aria-label="News about the AI model"></aside>
 <div id="toast" class="toast" role="status"></div>
 <script src="/inix-editor.js"></script>
 <script src="/viewer.js"></script>

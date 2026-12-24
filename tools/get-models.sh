@@ -27,7 +27,12 @@ for n in "$@"; do
   fi
   echo "$n: downloading"
   [ -n "$want" ] || want=$(published "$base$n.gguf")
-  curl -fL --retry 5 -C - --progress-bar -o "$f.part" "$base$n.gguf"
+  # A broken connection is taken up where it stopped; curl's own --retry gives up on some of them.
+  try=1
+  until curl -fL --retry 5 -C - --progress-bar -o "$f.part" "$base$n.gguf"; do
+    [ "$try" -lt "${TRIES:-8}" ] || { echo "$n: the download keeps failing. Run this again later; it goes on where it stopped." >&2; exit 1; }
+    echo "$n: the connection broke; going on (try $((try += 1)))"; sleep "${PAUSE:-5}"
+  done
   if [ -n "$want" ] && [ "$(sum "$f.part")" != "$want" ]; then
     echo "$n: the checksum does not match; delete $f.part and try again" >&2; exit 1
   fi
