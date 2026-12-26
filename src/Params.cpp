@@ -14,6 +14,7 @@ inix::Schema build() {
     s.section("image", "Picture", "How the subject is lifted out of the picture before modelling.", "New models");
     s.section("shape", "Shape", "How much detail the model works out, and how closely it follows the picture.", "New models");
     s.section("mesh", "Surface", "Turning the raw result into a clean surface a slicer accepts.", "New models");
+    s.section("parts", "Pieces", "Cuts the model into parts that are printed and painted apart, then snapped together.", "New models");
     s.section("print", "Print", "Size, position and base of the STL.", "New models");
     s.section("texture", "Color", "Optional colored copy (GLB). An STL never carries color.", "New models");
     s.section("queue", "Queue", "How requests from everyone on the network wait their turn.", "This server");
@@ -25,11 +26,15 @@ inix::Schema build() {
     s.section("server", "Server", "Network address and limits.", "This server");
 
     s.choice("image.background", "auto").label("Background removal").group("Cut-out")
-        .option("auto", "Automatic", "Uses transparency if the picture has it, else the neural cut-out.", "M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z")
+        .option("auto", "Automatic", "The neural cut-out, whatever the picture is like.", "M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z")
         .option("birefnet", "Neural cut-out", "A network finds the subject. Works on busy backgrounds.", "M4 4h4M4 4v4M20 4h-4M20 4v4M4 20h4M4 20v-4M20 20h-4M20 20v-4M12 7a2.500 2.500 0 1 0 .01 0M8 17a4 4 0 0 1 8 0")
         .option("threshold", "White background", "Removes white. Instant, but bright highlights can become holes.", "M4 4h16v16H4zM12 8a4 4 0 1 0 .01 0")
-        .help("Automatic keeps an existing transparent background, otherwise cuts the subject out with BiRefNet. White background is instant but can punch holes in bright highlights.")
+        .help("The first step for every picture: a network (BiRefNet) finds the subject and everything else goes. White background is instant but can punch holes in bright highlights.")
         .tag("generate");
+    s.toggle("image.subject", true).label("Only the main subject").group("Cut-out")
+        .effect("Everything the network finds: groups, things standing apart.", "The largest thing and what touches it; side figures and stray bits go.")
+        .help("Keeps a model from being shared by several figures or pieces of the background. Turn it off for a scene or a pair.")
+        .when("image.background!=threshold").tag("generate");
     s.real("image.blend", 2).label("View blending").group("Several pictures")
         .effect("Sides melt into each other.", "Each side follows its own picture more sharply; seams can show.").range(0.1, 10).step(0.1)
         .help("Only with several views: higher trusts each view more strictly for the side it faces.")
@@ -231,12 +236,37 @@ inix::Schema build() {
         .effect("Frees the line from stuck runs sooner.", "Gives slow machines and high detail time to finish.").unit("min").range(1, 2880).step(1)
         .help("A run longer than this is stopped and marked failed.");
 
+    s.choice("parts.cut", "off").label("Pieces to paint apart").group("Pieces")
+        .option("off", "One piece", "The whole model in one print.")
+        .option("few", "Few", "Up to 6 whole parts: head, body, legs, cape, what is held in a hand, stand.")
+        .option("normal", "Normal", "Up to 10: each of those on its own, both hands' things too.")
+        .option("many", "Many", "Up to 16: the arms apart as well. More to print, less to mask.")
+        .help("Cuts the finished model where one part ends and the next begins, so that each is printed flat and painted on its own. Split pins, printed with them, click into the pieces and hold them. The whole model is kept too.")
+        .tag("generate");
+    s.toggle("parts.paint", true).label("Find the parts by colour").group("Pieces")
+        .effect("By shape alone: seconds, but clothes stay with the body.", "The picture model colours each part first: a few minutes, better parts.")
+        .help("The picture model paints the model from four sides, one colour for each part, and the cuts follow the colours. Without a picture model on this server, the shape alone decides.")
+        .when("parts.cut!=off").tag("generate").advanced();
+    s.real("parts.fit", 0.12).label("Room in the joints").group("Pieces")
+        .effect("Tight: for a well tuned printer.", "Loose: goes together easily, may need a drop of glue.").unit("mm").range(0, 0.5).step(0.01)
+        .help("The gap left on every side of a pin and between two pieces. The small test block that comes with the pieces shows which gap clicks and holds on your printer; its dots 1 to 5 mean 0.05, 0.10, 0.15, 0.20 and 0.28 mm.")
+        .when("parts.cut!=off").tag("generate").advanced();
+    s.path("parts.program", "build/splitter/meshkiln-split").required().label("Cutting program").group("Files")
+        .help("Built by `make splitter`.")
+        .tag("local");
+
     s.choice("draw.model", "turbo").label("Picture model").group("Model")
         .option("turbo", "Qwen-Image 2.1 Turbo", "Faithful to your pictures, in eight steps.")
         .option("qwen", "Qwen-Image 2.1", "The full version of it: about four times as slow.")
         .option("flux2", "FLUX.2 klein 4B", "Four steps, so much quicker.")
         .option("flux3", "FLUX.3 klein", "Newer than FLUX.2, and larger.")
         .help("Draws pictures from words. Switch it on the AI model page or beside the words: there it is also loaded and tried at once.");
+    s.toggle("draw.keep", true).label("Keep it in memory").group("Model")
+        .effect("Loaded for each picture.", "Always ready: a picture starts at once.")
+        .help("The picture model stays in the graphics chip's memory while no 3D model is made. It makes room when one starts and comes back afterwards. Turbo takes about 12 GB.");
+    s.path("draw.server", "build/painter/bin/sd-server").label("Drawing program that stays").group("Files")
+        .help("sd-server of stable-diffusion.cpp, built by `make painter`. Without it the model is loaded for each picture.")
+        .when("draw.keep=on").tag("local");
     s.path("draw.program", "build/painter/bin/sd-cli").required().label("Drawing program").group("Files")
         .help("sd-cli of stable-diffusion.cpp, built by `make painter`.")
         .tag("local");

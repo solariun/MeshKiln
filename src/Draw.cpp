@@ -66,6 +66,7 @@ void Draw::stop() {
     { std::lock_guard<std::mutex> lock(m_); stopping_ = true; }
     cv_.notify_all();
     if (thread_.joinable()) thread_.join();
+    keeper_.stop();
 }
 
 void Draw::save(const Item& i) const {
@@ -185,13 +186,13 @@ Json Draw::list(const std::string& owner) {
         }
         if (i->state == "waiting" || i->state == "running") ++ahead;
     }
-    return out.set("now", now()).set("model", on).set("label", label).set("state", state).set("models", models).set("items", items);
+    return out.set("now", now()).set("model", on).set("label", label).set("state", state).set("models", models).set("items", items).set("loaded", keeper_.holds(serverCommand(on)));
 }
 
-bool Draw::remove(const std::string& id, const std::string& owner, std::string& err) {
+bool Draw::remove(const std::string& id, const std::string& owner, std::string& err, bool forget) {
     std::lock_guard<std::mutex> lock(m_);
     for (Items::iterator i = items_.begin(); i != items_.end(); ++i) if (i->id == id && !owner.empty() && i->owner == owner) {
-        if (i->state == "running") { i->cancel = true; return true; }
+        if (i->state == "running") { i->cancel = true; i->forget = i->forget || forget; return true; }
         removeTree(dirOf(id));
         items_.erase(i);
         return true;
@@ -238,6 +239,70 @@ std::vector<std::string> Draw::command(const std::string& model, const std::stri
     return a;
 }
 
+std::vector<std::string> Draw::serverCommand(const std::string& model) const {
+    const Values s = settings_.all();
+    const Painter* p = painter(model);
+    std::vector<std::string> a;
+    a.push_back(text(s, "draw.server"));
+    if (!p) return a;
+    for (int i = 0; i < 4 && p->files[i].name; ++i) { a.push_back(p->files[i].option); a.push_back(text(s, "draw.models") + "/" + p->files[i].name); }
+    const std::string o[] = {"--steps", num(p->steps), "--cfg-scale", p->cfg, "--sampling-method", "euler", "--diffusion-fa", "--mmap", "--listen-ip", work_ + "/painter.sock"};
+    a.insert(a.end(), o, o + sizeof o / sizeof o[0]);
+    if (p->sigmas) { a.push_back("--sigmas"); a.push_back(p->sigmas); }
+    if (integer(s, "engine.threads") > 0) { a.push_back("--threads"); a.push_back(text(s, "engine.threads")); }
+    return a;
+}
+
+Json Draw::request(const std::string&, const std::string& prompt, int w, int h, int steps, long long seed, const std::vector<std::string>& from) {
+    Json o = Json::object(), refs = Json::array(), sample = Json::object();
+    std::string s;
+    for (size_t i = 0; i < from.size(); ++i) if (readFile(from[i], s)) refs.push(base64(s));
+    // What is left out is as the program was started: steps, schedule and guidance of the model.
+    if (steps > 0) o.set("sample_params", sample.set("sample_steps", steps).set("custom_sigmas", Json::array()));
+    return o.set("prompt", prompt).set("width", w).set("height", h).set("seed", seed).set("ref_images", refs).set("output_format", "png");
+}
+
+bool Draw::keeps(const std::string& model) const {
+    const Values s = settings_.all();
+    std::lock_guard<std::mutex> lock(unfit_);
+    return on(s, "draw.keep") && cannot_ != model && access(text(s, "draw.server").c_str(), X_OK) == 0;
+}
+
+std::string Draw::make(const std::string& model, const std::string& prompt, int w, int h, int steps, long long seed, const std::vector<std::string>& from,
+                       const std::string& out, const std::string& log, const std::function<bool()>& halted, const std::function<void(int, double)>& tell) const {
+    const Values s = settings_.all();
+    if (keeps(model)) {
+        const std::string fault = keeper_.draw(serverCommand(model), integer(s, "engine.priority"), real(s, "engine.timeout") * 60, work_ + "/painter.sock", work_ + "/painter.txt",
+                                               request(model, prompt, w, h, steps, seed, from), out, [&]() { return stopping_ || halted(); }, tell);
+        if (fault.empty() || stopping_ || halted() || startsWith(fault, "Stopped")) {
+            writeFile(log, "Drawn by the model kept in memory" + std::string(fault.empty() ? "." : ": " + fault) + "\nSeed " + num((double)seed) + ", " + num(w) + " by " + num(h) + "\n");
+            return fault;
+        }
+        // Too large to stay, perhaps: the way that loads it for each picture needs less.
+        std::lock_guard<std::mutex> lock(unfit_);
+        cannot_ = model;
+    }
+    keeper_.stop();
+    return run(command(model, prompt, w, h, steps, seed, from, out), log, halted, tell);
+}
+
+void Draw::warm() {
+    const std::string model = settings_.get("draw.model"), out = work_ + "/warm.png";
+    const Painter* p = painter(model);
+    if (!keeps(model)) { if (!settings_.on("draw.keep")) keeper_.stop(); return; }
+    if (!p || keeper_.holds(serverCommand(model)) || !missing(*p, settings_.get("draw.models")).empty() || !queue_.idle()) return;
+    const std::function<bool()> wanted = [&]() {   // somebody has work for the chip: that goes first
+        std::lock_guard<std::mutex> lock(m_);
+        if (stopping_ || step_ == 1) return true;
+        for (Items::const_iterator i = items_.begin(); i != items_.end(); ++i) if (i->state == "waiting") return true;
+        return false;
+    };
+    if (!queue_.takeChip(wanted)) return;
+    make(model, "a stone", 256, 256, 1, 1, std::vector<std::string>(), out, work_ + "/warm.txt", [&]() { return wanted() || queue_.wanted(); }, [](int, double) {});
+    queue_.freeChip();
+    std::remove(out.c_str());
+}
+
 // tell(step, part): step 2 reads the words, 3 loads the painter, 4 draws; part runs from 0 to 1.
 std::string Draw::run(const std::vector<std::string>& argv, const std::string& log, const std::function<bool()>& halted,
                       const std::function<void(int, double)>& tell) const {
@@ -270,12 +335,38 @@ std::string Draw::run(const std::vector<std::string>& argv, const std::string& l
     return "";
 }
 
+std::string Draw::colorParts(const std::string& sheet, bool small, const std::string& out, const std::string& log,
+                             const std::function<bool()>& halted, const std::function<void(double)>& tell) const {
+    // Measured with Turbo, which keeps every outline in place; the others only when it is not here.
+    const Values s = settings_.all();
+    std::string model = "turbo";
+    if (!missing(*painter(model), text(s, "draw.models")).empty()) model = text(s, "draw.model");
+    const Painter* p = painter(model);
+    if (!p || !missing(*p, text(s, "draw.models")).empty()) return "no picture model is on this server";
+    if (access(text(s, "draw.program").c_str(), X_OK) != 0) return "the program that draws is not built";
+    // A fixed legend, one colour for each part a model kit would have. Asked for "every separate part" the
+    // model colours buckles and knee pads, and the pieces make no sense.
+    const std::string words = std::string("The picture shows one grey statue from four sides: front, right, back, left. Repaint it with only ") + (small ? "seven" : "six") + " flat colours, as a map of its main body parts. "
+        "RED: the whole head, with face, hair, helmet, hat and horns. " +
+        (small ? "BLUE: the whole upper body, with neck, chest and belt. ORANGE: both arms, with shoulder armour, sleeves, elbows, gloves and hands. "
+               : "BLUE: the whole upper body, with neck, chest, both arms, sleeves, shoulder armour, elbows, gloves, hands and belt. ") +
+        "YELLOW: the whole lower body, with hips, skirt, both legs, trousers, knees, boots and feet. GREEN: the cape, cloak, wings or tail. "
+        "MAGENTA: every thing held in a hand, such as a sword or a shield, all of it. CYAN: the stand under the feet. "
+        "Each part is one solid colour from edge to edge, without any other colour inside it. The same part has the same colour in all four views. No shading, no light, no lines, no texture. "
+        "Keep every outline, pose and position exactly as it is. White background.";
+    std::remove(out.c_str());
+    const std::string fault = make(model, words, 1024, 1024, 0, 7, std::vector<std::string>(1, sheet), out, log, halted,
+                                  [&](int step, double part) { tell(step == 2 ? 0.1 * part : step == 3 ? 0.1 + 0.05 * part : 0.15 + 0.8 * part); });
+    if (queue_.busy() > 1) keeper_.stop();   // another model is being made beside this one
+    return fault.empty() && fileSize(out) <= 0 ? "no picture came out" : fault;
+}
+
 void Draw::test(const std::string& model) {
     const std::string out = work_ + "/test.png";
     std::remove(out.c_str());
     const std::function<bool()> replaced = [&]() { std::lock_guard<std::mutex> lock(m_); return wanted_ != model || step_ >= 5; };
     if (!queue_.takeChip([&]() { return stopping_ || replaced(); })) return;
-    std::string fault = run(command(model, "a small grey stone dragon statue", 256, 256, 2, 1, std::vector<std::string>(), out), work_ + "/test.txt", replaced, [&](int step, double part) {
+    std::string fault = make(model, "a small grey stone dragon statue", 256, 256, 2, 1, std::vector<std::string>(), out, work_ + "/test.txt", replaced, [&](int step, double part) {
         std::lock_guard<std::mutex> lock(m_);
         if (wanted_ != model) return;
         step_ = std::max(step_, step);
@@ -312,7 +403,7 @@ void Draw::paint(Item i) {
     std::vector<std::string> from;
     for (size_t k = 0; k < i.from.size(); ++k) from.push_back(dir + "/" + i.from[k]);
     std::remove((dir + "/out.png").c_str());
-    std::string fault = run(command(i.model, i.prompt, w, h, 0, i.seed, from, dir + "/out.png"), dir + "/log.txt", gone, [&](int step, double part) {
+    std::string fault = make(i.model, i.prompt, w, h, 0, i.seed, from, dir + "/out.png", dir + "/log.txt", gone, [&](int step, double part) {
         show(step < 4 ? "Loading the model" : part >= 1 ? "Finishing" : "Drawing", step == 2 ? 0.1 * part : step == 3 ? 0.1 + 0.05 * part : 0.15 + 0.8 * part, false);
     });
     queue_.freeChip();
@@ -331,6 +422,7 @@ void Draw::paint(Item i) {
             writeFile(work_ + "/times.json", times_.dump());
         }
         save(*k);
+        if (k->forget) { removeTree(dir); items_.erase(k); }
         break;
     }
     prune();
@@ -347,6 +439,7 @@ void Draw::loop() {
     for (;;) {
         Item next;
         std::string model;
+        bool idle = false;
         {
             std::unique_lock<std::mutex> lock(m_);
             while (!stopping_) {
@@ -354,11 +447,12 @@ void Draw::loop() {
                 Items::iterator i = items_.begin();
                 while (i != items_.end() && i->state != "waiting") ++i;
                 if (i != items_.end()) { next = *i; break; }
-                cv_.wait_for(lock, std::chrono::seconds(5));
+                if (cv_.wait_for(lock, std::chrono::seconds(5)) == std::cv_status::timeout) { idle = true; break; }
             }
             if (stopping_) return;
         }
-        if (!model.empty()) test(model);
+        if (idle) warm();
+        else if (!model.empty()) test(model);
         else paint(next);
     }
 }

@@ -148,6 +148,99 @@ std::string Library::publish(const std::string& name, const std::string& glb, co
     return id;
 }
 
+namespace {
+void le(std::string& s, unsigned long v, int bytes) { for (int i = 0; i < bytes; ++i) s += (char)(v >> (8 * i) & 255); }
+unsigned long crc32(const std::string& d) {
+    static std::vector<unsigned long> t;   // only ever filled with the library's lock held
+    if (t.empty()) for (unsigned long i = 0; i < 256; ++i) { unsigned long c = i; for (int k = 0; k < 8; ++k) c = c & 1 ? 0xEDB88320UL ^ (c >> 1) : c >> 1; t.push_back(c); }
+    unsigned long c = 0xFFFFFFFFUL;
+    for (size_t i = 0; i < d.size(); ++i) c = t[(c ^ (unsigned char)d[i]) & 255] ^ (c >> 8);
+    return c ^ 0xFFFFFFFFUL;
+}
+// A ZIP without compression: STL files hardly shrink, and every system opens it.
+class Zip {
+public:
+    Zip() : count_(0) {}
+    void add(const std::string& name, const std::string& data) {
+        std::string h;
+        le(h, 20, 2); le(h, 0x800, 2); le(h, 0, 2); le(h, 0, 2); le(h, 0x5C21, 2);   // UTF-8 names; a fixed date
+        le(h, crc32(data), 4); le(h, data.size(), 4); le(h, data.size(), 4); le(h, name.size(), 2); le(h, 0, 2);
+        const size_t at = out_.size();
+        out_ += "PK\3\4" + h + name + data;
+        list_ += "PK\1\2"; le(list_, 20, 2); list_ += h; le(list_, 0, 2); le(list_, 0, 2); le(list_, 0, 2); le(list_, 0, 4); le(list_, at, 4); list_ += name;
+        ++count_;
+    }
+    std::string done() {
+        const size_t at = out_.size(), n = list_.size();
+        out_ += list_ + "PK\5\6"; le(out_, 0, 4); le(out_, count_, 2); le(out_, count_, 2); le(out_, n, 4); le(out_, at, 4); le(out_, 0, 2);
+        return out_;
+    }
+private:
+    std::string out_, list_;
+    size_t count_;
+};
+std::string two(int n) { return (n < 10 ? "0" : "") + num(n); }
+}  // namespace
+
+bool Library::setParts(const std::string& id, const std::string& from, const std::string& fault, const Values& v, std::string& err) {
+    std::lock_guard<std::mutex> lock(m_);
+    Json j = info(id), parts;
+    if (!j.isObject()) { err = "That model is not here any more."; return false; }
+    const std::string dir = meta(id, ".parts"), fresh = dir + ".new";
+    std::string s;
+    removeTree(fresh);
+    if (fault.empty()) {
+        if (!readFile(from + "/parts.json", s, 1 << 20) || !Json::parse(s, parts) || !makeDirs(fresh)) { err = "The pieces could not be read."; return false; }
+        const std::vector<std::string> files = listDir(from);
+        for (size_t i = 0; i < files.size(); ++i) if (!readFile(from + "/" + files[i], s) || !writeFile(fresh + "/" + files[i], s)) { removeTree(fresh); err = "The pieces could not be saved."; return false; }
+    }
+    removeTree(dir);
+    if (fault.empty() && std::rename(fresh.c_str(), dir.c_str()) != 0) { err = "The pieces could not be saved."; return false; }
+    j.set("parts", parts).set("parts_error", fault);
+    Json p = j.get("params");
+    if (!p.isObject()) p = Json::object();
+    for (Values::const_iterator i = v.begin(); i != v.end(); ++i) if (startsWith(i->first, "parts.") && schema().find(i->first)->hasTag("generate")) p.set(i->first, i->second);
+    return writeFile(meta(id, ".json"), j.set("params", p).dump());
+}
+
+std::string Library::part(const std::string& id, int n) {
+    if (!has(id)) return "";
+    const std::string f = meta(id, ".parts") + "/" + (n < 0 ? "assembled" : n == 0 ? "pins" : n == 100 ? "test" : two(n)) + ".stl";
+    return exists(f) ? f : "";
+}
+
+bool Library::partsZip(const std::string& id, std::string& zip) {
+    std::lock_guard<std::mutex> lock(m_);
+    const Json j = info(id), parts = j.get("parts"), list = parts.get("parts"), pins = parts.get("pins");
+    if (!list.size()) return false;
+    const std::string name = slug(j.get("title").asString()), dir = meta(id, ".parts") + "/";
+    Zip z;
+    std::string s, how = j.get("title").asString() + "\r\n\r\nPrint every file as it lies. The pieces are numbered in the order they go together.\r\n\r\n";
+    for (size_t i = 0; i < list.size(); ++i) {
+        const Json p = list.at(i), joints = p.get("joints");
+        const int n = (int)p.get("n").asNumber();
+        if (!readFile(dir + two(n) + ".stl", s)) return false;
+        z.add(name + "-" + two(n) + ".stl", s);
+        how += two(n) + "  " + num(p.get("size").at(0).asNumber()) + " x " + num(p.get("size").at(1).asNumber()) + " x " + num(p.get("size").at(2).asNumber()) + " mm";
+        for (size_t k = 0; k < joints.size(); ++k)
+            how += ", " + num(joints.at(k).get("pins").asNumber()) + " pin" + (joints.at(k).get("pins").asNumber() > 1 ? "s" : "") + " of " + num(joints.at(k).get("width").asNumber()) + " x " + num(joints.at(k).get("long").asNumber()) + " mm into " + two((int)joints.at(k).get("to").asNumber());
+        how += std::string(p.get("glue").asBool() ? ", glue it on" : "") + "\r\n";
+    }
+    if (pins.size() && readFile(dir + "pins.stl", s)) {
+        z.add(name + "-pins.stl", s);
+        how += "\r\nPins (one more of each size than needed):\r\n";
+        for (size_t k = 0; k < pins.size(); ++k) how += "    " + num(pins.at(k).get("need").asNumber()) + " of " + num(pins.at(k).get("width").asNumber()) + " x " + num(pins.at(k).get("long").asNumber()) + " mm\r\n";
+        how += "\r\nPaint first, without paint in the holes. Push a pin into one piece until it clicks, then the other piece onto it.\r\n";
+    }
+    if (pins.size() && readFile(dir + "test.stl", s)) {
+        z.add("Print this first - snap test.stl", s);
+        how += "\r\nPrint the snap test first. Its five holes, marked with 1 to 5 dots, leave 0.05, 0.10, 0.15, 0.20 and 0.28 mm of room.\r\nTake the tightest one the pin clicks into and holds; if it is not " + num(parts.get("fit").asNumber()) + " mm, cut the model again with that \"Room in the joints\".\r\n";
+    }
+    z.add("How it goes together.txt", how);
+    zip = z.done();
+    return true;
+}
+
 bool Library::resize(const std::string& id, const Values& changes, std::string& err) {
     std::lock_guard<std::mutex> lock(m_);
     Json j = info(id);
@@ -167,7 +260,8 @@ bool Library::resize(const std::string& id, const Values& changes, std::string& 
     if (!loadGlb(meta(id, ".glb"), m, err) || !place(m, v, err)) return false;
     if (!writeStl(dir() + "/" + id + ".stl", m, text(v, "print.format") == "ascii")) { err = "The STL could not be written."; return false; }
     picture(id, m, v);
-    j.set("params", printValues(v)).set("stats", statsJson(measure(m)));
+    removeTree(meta(id, ".parts"));   // cut at the old size
+    j.set("params", printValues(v)).set("stats", statsJson(measure(m))).set("parts", Json()).set("parts_error", "");
     return writeFile(meta(id, ".json"), j.dump());
 }
 
@@ -206,8 +300,8 @@ bool Library::remove(const std::string& id, std::string& err) {
         err = "The model could not be moved to the trash.";
         return false;
     }
-    const char* ext[] = {".json", ".png", ".glb", ".color.glb", ".tex.png", ".src.png", ".src.jpg"};
-    for (size_t i = 0; i < 6; ++i) std::rename(meta(id, ext[i]).c_str(), (trash + "/" + id + ext[i]).c_str());
+    const char* ext[] = {".json", ".png", ".glb", ".color.glb", ".tex.png", ".src.png", ".src.jpg", ".parts"};
+    for (size_t i = 0; i < sizeof ext / sizeof ext[0]; ++i) std::rename(meta(id, ext[i]).c_str(), (trash + "/" + id + ext[i]).c_str());
     return true;
 }
 

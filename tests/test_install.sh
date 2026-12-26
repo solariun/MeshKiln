@@ -38,9 +38,9 @@ stub make 'mkdir -p build/engine; for f in trellis-cli meshkiln-finish; do print
 # curl: headers (with a checksum if FAKE_SUM is set), a small file, or the page's answer.
 stub curl 'case "$*" in *sSI*) [ -z "${FAKE_SUM:-}" ] || echo "x-linked-etag: \"$FAKE_SUM\"" ;; esac; while [ $# -gt 0 ]; do [ "$1" = -o ] && [ "$2" != /dev/null ] && echo weights > "$2"; shift; done'
 fresh() {
-  rm -rf "$t/kiln" "$t/calls" "$t/units"; mkdir -p "$t/kiln/src" "$t/kiln/external/INIx" "$t/kiln/external/trellis.cpp" "$t/kiln/external/stable-diffusion.cpp" "$t/units"; : > "$t/calls"
+  rm -rf "$t/kiln" "$t/calls" "$t/units"; mkdir -p "$t/kiln/src" "$t/kiln/external/INIx" "$t/kiln/external/trellis.cpp" "$t/kiln/external/stable-diffusion.cpp" "$t/kiln/external/manifold" "$t/units"; : > "$t/calls"
   cp "$repo/install_linux.sh" "$t/kiln/"; cp -R "$repo/deploy" "$repo/tools" "$repo/bin" "$t/kiln/"
-  : > "$t/kiln/src/Params.cpp"; : > "$t/kiln/external/INIx/Makefile"; : > "$t/kiln/external/trellis.cpp/CMakeLists.txt"; : > "$t/kiln/external/stable-diffusion.cpp/CMakeLists.txt"
+  : > "$t/kiln/src/Params.cpp"; : > "$t/kiln/external/INIx/Makefile"; : > "$t/kiln/external/trellis.cpp/CMakeLists.txt"; : > "$t/kiln/external/stable-diffusion.cpp/CMakeLists.txt"; : > "$t/kiln/external/manifold/CMakeLists.txt"
 }
 run() { (cd "$t" && PATH="$t/s:$PATH" MESHKILN_UNIT_DIR="$t/units" MESHKILN_DRI="$t/dri" MESHKILN_LIB_DIR="$t/lib" MESHKILN_MODPROBE_DIR="$t/mod" MESHKILN_SYS="$t/sys" MESHKILN_CPUINFO="$t/cpuinfo" MESHKILN_MEMINFO="$t/meminfo" MESHKILN_CMDLINE="$t/cmdline" bash "$t/kiln/install_linux.sh" "$@" > "$t/out" 2>&1 < /dev/null); rc=$?; }
 get() { (cd "$t/kiln" && ./bin/meshkiln --get "$1"); }
@@ -55,6 +55,7 @@ ok "the threads of all cores but one" '[ "$(get engine.threads)" = 6 ]'
 ok "all three types are complete" '[ "$(ls "$t/kiln/models-f16"/*.gguf | wc -l)" -eq 20 ] && [ "$(ls "$t/kiln/models-q4"/*.gguf | wc -l)" -eq 20 ] && [ "$(ls "$t/kiln/models-q8"/*.gguf | wc -l)" -eq 20 ]'
 ok "the other AI models, for every Detail, from their own places and stored once" 'calls "direct3d-v3-gguf/resolve/main/d3dv3_1536.gguf" && calls "vegax87/Pixal3D/resolve/main/pixal3d_naf.gguf" && calls "trellis2-gguf/resolve/main/shape_enc.gguf" && [ "$(ls "$t/kiln/models-extra"/*.gguf | wc -l)" -eq 10 ] && [ "$t/kiln/models-extra/d3dv3_512.gguf" -ef "$t/kiln/models-q4/d3dv3_512.gguf" ] && [ "$(grep -c "curl -fL.*d3dv3_512" "$t/calls")" -eq 1 ]'
 ok "every picture model, and the program that draws, for this card" '[ "$(ls "$t/kiln/models-image" | wc -l)" -eq 10 ] && calls "Qwen-Image-2.1-Turbo-GGUF" && calls "leejet/Qwen-Image-2.1-GGUF/resolve/main/qwen_image_2.1-Q8_0.gguf" && calls "flux-3-image-klein-GGUF" && calls "make UPDATE=0 painter .*PAINTER_FLAGS=-DSD_VULKAN=ON" && [ "$(get draw.model)" = turbo ]'
+ok "the program that cuts, and the one that keeps the picture model" 'calls "make UPDATE=0 splitter"'
 ok "the shared files are stored once" '[ "$t/kiln/models-q4/birefnet.gguf" -ef "$t/kiln/models-q8/birefnet.gguf" ] && [ "$t/kiln/models-q4/ss_dec.gguf" -ef "$t/kiln/models-f16/ss_dec.gguf" ] && ! [ "$t/kiln/models-q4/ss_flow.gguf" -ef "$t/kiln/models-q8/ss_flow.gguf" ]'
 ok "each type comes from its own place" 'calls "main/q4/ss_flow.gguf" && calls "main/q8/ss_flow.gguf" && calls "main/ss_flow.gguf"'
 ok "Vulkan for a card without CUDA" 'calls "GGML_VULKAN=ON" && calls "libvulkan-dev glslc spirv-headers"'

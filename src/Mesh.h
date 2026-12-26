@@ -36,6 +36,9 @@ std::string objText(const Mesh& m);
 bool loadTexture(const std::string& path, Texture& t);
 bool writeThumbnail(const std::string& path, const Mesh& m, const Texture* t, int size);
 // PNG or JPEG by content, with its size read from the header.
+// Makes a picture opaque unless it really is cut out. The engine takes a single pixel that is slightly
+// transparent, as picture models leave them, for a finished cut-out, and builds the background as a wall.
+bool settleAlpha(const std::string& path);   // true when the file was changed
 bool pictureInfo(const std::string& data, std::string& ext, int& w, int& h);
 Json statsJson(const Stats& s);
 

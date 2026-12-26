@@ -11,22 +11,24 @@
 <body>
 <header>
   <a class="brand" href="#create"><img src="/icon.svg" alt="" width="26" height="26"><b id="title">MeshKiln</b></a>
-  <nav aria-label="Pages"><a href="#create">Create</a><a href="#queue">Queue <span id="queue-count" class="count" hidden></span></a><a href="#model">AI model</a><a href="#settings">Settings</a></nav>
+  <nav aria-label="Pages"><a href="#create">Create</a><a href="#images">Images</a><a href="#queue">Queue <span id="queue-count" class="count" hidden></span></a><a href="#model">AI model</a><a href="#settings">Settings</a></nav>
   <a id="ai" class="ai" href="#model" hidden></a>
   <div id="mini" class="mini" role="status"></div>
 </header>
 <div id="fault" class="fault" role="alert" hidden></div>
 <main id="page-create" class="studio">
   <form id="create" class="create ix-kit" aria-label="New model"></form>
+  <div class="grip" id="grip-left" role="separator" aria-orientation="vertical" aria-label="Width of the left panel" tabindex="0" title="Drag to resize, double-click to reset"></div>
   <section class="stage" aria-label="Model">
     <div id="view" class="view"></div>
     <div id="about" class="about"></div>
   </section>
-  <section class="shelf" aria-label="Finished models">
-    <div class="shelf-top ix-kit"><input id="find" type="search" placeholder="Find a model" aria-label="Find a model"><button id="add" type="button" title="Add an STL file to this list">Add STL</button><input id="add-file" type="file" accept=".stl" hidden></div>
+  <div class="grip" id="grip-right" role="separator" aria-orientation="vertical" aria-label="Width of the right panel" tabindex="0" title="Drag to resize, double-click to reset"></div>
+  <section class="shelf" aria-label="Your pictures and models">
+    <div class="shelf-top ix-kit"><input id="find" type="search" placeholder="Find" aria-label="Find a picture or model"><button id="add" type="button" title="Add an STL file to this list">Add STL</button><input id="add-file" type="file" accept=".stl" hidden></div>
     <div id="filters" class="filters"></div>
-    <ul id="models" class="models"></ul>
-    <div id="pages" class="pages"></div>
+    <div id="cards" class="cards"><section id="busy" hidden></section><section id="drawn" hidden></section><section id="made"><h3>3D models</h3><ul id="models" class="models"></ul></section></div>
+    <div class="shelf-end"><label title="Size of the cards"><span aria-hidden="true">&#9638;</span><input id="zoom" type="range" min="110" max="420" step="10" aria-label="Size of the cards"></label><div id="pages" class="pages"></div></div>
   </section>
 </main>
 <main id="page-queue" class="queue" hidden></main>

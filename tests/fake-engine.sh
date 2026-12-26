@@ -4,6 +4,16 @@
 echo "args: $*"
 dir=$(dirname "$0")
 s=${MESHKILN_FAKE_SLEEP:-0}
+case "$* " in *" --listen-ip "*) echo up; exec sleep 100 ;; esac   # sd-server; the test itself answers on its socket
+case "$1 $3" in
+  --subject*) echo "[subject] cut out"; shift 4; while [ $# -gt 1 ]; do cp "$1" "$2"; shift 2; done; exit 0 ;;
+  --sheet*) cp "$MESHKILN_FAKE_PNG" "$3"; exit 0 ;;   # meshkiln-split
+  *" --most")
+    echo "[split 1/5] find the parts"; sleep "$s"; echo "[split 3/5] place the pins"
+    [ "$4" = 16 ] && { echo "[split] The surface is not closed, so it cannot be cut." >&2; exit 3; }
+    for f in 01 02 pins assembled; do cp "$1" "$2/$f.stl"; done
+    echo '{"parts":[{"n":1,"size":[50,50,40],"glue":false,"joints":[]},{"n":2,"size":[50,50,60],"glue":false,"joints":[{"to":1,"pins":1,"width":5,"long":9}]}],"pins":[{"width":5,"long":9,"need":1,"made":2}]}' > "$2/parts.json"; exit 0 ;;
+esac
 case "$1" in
   --image)
     while [ $# -gt 0 ]; do [ "$1" = --output ] && out=$2; [ "$1" = --seed ] && seed=$2; [ "$1" = --steps ] && steps=$2; [ "$1" = --model ] && model=$2; shift; done

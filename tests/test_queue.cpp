@@ -5,7 +5,10 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <atomic>
 #include <functional>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <thread>
 #include <unistd.h>
 #include "Util.h"
@@ -47,6 +50,37 @@ struct Client {
 };
 static std::string idOf(const inix::Response& r) { Json j; Json::parse(r.body, j); return j.get("id").asString(); }
 
+// sd-server's side of its socket: every request drawn at its third question.
+struct Sitter {
+    int fd; std::atomic<bool> over; std::atomic<int> asked, polled; std::string last, png; std::thread t;
+    Sitter(const std::string& path, const std::string& pic) : over(false), asked(0), polled(0), png(base64(pic)) {
+        struct sockaddr_un a; std::memset(&a, 0, sizeof a); a.sun_family = AF_UNIX; std::strcpy(a.sun_path, path.c_str());
+        fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (bind(fd, (struct sockaddr*)&a, sizeof a) != 0 || listen(fd, 8) != 0) std::printf("  no socket\n");
+        t = std::thread([this]() {
+            while (!over) {
+                const int c = accept(fd, NULL, NULL);
+                if (c < 0) break;
+                std::string s; char b[65536]; size_t want = std::string::npos;
+                while (want == std::string::npos || s.size() < want) {
+                    const ssize_t n = recv(c, b, sizeof b, 0);
+                    if (n <= 0) break;
+                    s.append(b, (size_t)n);
+                    const size_t e = s.find("\r\n\r\n"), l = s.find("Content-Length: ");
+                    if (e != std::string::npos && l != std::string::npos) want = e + 4 + (size_t)std::atoi(s.c_str() + l + 16);
+                }
+                std::string r = "{\"status\":\"configured\"}";
+                if (s.compare(0, 4, "POST") == 0) { ++asked; polled = 0; last = s; r = "{\"id\":\"job_1\",\"status\":\"queued\"}"; }
+                else if (s.find("/jobs/") != std::string::npos) r = ++polled < 3 ? "{\"status\":\"generating\",\"progress\":{\"stage\":\"sampling\",\"completed\":4,\"total\":8}}" : "{\"status\":\"completed\",\"result\":{\"images\":[{\"b64_json\":\"" + png + "\"}]}}";
+                r = "HTTP/1.1 200 OK\r\nContent-Length: " + num((double)r.size()) + "\r\n\r\n" + r;
+                send(c, r.data(), r.size(), 0);
+                close(c);
+            }
+        });
+    }
+    ~Sitter() { over = true; shutdown(fd, SHUT_RDWR); close(fd); t.join(); }
+};
+
 int main() {
     char tmp[] = "/tmp/meshkiln-test-XXXXXX";
     if (!mkdtemp(tmp)) return 1;
@@ -55,8 +89,8 @@ int main() {
     setenv("MESHKILN_FAKE_GLB", (d + "/cube.glb").c_str(), 1);
     setenv("MESHKILN_FAKE_SLEEP", "0.05", 1);
     makeDirs(d + "/models");
-    const char* w[] = {"dinov3", "ss_flow", "ss_dec", "shape_flow_512", "shape_dec", "tex_flow_512", "tex_dec"};
-    for (int i = 0; i < 7; ++i) writeFile(d + "/models/" + w[i] + ".gguf", "x");
+    const char* w[] = {"birefnet", "dinov3", "ss_flow", "ss_dec", "shape_flow_512", "shape_dec", "tex_flow_512", "tex_dec"};
+    for (int i = 0; i < 8; ++i) writeFile(d + "/models/" + w[i] + ".gguf", "x");
     Mesh pm; std::string err, pic;
     loadGlb(d + "/cube.glb", pm, err);
     writeThumbnail(d + "/p.png", pm, NULL, 128);
@@ -71,7 +105,7 @@ int main() {
     std::vector<inix::Problem> p;
     CHECK(s.load(p) && p.empty());
     const Values set = {{"engine.program", engine}, {"engine.finisher", engine}, {"engine.models", d + "/models"},
-                        {"folders.converted", d + "/CONVERTED"}, {"folders.work", d + "/work"}, {"engine.priority", "0"}, {"queue.paused", "on"}};
+                        {"folders.converted", d + "/CONVERTED"}, {"folders.work", d + "/work"}, {"engine.priority", "0"}, {"queue.paused", "on"}, {"parts.program", engine}, {"draw.server", d + "/none"}};
     CHECK(s.change(set, p));
     {
         Library l(s);
@@ -104,7 +138,7 @@ int main() {
         const Json m = ann.get("/api/models");
         CHECK(m.get("total").asNumber() == 3 && exists(d + "/CONVERTED/Bob-one.stl"));
         std::string log;
-        CHECK(q.log(b1, log) && log.find("back.png:back") != std::string::npos && log.find("--no-texture") != std::string::npos && log.find("--faces 200000") != std::string::npos);
+        CHECK(q.log(b1, log) && log.find("back.png.cut.png:back") != std::string::npos && log.find("--no-texture") != std::string::npos && log.find("--faces 200000") != std::string::npos);
         const Json one = ann.get("/api/models/Bob-one");
         CHECK(one.get("stats").get("watertight").asBool() && std::abs(one.get("stats").get("size").at(2).asNumber() - 100) < 0.01 && one.get("params").get("shape.seed").asString() != "0");
         CHECK(ann.send("later", pic).status == 202 && waitFor([&]() { return ann.get("/api/jobs").get("running").at(0).get("left").asNumber(-1) >= 0; }));   // learned from the runs before
@@ -263,6 +297,65 @@ int main() {
         s.change({{"access.password", "secret1"}}, p);
         CHECK(ann.ask("POST", "/api/pictures/model", "{\"use\":\"flux2\"}").status == 403);
         s.change({{"access.password", ""}}, p);
+
+        // The model that stays: started once, asked over its socket, and out of the way of a 3D model.
+        CHECK(waitFor([&]() { return ann.get("/api/jobs").get("running").size() == 0; }));
+        const std::string sock = d + "/work/pictures/painter.sock";
+        q.clearing([&]() { draw.clear(); });
+        s.change({{"draw.program", engine}, {"draw.server", engine}, {"draw.model", "turbo"}}, p);
+        {
+            std::string all(300, ' '), back;
+            for (size_t i = 0; i < all.size(); ++i) all[i] = (char)(i * 7);
+            CHECK(unbase64(base64(all), back) && back == all && base64("ab") == "YWI=" && !unbase64("a*b", back));
+            const std::string kept = idOf(draws(ann, "a kept dragon", pic, "square"));
+            // The program removes an old socket before it starts; ours takes the place of the one it would make.
+            CHECK(waitFor([&]() { return ann.get("/api/pictures").get("loaded").asBool(); }));
+            Sitter sit(sock, pic);
+            const auto one = [&](const std::string& id) { const Json l = ann.get("/api/pictures").get("items"); for (size_t i = 0; i < l.size(); ++i) if (l.at(i).get("id").asString() == id) return l.at(i).get("state").asString(); return std::string("gone"); };
+            CHECK(waitFor([&]() { return one(kept) == "done"; }) && sit.asked == 1 && sit.last.find("a kept dragon") != std::string::npos && sit.last.find("\"ref_images\":[\"iVBOR") != std::string::npos);
+            std::string made;
+            CHECK(readFile(d + "/work/pictures/" + kept + "/out.png", made) && made == pic);
+            const std::string second = idOf(draws(ann, "another one", "", "square"));
+            CHECK(waitFor([&]() { return one(second) == "done"; }) && sit.asked == 2 && ann.get("/api/pictures").get("loaded").asBool());
+            CHECK(ann.send("needs the chip", pic).status == 202 && waitFor([&]() { return !ann.get("/api/pictures").get("loaded").asBool(); }));
+
+            // Stop keeps a picture on the list, forget takes it off.
+            CHECK(waitFor([&]() { return ann.get("/api/jobs").get("running").size() == 0; }));
+            s.change({{"draw.keep", "off"}}, p);
+            const std::string away = idOf(draws(ann, "not wanted", "", "square")), halted = idOf(draws(ann, "stopped", "", "square"));
+            CHECK(waitFor([&]() { return one(away) == "running"; }) && ann.ask("DELETE", "/api/pictures/" + away + "?forget").status == 200 && waitFor([&]() { return one(away) == "gone"; }));
+            CHECK(waitFor([&]() { return one(halted) == "running"; }) && ann.ask("DELETE", "/api/pictures/" + halted).status == 200 && waitFor([&]() { return one(halted) == "cancelled"; }));
+        }
+
+        // Pieces: cut with the model, again later, and at a new size; a failure leaves the model alone.
+        {
+            q.painter([&](const std::string& sheet, bool small, const std::string& out, const std::string& l, const std::function<bool()>& halted, const std::function<void(double)>& tell) { return draw.colorParts(sheet, small, out, l, halted, tell); });
+            const auto state = [&](const std::string& id) { const Json r = ann.get("/api/jobs").get("recent"); for (size_t i = 0; i < r.size(); ++i) if (r.at(i).get("id").asString() == id) return r.at(i); return Json::object(); };
+            const auto over = [&](const std::string& id) { return waitFor([&]() { return !state(id).get("state").asString().empty(); }); };
+            const std::string job = idOf(ann.send("Cut me", pic, "parts.cut", "few"));
+            CHECK(waitFor([&]() { return ann.get("/api/jobs").get("running").size() == 1; }));
+            CHECK(ann.ask("GET", "/api/jobs/" + job + "/picture").status == 200 && ann.ask("GET", "/api/jobs/" + job + "/picture").file.find("front.png") != std::string::npos && bob.ask("GET", "/api/jobs/" + job + "/picture").status == 404);
+            CHECK(over(job) && state(job).get("state").asString() == "done");
+            CHECK((log = ann.ask("GET", "/api/jobs/" + job + "/log").body).find("--subject ") != std::string::npos && log.find("--subject ") < log.find("--image ") && log.find("front.png.cut.png --") != std::string::npos);
+            const std::string m = state(job).get("model").asString(), at = "/api/models/" + m;
+            CHECK(ann.get(at).get("parts").get("parts").size() == 2 && ann.get(at).get("params").get("parts.cut").asString() == "few");
+            CHECK(ann.ask("GET", at + "/part?n=2").status == 200 && ann.ask("GET", at + "/part?n=0").status == 200 && ann.ask("GET", at + "/assembled").status == 200 && ann.ask("GET", at + "/part?n=7").status == 404);
+            CHECK(ann.get("/api/jobs").get("times").get("pieces").asNumber() >= 0 && (log = ann.ask("GET", "/api/jobs/" + job + "/log").body).find("--most 6 --fit 0.12 --map ") != std::string::npos);
+            const inix::Response zip = ann.ask("GET", at + "/parts");
+            CHECK(zip.status == 200 && zip.type == "application/zip" && zip.body.compare(0, 4, "PK\3\4") == 0 && zip.body.find("01.stl") != std::string::npos && zip.body.find("How it goes together.txt") != std::string::npos);
+            writeFile(d + "/p.zip", zip.body);
+            CHECK(std::system(("command -v unzip > /dev/null || exit 0; unzip -tq " + d + "/p.zip > /dev/null").c_str()) == 0);
+            const std::string many = idOf(ann.ask("POST", at + "/cut", "{\"parts.cut\":\"many\",\"parts.paint\":\"off\"}"));
+            CHECK(over(many) && state(many).get("state").asString() == "failed" && state(many).get("error").asString().find("not closed") != std::string::npos && ann.ask("GET", at + "/stl").status == 200);
+            CHECK(ann.ask("POST", at + "/cut", "{\"mesh.faces\":\"1\"}").status == 422 && ann.ask("GET", at + "/parts").status == 404 && !ann.get(at).get("parts_error").asString().empty());
+            const std::string again = idOf(ann.ask("POST", at + "/cut", "{\"parts.paint\":\"off\"}"));
+            CHECK(over(again) && state(again).get("state").asString() == "done" && ann.get(at).get("parts").get("parts").size() == 2);
+            Json sized; Json::parse(host.ask("POST", at + "/print", "{\"print.size\":\"50\"}").body, sized);
+            CHECK(!sized.get("cutting").asString().empty() && over(sized.get("cutting").asString()) && ann.get(at).get("parts").get("parts").size() == 2);
+            const std::string bad = idOf(ann.send("Whole", pic, "parts.cut", "many"));
+            CHECK(over(bad) && state(bad).get("state").asString() == "done" && !ann.get("/api/models/" + state(bad).get("model").asString()).get("parts_error").asString().empty());
+            CHECK(host.ask("DELETE", at).status == 200 && !exists(d + "/CONVERTED/.meshkiln/" + m + ".parts"));
+        }
         draw.stop();
 
         ann.send("survivor", pic);

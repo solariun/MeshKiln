@@ -24,6 +24,10 @@ public:
     // Turns a finished engine file into NAME.stl and its companions; returns the id.
     std::string publish(const std::string& name, const std::string& glb, const std::string& colorGlb, const std::string& texture,
                         const std::string& source, const Values& v, const Json& extra, std::string& err);
+    // The pieces made from a model: takes over the files in `from`; `fault` says why there are none.
+    bool setParts(const std::string& id, const std::string& from, const std::string& fault, const Values& v, std::string& err);
+    std::string part(const std::string& id, int n);              // the STL of piece n, 0 the pins, -1 all in place; "" when missing
+    bool partsZip(const std::string& id, std::string& zip);
     bool resize(const std::string& id, const Values& v, std::string& err);  // same shape, new print settings
     std::string import(const std::string& name, const std::string& data, std::string& err);
     bool rename(const std::string& id, const std::string& title, std::string& err);

@@ -4,17 +4,25 @@ Turns a picture into a solid, printable STL on your own machine. Nothing is sent
 C++11 program serves the page, the API, a shared queue and a graphical settings editor; the
 networks run in a GGML engine (the llama.cpp family) on Metal, CUDA, Vulkan or ROCm.
 
-- **Left**: the picture (up to four sides) and every parameter of the model, surface and print.
-- **Middle**: the newest model in 3D, with solid, triangle and overhang views, size and weight.
-- **Right**: the finished models, plain STL files in `CONVERTED/`. Your own STLs can be added.
+- **Left**: words that say what to make, or a picture (up to four sides), and every parameter of the model, surface and print.
+- **Images**: a page of its own for drawing pictures only, from words, from up to four pictures, or both.
+- **Middle**: what you chose, in 3D, with solid, triangle, overhang and pieces views, the original picture, size and weight; or, while
+  it is made, its gauge and time, with Stop and Delete.
+- **Right**: what is on its way, your pictures, and the finished models, plain STL files in `CONVERTED/`. Your own
+  STLs can be added. Drag the edges of both panels to make them wider; the slider sets the size of the cards.
+- **Virtual supports**: the overhang view draws an arrow from every steep underside down to the bed (orange) or to the
+  part of the model it would stand on (blue). Only for looking at; they are not in the STL.
+- **Pieces to print and paint apart**: a model can be cut where its parts end (head, clothes, shield, tail), each laid
+  flat for printing, with pins that click in and hold them. Made with the model, or later from a finished one.
 - **Pictures from words**: describe a picture, or say what to change in up to four of yours, and use the
-  result for 3D. Four models to switch between with one click, while a panel shows the new one loading.
+  result for 3D. The picture model stays in memory while no 3D model is made. Four to switch
+  between with one click on the AI model page, while a panel shows the new one loading.
 - **Queue**: anyone on the network can send requests, follow the line and see when theirs is due.
 - **Three AI models**: TRELLIS.2, or for each request Direct3D-V3 (finer surface) or Pixal3D (closer to
   the picture), on the same engine.
 - **AI model page**: one click changes the type; which types of weights there are, what each is for, links to every file, and what is
   installed.
-- **Settings**: 65 parameters in panels, each with its own graphical control beside an explanation
+- **Settings**: 72 parameters in panels, each with its own graphical control beside an explanation
   of what it does. Backed by a plain `meshkiln.ini`, with review before saving and earlier versions.
 
 Picking the project up again, or starting a new session on it? Read [spec.md](spec.md), then
@@ -56,9 +64,23 @@ One subject, whole, on a plain background, seen slightly from the front. Hidden 
 "More sides" lets you add right, back and left pictures. Thin parts print better after "Change size
 or base", which needs no new run.
 
-A flat drawing makes a much better model when it is turned into a statue first: add it under "Draw a
-picture from words", write "Turn this drawing into a grey resin statue, whole figure, plain white
+A flat drawing makes a much better model when it is turned into a statue first: under "What should it
+show?" open Advanced, add it under "Start from pictures", write "Turn this drawing into a grey resin statue, whole figure, plain white
 background", then press "Use for 3D".
+
+## Pieces to paint apart
+
+Under "Print and paint in pieces" choose Few (up to 6), Normal (10) or Many (16, the arms apart too). When the model
+is done, the picture model marks its parts from four sides, as a model kit would have them (head, upper body, legs, cape
+or tail, what is held, stand), and the cuts follow, which takes about 5 minutes more on a built-in AMD chip; turn "Find
+the parts by colour" off, under Joints, to go by shape alone in seconds. "Download pieces" gives a ZIP: the pieces,
+numbered in the order they go together, the pins, one more of each size than needed, and a list of what goes where.
+
+Each pin has two prongs with a bulge at both ends: they close on the way in and open in a chamber inside the hole, which
+holds the piece. Small ones, in thin places, are plain pegs, and pieces too thin for any say "glue it on": a larger
+model gets more pins that click. **Print the snap test first**: five holes with 0.05, 0.10, 0.15, 0.20 and 0.28 mm of
+room, marked with 1 to 5 dots, and two pins. Put the tightest that clicks and holds into "Room in the joints" and press
+"Cut it again". How firmly they hold depends on printer and material, and has not been tried yet.
 
 ## What to expect
 
@@ -93,8 +115,9 @@ There is no encryption and there are no accounts. Keep it on a network you trust
 | `make` | the server |
 | `make engine` | the engine and the finishing program; `ENGINE_FLAGS=-DGGML_CUDA=ON` on Linux |
 | `make painter` | the program that draws pictures; `PAINTER_FLAGS=-DSD_VULKAN=ON` or `-DSD_CUDA=ON` on Linux |
+| `make splitter` | the program that cuts a model into pieces |
 | `make models WEIGHTS=q8` | weights; `q4` is smaller, `f16` larger; see the AI model page |
-| `make test` | 188 checks, with a stand-in engine |
+| `make test` | 230 checks, with a stand-in engine |
 
 Submodules update by themselves; `UPDATE=0` leaves them alone.
 
@@ -111,6 +134,7 @@ Submodules update by themselves; `UPDATE=0` leaves them alone.
   [FLUX.2 klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) (Apache 2.0) and
   [FLUX.3 klein](https://huggingface.co/black-forest-labs/flux-3-image-klein). **Qwen-Image and FLUX.3 have
   licences of their own that are not for commercial use; read them first.** `--no-pictures` leaves all of them out.
+- [Manifold](https://github.com/elalish/manifold) (Apache 2.0), which does the cutting.
 - The weights include DINOv3 (Meta) and BiRefNet, which have their own terms. Read DINOv3's before
   using results commercially.
 - [INIx](external/INIx), the INI library and editor made for this project, in its own repository.

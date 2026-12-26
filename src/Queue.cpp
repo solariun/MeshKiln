@@ -38,6 +38,11 @@ const Stage kStages[] = {
     {"[finish 3/4]", 0.965, 0.977, "Simplifying"},
     {"[finish 4/4]", 0.99, 0.995, "Saving"},
 };
+const Stage kCuts[] = {
+    {"[split 1/5]", 0, 0, "Finding the parts"}, {"[split 2/5]", 0.2, 0, "Planning how it comes apart"}, {"[split 3/5]", 0.45, 0, "Placing the pins"},
+    {"[split 4/5]", 0.5, 0, "Cutting the pieces"}, {"[split 5/5]", 0.95, 0, "Saving the pieces"},
+};
+bool cuts(const Values& v) { const std::string c = text(v, "parts.cut"); return !c.empty() && c != "off"; }
 const int kMostTogether = 8;   // the upper end of queue.concurrent
 const size_t kStageCount = sizeof kStages / sizeof kStages[0];
 
@@ -79,7 +84,7 @@ void Queue::saveJob(const Job& j) {
     for (Values::const_iterator i = j.v.begin(); i != j.v.end(); ++i) v.set(i->first, i->second);
     for (size_t i = 0; i < j.pictures.size(); ++i) p.set(j.pictures[i].first, j.pictures[i].second);
     o.set("id", j.id).set("name", j.name).set("by", j.by).set("owner", j.owner).set("state", j.state).set("error", j.error);
-    o.set("model", j.model).set("created", j.created).set("started", j.started).set("finished", j.finished);
+    o.set("model", j.model).set("of", j.of).set("created", j.created).set("started", j.started).set("finished", j.finished);
     o.set("values", v).set("pictures", p);
     writeFile(dirOf(j.id) + "/job.json", o.dump());
 }
@@ -96,7 +101,7 @@ void Queue::load() {
         Job j;
         j.id = names[i];
         j.name = o.get("name").asString(); j.by = o.get("by").asString(); j.owner = o.get("owner").asString();
-        j.state = o.get("state").asString(); j.error = o.get("error").asString(); j.model = o.get("model").asString();
+        j.state = o.get("state").asString(); j.error = o.get("error").asString(); j.model = o.get("model").asString(); j.of = o.get("of").asString();
         j.created = (long long)o.get("created").asNumber(); j.started = (long long)o.get("started").asNumber();
         j.finished = (long long)o.get("finished").asNumber();
         const std::vector<Json::Member>& v = o.get("values").members();
@@ -113,8 +118,9 @@ void Queue::load() {
 }
 
 std::string Queue::add(const std::string& name, const std::string& by, const std::string& owner, const Values& v,
-                       const std::vector<Picture>& pics, std::string& err) {
+                       const std::vector<Picture>& pics, std::string& err, const std::string& of) {
     Job j;
+    j.of = of;
     const Values s = settings_.all();
     const std::deque<inix::Param>& all = schema().params();
     for (size_t i = 0; i < all.size(); ++i) if (all[i].hasTag("generate")) j.v[all[i].key()] = text(s, all[i].key());
@@ -193,7 +199,12 @@ double Queue::per12(const std::string& kind, int n) const {
     return 0;
 }
 
-double Queue::expected(const Values& v, int n) const { return per12(kind(v), n) * real(v, "shape.steps") / 12; }
+double Queue::expected(const Job& j, int n) const {
+    const double cut = cuts(j.v) ? times_.get(on(j.v, "parts.paint") ? "pieces" : "pieces-shape").asNumber() : 0;
+    if (!j.of.empty()) return cut;
+    const double make = per12(kind(j.v), n) * real(j.v, "shape.steps") / 12;
+    return make > 0 ? make + cut : 0;
+}
 
 void Queue::learn(const Job& j, double seconds) {
     const std::string key = j.together == 1 ? kind(j.v) : kind(j.v) + "@" + num(j.together);
@@ -207,6 +218,7 @@ Json Queue::view(const Job& j, const std::string& owner) const {
     o.set("id", j.id).set("name", j.name).set("by", j.by).set("mine", !owner.empty() && j.owner == owner).set("state", j.state);
     o.set("created", j.created).set("started", j.started).set("finished", j.finished).set("stage", j.stage).set("progress", j.progress);
     o.set("error", j.error).set("model", j.model).set("views", j.pictures.size());
+    o.set("of", j.of).set("cut", cuts(j.v) ? text(j.v, "parts.cut") : "");
     o.set("detail", text(j.v, "shape.resolution")).set("ai", text(j.v, "shape.model")).set("steps", real(j.v, "shape.steps")).set("color", on(j.v, "texture.enabled"));
     return o;
 }
@@ -222,7 +234,7 @@ Json Queue::list(const std::string& owner) {
     bool known = true;
     for (Jobs::iterator i = jobs_.begin(); i != jobs_.end(); ++i) if (i->state == "running") {
         Json o = view(*i, owner);
-        const double e = expected(i->v, n), spent = (double)(t - i->started);
+        const double e = expected(*i, n), spent = (double)(t - i->started);
         // Early on trust the history, later the measured progress of this very run.
         double left = e > 0 ? std::max(0.0, e - spent) : -1;
         if (i->progress > 0.1) {
@@ -243,7 +255,7 @@ Json Queue::list(const std::string& owner) {
         o.set("position", i + 1);
         if (known && !paused) {
             std::vector<double>::iterator place = std::min_element(free.begin(), free.end());
-            const double e = expected(w[i]->v, n);
+            const double e = expected(*w[i], n);
             o.set("starts_in", *place);
             if (e > 0) o.set("ready_in", *place += e); else known = false;
         }
@@ -256,6 +268,7 @@ Json Queue::list(const std::string& owner) {
         const double e = per12(k, std::max(n, std::min(limit, active + (int)w.size() + 1)));
         if (e > 0) times.set(k, e);
     }
+    times.set("pieces", times_.get("pieces").asNumber()).set("pieces-shape", times_.get("pieces-shape").asNumber());
     // When a request sent now would start.
     if (known && !paused) out.set("next_in", *std::min_element(free.begin(), free.end()));
     for (Jobs::reverse_iterator i = jobs_.rbegin(); i != jobs_.rend(); ++i)
@@ -263,12 +276,12 @@ Json Queue::list(const std::string& owner) {
     return out.set("now", t).set("paused", paused).set("running", run).set("waiting", waiting).set("recent", recent).set("times", times).set("concurrent", limit);
 }
 
-bool Queue::cancel(const std::string& id, const std::string& owner, bool rights, std::string& err) {
+bool Queue::cancel(const std::string& id, const std::string& owner, bool rights, std::string& err, bool forget) {
     std::lock_guard<std::mutex> lock(m_);
     for (Jobs::iterator i = jobs_.begin(); i != jobs_.end(); ++i) if (i->id == id) {
         if (!rights && (owner.empty() || i->owner != owner)) { err = "Only the person who sent this request can cancel it."; return false; }
-        if (i->state == "running") { *i->cancel = true; return true; }
-        if (i->state == "waiting") {
+        if (i->state == "running") { i->forget = i->forget || forget; *i->cancel = true; return true; }
+        if (i->state == "waiting" && !forget) {
             i->state = "cancelled";
             i->finished = now();
             for (size_t k = 0; k < i->pictures.size(); ++k) std::remove((dirOf(id) + "/" + i->pictures[k].second).c_str());
@@ -282,6 +295,16 @@ bool Queue::cancel(const std::string& id, const std::string& owner, bool rights,
     }
     err = "That request is not in the queue any more.";
     return false;
+}
+
+std::string Queue::picture(const std::string& id, const std::string& owner, bool rights) {
+    std::lock_guard<std::mutex> lock(m_);
+    for (Jobs::iterator i = jobs_.begin(); i != jobs_.end(); ++i) if (i->id == id && !i->pictures.empty() && (rights || (!owner.empty() && i->owner == owner))) {
+        const std::string f = dirOf(id) + "/" + i->pictures[0].second;
+        if (exists(f + ".cut.png")) return f + ".cut.png";   // what the model is really made from
+        return exists(f) ? f : "";
+    }
+    return "";
 }
 
 bool Queue::toFront(const std::string& id, std::string& err) {
@@ -315,7 +338,7 @@ void Queue::prune() {
 void Queue::progress(const std::string& id, double p, const std::string& stage) {
     std::lock_guard<std::mutex> lock(m_);
     for (Jobs::iterator i = jobs_.begin(); i != jobs_.end(); ++i) if (i->id == id) {
-        i->progress = std::max(i->progress, p);
+        i->progress = std::max(i->progress, p * i->share);
         if (!stage.empty()) i->stage = stage;
     }
 }
@@ -334,6 +357,13 @@ bool Queue::takeChip(const std::function<bool()>& giveUp) {
 void Queue::freeChip() {
     { std::lock_guard<std::mutex> lock(m_); guest_ = false; --guests_; }
     cv_.notify_all();
+}
+
+bool Queue::wanted() { std::lock_guard<std::mutex> lock(m_); return !line().empty() && !settings_.on("queue.paused"); }
+
+bool Queue::idle() {
+    std::lock_guard<std::mutex> lock(m_);
+    return !running() && !guests_ && (line().empty() || settings_.on("queue.paused"));
 }
 
 int Queue::busy() { std::lock_guard<std::mutex> lock(m_); return running(); }
@@ -372,7 +402,8 @@ std::vector<std::string> Queue::engineCommand(const Job& j, const std::string& d
     } add = {a};
     a.push_back(text(s, "engine.program"));
     for (size_t i = 0; i < j.pictures.size(); ++i) {
-        const std::string f = dir + "/" + j.pictures[i].second;
+        std::string f = dir + "/" + j.pictures[i].second;
+        if (exists(f + ".cut.png")) f += ".cut.png";
         if (j.pictures[i].first == "front") add("--image", f);
         else add("--view", f + ":" + j.pictures[i].first);
     }
@@ -386,7 +417,7 @@ std::vector<std::string> Queue::engineCommand(const Job& j, const std::string& d
     add("--gss", text(j.v, "shape.form_guidance"));
     add("--gsh", text(j.v, "shape.detail_guidance"));
     add("--max-tokens", text(j.v, "shape.max_tokens"));
-    if (text(j.v, "image.background") != "auto") add("--bg-removal", text(j.v, "image.background"));
+    if (text(j.v, "image.background") != "auto" && !exists(dir + "/" + (j.pictures.empty() ? "" : j.pictures[0].second) + ".cut.png")) add("--bg-removal", text(j.v, "image.background"));
     if (j.pictures.size() > 1) {
         add("--blend-temp", text(j.v, "image.blend"));
         add("--yaw-offset", text(j.v, "image.yaw"));
@@ -424,19 +455,92 @@ std::vector<std::string> Queue::finishCommand(const Job& j, const std::string& d
     return a;
 }
 
+std::vector<std::string> Queue::subjectCommand(const Job& j, const std::string& dir, const Values& s) const {
+    std::vector<std::string> a;
+    const std::string o[] = {text(s, "engine.finisher"), "--subject", text(s, "engine.models") + "/birefnet.gguf", text(s, "engine.gpu"), text(j.v, "image.subject")};
+    a.insert(a.end(), o, o + 5);
+    for (size_t i = 0; i < j.pictures.size(); ++i) { const std::string f = dir + "/" + j.pictures[i].second; a.push_back(f); a.push_back(f + ".cut.png"); }
+    return a;
+}
+
+std::vector<std::string> Queue::cutCommand(const Job& j, const std::string& stl, const std::string& map, const std::string& out, const Values& s) const {
+    const std::string c = text(j.v, "parts.cut");
+    std::vector<std::string> a;
+    a.push_back(text(s, "parts.program"));
+    a.push_back(stl);
+    a.push_back(out);
+    const std::string o[] = {"--most", c == "few" ? "6" : c == "many" ? "16" : "10", "--fit", text(j.v, "parts.fit")};
+    a.insert(a.end(), o, o + sizeof o / sizeof o[0]);
+    if (!map.empty()) { a.push_back("--map"); a.push_back(map); }
+    if (integer(s, "engine.threads") > 0) { a.push_back("--threads"); a.push_back(num(std::min(8, integer(s, "engine.threads")))); }
+    return a;
+}
+
+// The pieces of a finished model, left in dir/parts.
+std::string Queue::cut(const Job& j, const std::string& model, const std::string& dir, const std::atomic<bool>& halt) {
+    const Values s = settings_.all();
+    const double begin = j.of.empty() ? j.share : 0;
+    FILE* lf = std::fopen((dir + "/log.txt").c_str(), "ab");
+    const std::function<void(double, const std::string&)> show = [&](double p, const std::string& stage) {
+        std::lock_guard<std::mutex> lock(m_);
+        for (Jobs::iterator i = jobs_.begin(); i != jobs_.end(); ++i) if (i->id == j.id) { i->progress = std::max(i->progress, begin + (1 - begin) * p); if (!stage.empty()) i->stage = stage; }
+    };
+    std::string why, map;
+    double from = 0.05;
+    const std::function<void(const std::string&)> line = [&](const std::string& l) {
+        if (lf) { std::fprintf(lf, "%s\n", l.c_str()); std::fflush(lf); }
+        if (startsWith(l, "[split] ") && l.find("slide") == std::string::npos) why = cleanText(l.substr(8), 300);
+        for (size_t i = 0; i < sizeof kCuts / sizeof kCuts[0]; ++i) if (startsWith(l, kCuts[i].tag)) show(from + (1 - from) * kCuts[i].plain, kCuts[i].label);
+    };
+    const std::string stl = library_.file(model, "stl"), out = dir + "/parts";
+    const int priority = integer(s, "engine.priority");
+    const double limit = real(s, "engine.timeout") * 60;
+    std::string fault;
+    if (stl.empty()) fault = "That model is not here any more.";
+    else if (!exists(text(s, "parts.program"))) fault = "The program that cuts is not built. On the server, run: make splitter";
+    else if (!removeTree(out) && exists(out)) fault = "The pieces could not be saved.";
+    else if (!makeDirs(out)) fault = "The pieces could not be saved.";
+    if (fault.empty() && painter_ && on(j.v, "parts.paint")) {
+        show(0, "Looking at it from four sides");
+        std::vector<std::string> a;
+        a.push_back(text(s, "parts.program")); a.push_back("--sheet"); a.push_back(stl); a.push_back(dir + "/sheet.png");
+        const ProcessResult r = runProcess(a, priority, limit, halt, line);
+        if (r.code == 0 && !r.signal && !halt) {
+            show(0.02, "Marking the parts");
+            const std::string no = painter_(dir + "/sheet.png", text(j.v, "parts.cut") == "many", dir + "/map.png", dir + "/paint.txt", [&]() { return (bool)halt; }, [&](double p) { show(0.02 + 0.8 * p, ""); });
+            if (no.empty()) { map = dir + "/map.png"; from = 0.82; }
+            else if (lf) std::fprintf(lf, "No colours for the parts (%s); the shape alone decides.\n", no.c_str());
+        }
+    }
+    if (fault.empty() && !halt) {
+        const ProcessResult r = runProcess(cutCommand(j, stl, map, out, s), priority, limit, halt, line);
+        if (r.timedOut) fault = "Cutting took longer than the limit in Settings.";
+        else if (r.signal) fault = "The program that cuts crashed (signal " + num(r.signal) + ").";
+        else if (r.code != 0) fault = why.empty() ? "The program that cuts stopped with code " + num(r.code) + "." : why;
+    }
+    if (lf) std::fclose(lf);
+    return fault;
+}
+
 void Queue::run(const std::string& id) {
     Job j;
     {
         std::lock_guard<std::mutex> lock(m_);
-        for (Jobs::iterator i = jobs_.begin(); i != jobs_.end(); ++i) if (i->id == id) j = *i;
+        for (Jobs::iterator i = jobs_.begin(); i != jobs_.end(); ++i) if (i->id == id) {
+            // The bar is shared by time, as far as it is known.
+            const double cut = times_.get(on(i->v, "parts.paint") ? "pieces" : "pieces-shape").asNumber(), all = expected(*i, i->together);
+            i->share = !cuts(i->v) || !i->of.empty() ? 1 : cut > 0 && all > 0 ? std::min(0.97, std::max(0.3, 1 - cut / all)) : 0.8;
+            j = *i;
+        }
     }
+    const bool pieces = cuts(j.v), only = !j.of.empty();
     const Values s = settings_.all();
     const std::string dir = dirOf(id);
     const bool color = on(j.v, "texture.enabled");
     const std::string ai = text(j.v, "shape.model");
     const int detail = integer(j.v, "shape.resolution"), passes = detail / 512;   // Direct3D-V3: 512, then 1024, then 1536
     std::string log;
-    FILE* lf = std::fopen((dir + "/log.txt").c_str(), "wb");
+    FILE* lf = std::fopen((dir + "/log.txt").c_str(), "wb");   // starts anew also for a cut
     double from = 0.0, to = 0.01;
     int flows = 0;
     std::atomic<bool> halt(false);
@@ -479,19 +583,27 @@ void Queue::run(const std::string& id) {
     const double limit = real(s, "engine.timeout") * 60;
     std::string error;
     ProcessResult r = {false, false, false, -1, 0};
-    if (!exists(text(s, "engine.program"))) error = "The engine is not built yet. Run: make engine";
+    if (!only && clearing_) clearing_();
+    if (!only) for (size_t i = 0; i < j.pictures.size(); ++i) settleAlpha(dir + "/" + j.pictures[i].second);
+    if (only) r.code = 0;
+    else if (!exists(text(s, "engine.program"))) error = "The engine is not built yet. Run: make engine";
     else {
+        for (size_t i = 0; i < j.pictures.size(); ++i) std::remove((dir + "/" + j.pictures[i].second + ".cut.png").c_str());
+        if (text(j.v, "image.background") != "threshold" && exists(text(s, "engine.models") + "/birefnet.gguf")) {
+            progress(id, 0.01, "Cutting out the subject");
+            r = runProcess(subjectCommand(j, dir, s), integer(s, "engine.priority"), limit, halt, line);
+            // Without a clear subject the engine's own way decides, for all of them alike.
+            if (r.code != 0 || r.signal) for (size_t i = 0; i < j.pictures.size(); ++i) std::remove((dir + "/" + j.pictures[i].second + ".cut.png").c_str());
+        }
         r = runProcess(engineCommand(j, dir, s), integer(s, "engine.priority"), limit, halt, line);
         if (r.code == 0 && !r.signal && !r.timedOut && !halt)
             r = runProcess(finishCommand(j, dir, s), integer(s, "engine.priority"), limit, halt, line);
     }
-    over = true;
-    watch.join();
     if (lf) std::fclose(lf);
 
-    const bool halted = halt;
-    std::string model;
-    if (error.empty() && !halted) {
+    bool halted = halt;
+    std::string model = only ? j.of : "";
+    if (error.empty() && !halted && !only) {
         if (r.timedOut) error = "Stopped after " + text(s, "engine.timeout") + " minutes, the limit in Settings.";
         else if (r.signal) error = "The engine crashed (signal " + num(r.signal) + "). Not enough memory is the usual cause: try Detail 512.";
         else if (r.code != 0) {
@@ -506,20 +618,47 @@ void Queue::run(const std::string& id) {
                                      dir + "/" + (j.pictures.empty() ? "" : j.pictures[0].second), j.v, extra, error);
         }
     }
+    const long long made = now();
+    std::string uncut;
+    if (pieces && error.empty() && !halted && !model.empty()) {
+        if (!only) {   // from here on a restart only has the pieces left to do
+            std::lock_guard<std::mutex> lock(m_);
+            for (Jobs::iterator i = jobs_.begin(); i != jobs_.end(); ++i) if (i->id == id) { i->model = i->of = model; saveJob(*i); }
+        }
+        uncut = cut(j, model, dir, halt);
+        halted = halt;
+        std::string no;
+        if (!halted && !library_.setParts(model, dir + "/parts", uncut, j.v, no) && uncut.empty()) uncut = no;
+        if (only) error = uncut;
+    }
+    over = true;
+    watch.join();
     std::lock_guard<std::mutex> lock(m_);
     for (Jobs::iterator i = jobs_.begin(); i != jobs_.end(); ++i) if (i->id == id) {
         if (halted && stopping_ && !*j.cancel) { i->state = "waiting"; i->started = 0; saveJob(*i); break; }
         i->finished = now();
         i->model = model;
         i->error = error;
-        i->state = halted ? "cancelled" : model.empty() ? "failed" : "done";
-        if (!model.empty()) { i->progress = 1; learn(*i, (double)(i->finished - i->started)); }
+        // Stopped while it was cut: the whole model is there all the same.
+        i->state = halted && (only || model.empty()) ? "cancelled" : model.empty() || !error.empty() ? "failed" : "done";
+        if (!only) i->of = "";
+        if (i->state == "done") {
+            i->progress = 1;
+            if (!only) learn(*i, (double)(made - i->started));
+            if (pieces && !halted && uncut.empty()) {
+                const std::string k = on(i->v, "parts.paint") ? "pieces" : "pieces-shape";
+                const double t = (double)(now() - (only ? i->started : made)), old = times_.get(k).asNumber();
+                times_.set(k, old > 0 ? 0.6 * old + 0.4 * t : t);
+                writeFile(settings_.get("folders.work") + "/times.json", times_.dump());
+            }
+        }
         i->stage = "";
         saveJob(*i);
         // Only the record and the log stay; the model is in the library.
         const std::vector<std::string> files = listDir(dir);
         for (size_t k = 0; k < files.size(); ++k)
-            if (files[k] != "job.json" && files[k] != "log.txt") std::remove((dir + "/" + files[k]).c_str());
+            if (files[k] != "job.json" && files[k] != "log.txt") removeTree(dir + "/" + files[k]);
+        if (i->forget && i->state != "done") { removeTree(dir); jobs_.erase(i); }
         break;
     }
     prune();

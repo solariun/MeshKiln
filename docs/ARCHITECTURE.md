@@ -8,8 +8,10 @@ browser ── HTTP ──> meshkiln (C++11)                       one process, 
                         │ queue.concurrent child processes at a time
                         ├─ trellis-cli        picture -> raw.ply (skin) or raw.glb (textured)
                         └─ meshkiln-finish    skin -> closed, solid, simplified final.glb (a closed skin is only simplified)
+                        └─ meshkiln-split     the STL -> pieces and pins, if asked for
                       Draw      one picture at a time, kept in work/pictures/ID/
-                        └─ sd-cli             words and pictures -> out.png
+                        ├─ sd-server          words and pictures -> out.png; stays while no model is made
+                        └─ sd-cli             the same, loaded for each picture
                       Library   final.glb -> size, base, position -> CONVERTED/NAME.stl
 ```
 
@@ -55,17 +57,55 @@ Both see the front picture only. The solid remesh after them is the same.
 
 ## Pictures from words
 
-`src/Draw.cpp` has a line and a thread of its own, and runs `sd-cli` of stable-diffusion.cpp for each
-picture; its list at the top names every model, its files and its steps. `make painter` builds it with its
+`src/Draw.cpp` has a line and a thread of its own, and draws with stable-diffusion.cpp; its list at the top names every model, its files and its steps. `make painter` builds it with its
 own ggml, apart from the engine's.
 
 A picture and a 3D model never use the graphics chip together: `Queue::takeChip` waits until the models
 being made are done and keeps new ones from starting until `freeChip`. So a picture waits for one model at
 most, not for the whole line.
 
-No model stays loaded between two pictures, so there is nothing to restart when another is chosen.
-Choosing one still loads it and draws a small test at once: "online" on the page means that it worked, not
-that a setting was saved. The steps on the panel come from what `sd-cli` prints.
+`src/Keeper.cpp` keeps the model in memory: it starts `sd-server` as a child, on a socket file in
+`work/pictures/` instead of a port, and asks it for each picture. It is stopped before a 3D model is made
+(`Queue::clearing`) and started again with a tiny picture when nothing has wanted the chip for five seconds. If it
+cannot stay, or with "Keep it in memory" off, `sd-cli` loads the model for each picture.
+Choosing another model loads it and draws a small test at once: "online" on the page means that it worked, not
+that a setting was saved. The steps on the panel come from what the program reports.
+
+## The subject first
+
+Before the engine runs, `meshkiln-finish --subject` (`engine/subject.h`) cuts the main subject out of every picture with the
+engine's own BiRefNet: also from pictures that arrive partly clear, where the engine would skip that step. With
+"Only the main subject" on, the largest thing stays and what lies more than 3 % of the picture away from it goes.
+The result is `NAME.cut.png` beside the picture; the page shows it as the request's picture. If no subject is found the engine's
+own way decides (after `settleAlpha`).
+
+## Pieces
+
+`splitter/` is a program of its own (C++17, with Manifold for the cutting). `Queue::cut` runs it on the finished
+STL, after the model is in the library, so a failure never costs the model.
+
+1. `--sheet` draws the model from four sides, grey, in one picture. The picture model repaints it with a fixed
+   legend (`Draw::colorParts`): one colour for the head, one for the upper body, and so on, as a model kit is
+   divided. The colours are read back onto the triangles (`Labels.h`).
+2. `Shape.h` starts from 1500 patches. First the two sides of anything thin become one, then what has one colour,
+   whatever its shape; then the least separate parts join until few enough are left. Without paint, thickness
+   and creases decide.
+3. `Plan.h` fills a grid with the parts. A thin part lying on a body owns only its own thickness of the inside, two
+   areas of one colour that meet inside become one part, and thin films of one piece on another go (`fins`). Then it
+   finds an order in which each slides out in a straight line. A part that is caught gives cells to its neighbours;
+   one that still is stays joined.
+4. `Joint.h` places loose pins, as large as both sides allow, and the holes for them. A pin that clicks has two prongs
+   at each end with a bulge that opens in a chamber inside the hole; the prongs are thin enough to bend 2.5 % (up
+   to about 3.5 % on the smallest). Where nothing that clicks fits it places a plain peg.
+5. Each piece is cut, laid on its best flat side, and written with the pins, the snap test (`test.stl`), all in place,
+   and `parts.json`. `--verify on` slides every piece out and pulls every pin.
+
+## Virtual supports
+
+`supports()` in `web/viewer.js` works in the browser, when "Overhangs" is first pressed. It lays a grid over the model from
+above, takes the lowest underside steeper than 46 degrees in each square, and sends one line through it: from
+each such underside down to the next upward face, or to the bed. Gaps under 1 mm are left out. A slicer decides on
+its own; this shows where to expect supports before printing.
 
 ## Coordinates
 
@@ -109,6 +149,7 @@ edit copies of the files, and write the difference from the originals with paths
 ## The page
 
 `web/app.js` draws the form from the schema the server sends; no parameter is listed twice.
+What is on its way is one box (`box()`), the same in the middle and on the right, updated in place.
 `web/viewer.js` is a small WebGL viewer for STL and the engine's GLB. All files are compiled into
 the program. Every text from people is set as text, never as HTML.
 
@@ -118,6 +159,7 @@ the program. Every text from people is set as text, never as HTML.
 |---|---|
 | `CONVERTED/NAME.stl` | the result; add or remove files by hand as you like |
 | `CONVERTED/.meshkiln/NAME.*` | `.glb` shape for resizing, `.color.glb`, `.tex.png`, `.png` thumbnail, `.src.*` picture, `.json` facts and settings |
+| `CONVERTED/.meshkiln/NAME.parts/` | its pieces: `01.stl` and on, `pins.stl`, `assembled.stl`, `parts.json` |
 | `CONVERTED/.trash` | deleted models |
 | `work/` | queue, pictures from words, logs, learned times |
 | `meshkiln.ini`, `.meshkiln.ini.history/` | settings and earlier versions |

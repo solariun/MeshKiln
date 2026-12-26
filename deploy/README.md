@@ -31,7 +31,7 @@ version and any weights that changed.
 1. Packages: compiler, CMake, git, curl, and for Vulkan its headers, `glslc` and Mesa's drivers.
    Your graphics driver itself is up to you.
 2. Builds the server, then the engine for CUDA (NVIDIA card and CUDA toolkit found), Vulkan (any
-   other card, also NVIDIA) or, with a warning, the processor.
+   other card, also NVIDIA) or, with a warning, the processor, and the program that cuts models into pieces.
 3. Downloads q4, q8 and f16 to `models-q4`, `models-q8` and `models-f16`, checked against their
    checksums. Files that are the same in all are stored once: 31 GB in all. Every run downloads what
    is missing; `--update` also replaces what was published anew.

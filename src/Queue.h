@@ -20,13 +20,16 @@ struct Picture { std::string side, ext, data; };   // side: front back left righ
 
 struct Job {
     std::string id, name, by, owner, state, stage, error, model;  // state: waiting running done failed cancelled
+    bool forget;                                // stopped and wanted off the list
+    std::string of;                             // only cut this finished model into pieces
+    double share;                               // how much of the bar the model takes; the rest is for its pieces
     Values v;
     std::vector<std::pair<std::string, std::string> > pictures;   // side, file name
     long long created, started, finished;
     double progress;
     int together;                               // most models made at the same time during this run
     std::shared_ptr<std::atomic<bool> > cancel; // shared with the thread that makes it
-    Job() : created(0), started(0), finished(0), progress(0), together(1), cancel(new std::atomic<bool>(false)) {}
+    Job() : forget(false), share(1), created(0), started(0), finished(0), progress(0), together(1), cancel(new std::atomic<bool>(false)) {}
 };
 
 class Queue {
@@ -36,10 +39,19 @@ public:
     void start();
     void stop();   // running jobs go back to the front of the line
     std::string add(const std::string& name, const std::string& by, const std::string& owner, const Values& v,
-                    const std::vector<Picture>& pics, std::string& err);
+                    const std::vector<Picture>& pics, std::string& err, const std::string& of = "");
+    // Paints the four views of a model, one colour for each part (small: the arms too), for the cuts to follow. Called with the
+    // chip in hand. Returns the fault in words, or empty.
+    typedef std::function<std::string(const std::string& sheet, bool small, const std::string& out, const std::string& log,
+                                      const std::function<bool()>& halted, const std::function<void(double)>& tell)> Painter;
+    void painter(const Painter& p) { painter_ = p; }
+    // The main subject of every picture, for the engine; what it writes is picture `i`.cut.png.
+    std::vector<std::string> subjectCommand(const Job& j, const std::string& dir, const Values& s) const;
+    std::vector<std::string> cutCommand(const Job& j, const std::string& stl, const std::string& map, const std::string& out, const Values& now) const;
     Json list(const std::string& owner);
     // rights: may act on anybody's request
-    bool cancel(const std::string& id, const std::string& owner, bool rights, std::string& err);
+    bool cancel(const std::string& id, const std::string& owner, bool rights, std::string& err, bool forget = false);   // forget: off the list too
+    std::string picture(const std::string& id, const std::string& owner, bool rights);   // the front picture of a request not finished yet
     bool toFront(const std::string& id, std::string& err);
     bool log(const std::string& id, std::string& out);
     void wake() { cv_.notify_all(); }
@@ -47,7 +59,10 @@ public:
     // and no new one starts before freeChip. False when giveUp() said so, or the queue stops.
     bool takeChip(const std::function<bool()>& giveUp);
     void freeChip();
-    int busy();                                 // models being made now
+    int busy();
+    bool wanted();                              // a model waits for the chip a guest has
+    bool idle();                                // nothing being made and nothing about to start
+    void clearing(const std::function<void()>& f) { clearing_ = f; }   // called before a model is made: the chip's memory is needed                                 // models being made now
     std::vector<std::string> engineCommand(const Job& j, const std::string& dir, const Values& now) const;
     std::vector<std::string> finishCommand(const Job& j, const std::string& dir, const Values& now) const;
 
@@ -60,10 +75,11 @@ private:
     void loop();
     void run(const std::string& id);
     std::vector<Jobs::iterator> line();         // waiting jobs in the order they will be made
+    std::string cut(const Job& j, const std::string& model, const std::string& dir, const std::atomic<bool>& halt);   // the fault, or empty
     void prune();
     void progress(const std::string& id, double p, const std::string& stage);
     // Seconds with `n` models made at the same time; 0 when nothing like it ran yet.
-    double expected(const Values& v, int n) const;
+    double expected(const Job& j, int n) const;
     double per12(const std::string& kind, int n) const;
     void learn(const Job& j, double seconds);
     int running() const;
@@ -72,6 +88,8 @@ private:
 
     Settings& settings_;
     Library& library_;
+    Painter painter_;
+    std::function<void()> clearing_;
     std::string work_;
     std::mutex m_;
     std::condition_variable cv_;

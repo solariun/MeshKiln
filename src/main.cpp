@@ -60,6 +60,10 @@ int main(int argc, char** argv) {
     if (!library.prepare()) { std::fprintf(stderr, "Cannot write to the folder %s\n", library.dir().c_str()); return 1; }
     mk::Queue queue(settings, library);
     mk::Draw draw(settings, queue);
+    queue.painter([&](const std::string& sheet, bool small, const std::string& out, const std::string& log, const std::function<bool()>& halted, const std::function<void(double)>& tell) {
+        return draw.colorParts(sheet, small, out, log, halted, tell);
+    });
+    queue.clearing([&]() { draw.clear(); });
     mk::Web web(settings, queue, library, draw);
     settings.onChange([&](const std::vector<std::string>&) { library.prepare(); queue.wake(); });
 

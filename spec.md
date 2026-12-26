@@ -7,6 +7,15 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 
 | Date | Change |
 |---|---|
+| 2026-12-26 | **Virtual supports in the overhang view** ("arrows toward the plate or to where it touches, almost like a support, but only virtual") and **the original picture as a view** beside it (both asked for): `supports()` in `web/viewer.js`. |
+| 2026-12-26 | **Pieces that make sense** ("this pieces does not make any sense", "the cut must make sense for printing separately"): the painter gets a fixed legend of body parts instead of "every separate part", colour leads and shape follows: D26, E23. |
+| 2026-12-26 | **Pins that click and hold** ("a pin with some bulge that when placed inside holds in place"): two prongs, a bulge, a chamber in the hole, and a snap test to print first: D27, E23, P12. |
+| 2026-12-26 | **The main subject is cut out first, always** ("the first step is to always get the main subject out of the picture"): `engine/subject.h`, `image.subject`: D28, E22. |
+| 2026-12-26 | **Images has its own page**, and "Start from pictures" stands beside the words (both asked for). **Opening a picture or a model shows a gauge** with what has arrived, so a slow phone does not look stuck (asked for). |
+| 2026-12-26 | **Pieces to print and paint apart** ("divided into coherent pieces so it is easy to print in parts, and to be manually colored", "pop in place", "visible in the main create screen"): `splitter/`, `make splitter`: D24, E20, E22. |
+| 2026-12-26 | **The page**: words first, with an Advanced button; picture models only on the AI model page; panels dragged wider; pictures and models together on the right; every request a box with gauge, time, Stop and Delete, chosen as soon as it is sent and shown in the middle too (all asked for): D25. |
+| 2026-12-26 | **Drawn pictures no longer get a wall behind the model**: Qwen-Image leaves single pixels slightly transparent, and the engine took that for a finished cut-out, so the white background became a plate as large as the picture. `settleAlpha` makes such pictures opaque before the engine sees them (E22). |
+| 2026-12-26 | **The picture model stays in memory** ("if possible always loaded"): D22, E21. |
 | 2026-12-26 | **Qwen-Image 2.1 Turbo is the picture model a new install starts with**, instead of the full Qwen-Image: nearest to the drawing in E18 and about four times as quick (chosen by the owner). The others stay one click away: D21. |
 | 2026-12-26 | **Pictures from words** ("a prompt with the images to generate another custom one, or only a prompt", "one click change and a panel with the status in real time"): `src/Draw.cpp`, four models, `make painter`, and the installer sets all of it up: D21 to D23, E18. |
 | 2026-12-26 | **A surface that arrives closed is kept**: the finisher no longer welds or remeshes it, it only simplifies. Direct3D-V3's is; the remesh had put teeth along its creases, and welding tore small holes (E15). |
@@ -51,8 +60,13 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 | D19 | **Changing the type is allowed from any computer that may change settings**, though `engine.models` stays "local": `POST /api/weights` takes a type, never a path, and only finds `models-TYPE` or `models` beside the folder in use, with the needed files at their published sizes. |
 | D20 | **Other AI models are extras beside TRELLIS.2, which stays the default.** Only ones the engine already runs and whose license allows use here: Direct3D-V3 and Pixal3D (weights MIT; Direct3D-V3's picture reader is DINOv3, Meta's license). Stored once in `models-extra`, hard links in each type's folder. `--only`, `--no-weights` and `--no-extras` leave them out. Requests they cannot serve are refused in words before they wait in line. |
 | D21 | **Pictures from words run in stable-diffusion.cpp, another child process** (MIT, GGML, a submodule left unmodified), not in Python. Four models, all downloaded, one on at a time for the whole server: Qwen-Image 2.1 Turbo by default (chosen after E18; asked for: "the most faithful, but give the option to change"), the full Qwen-Image 2.1, FLUX.3 klein, FLUX.2 klein. Qwen-Image and FLUX.3 are not for commercial use, which fits this home server; the installer says so, and `--no-pictures` leaves them out. MeshKiln adds no filter to words or pictures and ships the makers' own models only. |
-| D22 | **"Online" means tried.** No process keeps running between pictures, so nothing restarts when the model changes; still, choosing one loads it and draws a small test, and the panel shows each step as it happens. |
+| D22 | **"Online" means tried.** The model in use stays in memory between pictures (`draw.keep`, `src/Keeper.cpp`) and leaves for each 3D model, since both do not fit; choosing another loads it and draws a small test, and the panel shows each step as it happens. |
 | D23 | **A picture and a 3D model never share the graphics chip.** A picture goes before the waiting 3D models, after those being made. |
+| D24 | **Cutting is a program of its own, after the model is finished** (`splitter/`, C++17, Manifold as a submodule). The parts come from colours the picture model paints on four views, together with the shape; without it, from the shape alone. Joints are loose pins with a snapping ridge, not pegs on a piece: both sides stay flat for printing, and a broken pin costs nothing. Every piece must slide out in a straight line; one that cannot stays joined, and one too thin for a pin is glued. A failed cut never costs the model. Off by default. |
+| D25 | **What is sent is chosen at once**, and the finished model replaces it only if nobody has looked at something else meanwhile. A request's picture is given to its sender and the settings holder only. |
+| D26 | **The cuts follow a fixed legend of parts**: head, upper body, legs, cape or tail or hair, things held, stand; arms apart with "Many". Asked for "every separate part", the picture model colours knee pads and belts too, and the cuts then chop limbs. Drawing each part as its own picture was considered instead: see E23. |
+| D27 | **A pin clicks by bending, not by force**: two prongs per end, a gentle slope in, a steep side out. The room is the printer's own, so a test block with five gaps comes with every cut model. |
+| D28 | **The cut-out is our own step before the engine**, since the engine skips its own for any picture with clear pixels and keeps side figures. |
 
 ## 1. Requirements
 
@@ -64,6 +78,7 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 | R4 | Shared queue with position and expected time | done, E2 |
 | R5 | Every parameter managed graphically, in sections, with an explanation | done, E4 |
 | R9 | Pictures from words and from other pictures, models switched with one click | done, E18 |
+| R10 | Models in pieces to print and paint apart | works on file, E20, E22; not printed yet: P12 |
 | R7 | Several requests at once, number set by INI | done, E2, E6 |
 | R8 | Links to the model files and an explanation of the types | done, E4 |
 | R6 | Runs on a Linux server for the network | built and run on Ubuntu with an AMD chip, E9, E10; the services there: P1 |
@@ -76,13 +91,15 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 | `src/Web.cpp`, `src/main.cpp` | requests and rights; start-up |
 | `src/Queue.cpp` | the line, the child processes, progress and time estimates |
 | `src/Draw.cpp` | pictures from words: models, their line, the switch and its test |
+| `src/Keeper.cpp` | the picture model that stays in memory |
+| `splitter/` | the program that cuts a model into pieces |
 | `src/Weights.cpp` | the AI model's files, types and links |
 | `src/Library.cpp`, `src/Mesh.cpp` | finished models; STL, GLB, size, base, checks, thumbnails |
 | `engine/` | the finishing program: closing, solid remesh, simplifying |
 | `web/` | the page and the WebGL viewer, compiled into the program |
 | `tests/` | checks, and `fake-engine.sh`, a stand-in for the engine |
 | `install_linux.sh`, `deploy/`, `tools/get-models.sh` | Linux installer; its service and guide; weights |
-| `external/` | trellis.cpp, stable-diffusion.cpp and INIx |
+| `external/` | trellis.cpp, stable-diffusion.cpp, Manifold and INIx |
 
 ## 3. Evidence
 
@@ -109,6 +126,12 @@ E1 to E8 on macOS, Apple M2, 16 GB; all 2026-12-24.
 | E17 | Direct3D-V3 at 1024 with the doll of E15, same coarse shape and seed | 36 min 41 s on top of TRELLIS.2's shape, against 10 min 49 s at 512. Skin smooth instead of streaked, separate strands of hair, seams, eyelets and lashes clean; one piece, no open edge, at 500,000 and 1,000,000 triangles. The engine's limit of 20,000 blocks was reached (19,739), so the doll was shrunk in the grid: less than the full 1024. |
 | E18 | The pen drawing of E16 turned "into a grey resin statue", 832x1216, seed 7, on the machine of E14 (Vulkan) | FLUX.2 klein 1 min 56 s, 5.9 GB; Qwen-Image 2.1 Turbo 4 min 37 s; FLUX.3 klein 9 min 31 s, 7.2 GB; Qwen-Image 2.1 with 20 steps 19 min 48 s, 14.9 GB of the 16 set aside. All four keep pose, sword, tail and the emblem on the shield, with none of the noise reported for another built-in AMD chip. Turbo is nearest to the drawing; FLUX.2 leaves out pattern and scales; FLUX.3 adds the most texture, and a base nobody asked for; Qwen-Image softens scales and changed a boot. One picture, one seed. Turning Turbo on, by the server with the real files: 15 s, every step shown. |
 | E19 | Drawing to picture to STL, all sent to the server's API: Turbo's picture of E18, then Direct3D-V3, 512, f16, seed 1, 500,000 triangles | 4 min 37 s and 13 min 41 s. One piece, watertight, no bad edges, 33 cm3 at 100 mm. Whole figure without the slab of E16, sword, tail and, for the first time, the emblem in relief. Best way found for a flat drawing: a grey statue first, then 3D. |
+| E20 | Pieces, 100 mm models: the dragon of E19 (491,646 triangles) with a Turbo map at 6, 10 and 16, the doll of E17 at 10, two older models by shape alone | 6, 10 and 16 pieces as asked; doll: hair in one, face, scarf, jacket, bag, trousers, base. Pieces cut into each other by at most 0.43 mm3 while sliding out, seated pins by 0.000. 95 to 98% of the volume is in the pieces, the rest holes and room. 20 to 40 s for the cut, 2.5 to 5 min for the map. A second figure standing beside the first is cut on its own. Before shells inside shells were joined first, one model lost 18% of its volume. By shape alone long hair is cut in several pieces |
+| E21 | Turbo kept by `sd-server` on the machine of E14 | 11.9 GB held, 13.1 at most with 512x512. 4 steps: first picture 29.9 s, second 22.9, nothing loaded again. A full 832x1216 picture took 188 s through the page, against 195 before: drawing takes nearly all of it, so staying in memory saves the 3 to 8 s of loading, more when Linux no longer has the files in its cache |
+| E22 | A picture drawn from words, made into a model in pieces through the live page | Before `settleAlpha`: a wall as large as the picture behind a 43 mm figure. After: 36 x 35 x 100 mm, one body, watertight. 582 s in all: model 277, painting the parts 296, cutting 9. The subject step on six pictures (`--subject`): dog, knight and dragon whole; a sheet with a large doll and three small ones: only the large one kept. |
+| E23 | The knight (190,772 triangles), the doll of E17 and the dragon of E19 with the legend of D26, `--verify on` | Knight: helmet, upper body with arms, legs, cape, shield, sword, stand; 5 of 7 pinned or the body itself, shield and sword glued (too thin for a pin at 100 mm). Doll: hair, face, jacket with arms, trousers, bag, stand, all pinned. Dragon knight of E19: head, upper body with arms, belt, legs, tail, shield, sword; only the sword glued. 95.7 % of the volume; pieces touch by at most 0.30 mm3 while sliding out. Seated pins press on nothing, and pulled 0.6 mm every clicking pin meets the neck of its hole. |
+| E24 | A whole run live with all of it, from the picture of E22, beside a second model | 853 s: subject 40, model about 500 (two shared the chip), pieces 308. 7 whole parts: helmet, upper body, legs, cape, shield, sword, stand; 3 with pins, cape, shield and sword to be glued. |
+| E25 | Each part drawn apart instead ("use the image generator to create image in a separate and coherent way"): one picture of the knight as a kit of five parts, then one model of it | The picture is coherent, but the arms are in another pose and nothing in it fits together. In 3D the parts run into each other, one body of 153 cm3, and the detail is gone, since five things share the resolution of one. Cutting the finished model stays (D26). |
 
 ## 4. Open
 
@@ -124,4 +147,5 @@ E1 to E8 on macOS, Apple M2, 16 GB; all 2026-12-24.
 | P8 | The three types were compared on one picture only, f16 not with color, above 512 or several at once. The sizes in `src/Weights.cpp` are those published on 2026-12-24. |
 | P9 | Direct3D-V3 and Pixal3D ran from the command line only, at 512 (E15, E16), Direct3D-V3 also at 1024 (E17); Direct3D-V3 also went through the server at 512 (E19), Pixal3D not yet. The shares of the progress bar for Direct3D-V3 are estimates. |
 | P10 | Why the 680M read system memory at 5 GB/s before the restart (E13, E14). Suspected: the driver's reset of the chip on 25 December. Not proven. If steps become slow again, look for `GPU reset` in `journalctl -k` and restart. Open: whether 16 GB set aside is needed at all, or a smaller share would leave Linux more. |
+| P12 | No piece has been printed yet: how firmly the pins snap, and whether 0.12 mm of room suits the printer, is not known. The snap test is there to find out. |
 | P11 | The installer with the picture models ran with stand-ins only. On this computer the same `make painter` and downloads were run by hand. |

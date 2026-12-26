@@ -9,6 +9,8 @@
 //   meshkiln-finish IN.ply OUT.glb --res N [--faces N] [--band N] [--remesh on|off]
 //                   [--solid on|off] [--smooth N] [--drop F] [--threads N]
 //
+//   meshkiln-finish --subject ...   cuts the main subject out of pictures, see subject.h
+//
 // C++17 because the engine's headers are; the server itself is strict C++11.
 #include <algorithm>
 #include <cstdint>
@@ -23,6 +25,7 @@
 #include "mesh_io.h"
 #include "remesh_dc.h"
 #include "solid.h"
+#include "subject.h"
 #include "tri_bvh.h"
 #include "uv_bake.h"
 
@@ -42,6 +45,7 @@ static bool isClosed(const std::vector<int32_t>& f) {
 }
 
 static int run(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "--subject") return subject::run(argc, argv);
     if (argc < 3) {
         std::fprintf(stderr, "usage: %s IN.ply OUT.glb --res N [--faces N] [--band N] "
                              "[--remesh on|off] [--solid on|off] [--smooth N] [--drop F] [--threads N]\n", argv[0]);

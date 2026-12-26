@@ -2,8 +2,8 @@
 // No library and no network. SPDX-License-Identifier: MIT
 (function () {
   "use strict";
-  const VS = `attribute vec3 p, n; attribute vec2 t; attribute vec3 b; uniform mat4 m; uniform mat3 r; varying vec3 vn, wn, vb; varying vec2 vt;
-    void main() { gl_Position = m * vec4(p, 1.0); vn = r * n; wn = n; vt = t; vb = b; }`;
+  const VS = `attribute vec3 p, n; attribute vec2 t; attribute vec3 b; uniform mat4 m; uniform mat3 r; uniform vec3 off; varying vec3 vn, wn, vb; varying vec2 vt;
+    void main() { gl_Position = m * vec4(p + off, 1.0); vn = r * n; wn = n; vt = t; vb = b; }`;
   const FS = `#extension GL_OES_standard_derivatives : enable
     precision highp float; varying vec3 vn, wn, vb; varying vec2 vt; uniform vec3 clay, mark, wire; uniform sampler2D tex; uniform int mode;
     void main() {
@@ -21,12 +21,19 @@
 
   const mul = (a, b) => { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) o[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k]; return o; };
 
-  function readStl(buf) {
+  // One colour for each piece of a cut model, the same here and in the list under it.
+  const PIECES = ["#a9adb5", "#e0503f", "#3f86e0", "#45b26b", "#e9b13c", "#9a62d8", "#38b8b8", "#ee7fb0", "#a8743e", "#93c13e", "#5b62d6", "#f08a3c", "#6fc7ee", "#b5476f", "#5d8a6a", "#d8cf7a"];
+  const rgb = c => [1, 3, 5].map(i => Math.pow(parseInt(c.substr(i, 2), 16) / 255, 2.2));
+
+  function readStl(buf, pieces) {
     const d = new DataView(buf), n = buf.byteLength >= 84 ? d.getUint32(80, true) : 0;
     if (buf.byteLength === 84 + n * 50) {
       const pos = new Float32Array(n * 9), src = new Uint8Array(buf), dst = new Uint8Array(pos.buffer);
       for (let i = 0; i < n; i++) dst.set(src.subarray(96 + i * 50, 132 + i * 50), i * 36);
-      return { pos };
+      if (!pieces) return { pos };
+      const groups = [];   // the attribute of a face is the number of its piece; the faces of one follow each other
+      for (let i = 0; i < n; i++) { const k = d.getUint16(132 + i * 50, true), g = groups[groups.length - 1]; if (g && g.n === k) g.count += 3; else groups.push({ n: k, first: i * 3, count: 3 }); }
+      return { pos, groups };
     }
     const text = new TextDecoder().decode(buf), out = [], re = /vertex\s+(\S+)\s+(\S+)\s+(\S+)/g;
     for (let m; (m = re.exec(text));) out.push(+m[1], +m[2], +m[3]);
@@ -70,6 +77,59 @@
     return out;
   }
 
+  // Where a print would need support: a straight line down from each steep underside to the bed, or to the part
+  // of the model it lands on. One line for each square of a grid, through the lowest underside in it, so that
+  // a tip narrower than the grid is found too. Only for looking at; nothing of it is in the STL.
+  function supports(pos, size) {
+    const step = Math.max(2, Math.hypot(...size) / 40), nx = Math.ceil(size[0] / step) + 1, ny = Math.ceil(size[1] / step) + 1, x0 = -nx * step / 2, y0 = -ny * step / 2;
+    const low = new Float32Array(nx * ny).fill(1e9), sx = new Float32Array(nx * ny), sy = new Float32Array(nx * ny), hits = new Map(), out = [];
+    const cell = (v, o, n) => Math.max(0, Math.min(n - 1, Math.floor((v - o) / step)));
+    const steep = i => { const ux = pos[i + 3] - pos[i], uy = pos[i + 4] - pos[i + 1], uz = pos[i + 5] - pos[i + 2], vx = pos[i + 6] - pos[i], vy = pos[i + 7] - pos[i + 1], vz = pos[i + 8] - pos[i + 2], a = uy * vz - uz * vy, b = uz * vx - ux * vz, c = ux * vy - uy * vx; return -c > 0.72 * Math.hypot(a, b, c); };
+    for (let i = 0; i < pos.length; i += 9) {
+      const z = (pos[i + 2] + pos[i + 5] + pos[i + 8]) / 3;
+      if (z < 0.4 || !steep(i)) continue;
+      const x = (pos[i] + pos[i + 3] + pos[i + 6]) / 3, y = (pos[i + 1] + pos[i + 4] + pos[i + 7]) / 3, k = cell(y, y0, ny) * nx + cell(x, x0, nx);
+      if (z < low[k]) { low[k] = z; sx[k] = x; sy[k] = y; }
+    }
+    for (let i = 0; i < pos.length; i += 9) {
+      const ax = pos[i], ay = pos[i + 1], bx = pos[i + 3], by = pos[i + 4], cx = pos[i + 6], cy = pos[i + 7], area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
+      if (!area) continue;
+      const X = cell(Math.max(ax, bx, cx), x0, nx), Y = cell(Math.max(ay, by, cy), y0, ny);
+      for (let y = cell(Math.min(ay, by, cy), y0, ny); y <= Y; y++) for (let x = cell(Math.min(ax, bx, cx), x0, nx); x <= X; x++) {
+        const k = y * nx + x, px = sx[k], py = sy[k];
+        if (low[k] > 1e8) continue;
+        const u = ((bx - px) * (cy - py) - (cx - px) * (by - py)) / area, v = ((cx - px) * (ay - py) - (ax - px) * (cy - py)) / area;
+        if (u < 0 || v < 0 || u + v > 1) continue;
+        if (!hits.has(k)) hits.set(k, []);
+        hits.get(k).push([u * pos[i + 2] + v * pos[i + 5] + (1 - u - v) * pos[i + 8], area > 0, area < 0 && steep(i)]);
+      }
+    }
+    for (const [k, h] of hits) {
+      h.sort((a, b) => a[0] - b[0]);
+      h.forEach((t, i) => {
+        if (!t[2]) return;
+        const under = h.slice(0, i).reverse().find(q => q[1]), to = under ? under[0] : 0;
+        if (t[0] - to > 1) out.push({ x: sx[k], y: sy[k], from: t[0], to, own: !!under });
+      });
+    }
+    return { list: out, step };
+  }
+  // Six-sided arrows, down from each underside.
+  function arrows(list, step) {
+    const p = [], n = [], ring = [0, 1, 2, 3, 4, 5, 6].map(i => [Math.cos(i * Math.PI / 3), Math.sin(i * Math.PI / 3)]);
+    for (const a of list) {
+      const head = Math.min((a.from - a.to) * 0.5, step * 0.95), r = step * 0.13, w = Math.min(step * 0.36, head * 0.6), z = a.to + head;
+      const at = (c, k, h) => [a.x + c[0] * k, a.y + c[1] * k, h], put = (v, m) => { p.push(...v); n.push(...m); };
+      for (let i = 0; i < 6; i++) {
+        const c = ring[i], d = ring[i + 1], m = [(c[0] + d[0]) / 1.732, (c[1] + d[1]) / 1.732, 0], down = [0, 0, 1], tip = [a.x, a.y, a.to], s = [m[0] * 0.94, m[1] * 0.94, -0.34];
+        for (const v of [at(c, r, z), at(d, r, z), at(d, r, a.from), at(c, r, z), at(d, r, a.from), at(c, r, a.from)]) put(v, m);
+        for (const v of [at(c, w, z), at(d, w, z), [a.x, a.y, z]]) put(v, down);
+        for (const v of [tip, at(d, w, z), at(c, w, z)]) put(v, s);
+      }
+    }
+    return { p: new Float32Array(p), n: new Float32Array(n), count: p.length / 3 };
+  }
+
   class Viewer {
     constructor(box) {
       this.canvas = document.createElement("canvas");
@@ -79,7 +139,7 @@
       const gl = this.gl = this.canvas.getContext("webgl", { antialias: true });
       if (!gl) throw new Error("This browser has WebGL turned off, so models cannot be shown. Downloads still work.");
       gl.getExtension("OES_standard_derivatives");
-      this.main = this.program(VS, FS, ["p", "n", "t", "b"], ["m", "r", "clay", "mark", "wire", "tex", "mode"]);
+      this.main = this.program(VS, FS, ["p", "n", "t", "b"], ["m", "r", "off", "clay", "mark", "wire", "tex", "mode"]);
       this.flat = this.program(LVS, LFS, ["p"], ["m", "c"]);
       this.mode = 0; this.bed = [256, 256, 256]; this.size = [0, 0, 0]; this.count = 0; this.grid = null; this.colors = {};
       this.look("home");
@@ -102,10 +162,12 @@
       const k = size ? size[2] / (hi[2] - lo[2]) : 1, off = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]];
       for (let i = 0; i < pos.length; i++) pos[i] = (pos[i] - off[i % 3]) * k;
       range();
+      const had = this.count;
       this.clear();
       const bary = new Uint8Array(pos.length);
       for (let i = 0; i < bary.length; i += 9) bary[i] = bary[i + 4] = bary[i + 8] = 255;
-      this.count = pos.length / 3;
+      this.count = pos.length / 3; this.groups = mesh.groups || null; this.apart = 0; this.only = 0;
+      this.pos = mesh.groups ? null : pos;
       this.buf = { p: this.buffer(pos), n: this.buffer(normals(pos)), b: this.buffer(bary), t: mesh.tex ? this.buffer(mesh.tex) : null };
       if (mesh.image) {
         this.tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, this.tex);
@@ -114,9 +176,16 @@
       }
       this.size = hi.map((h, i) => h - lo[i]);
       this.makeGrid();
-      if (keep) this.draw(); else this.look("home");
+      if (keep && had) this.draw(); else this.look("home");
     }
-    clear() { const gl = this.gl; if (this.buf) Object.values(this.buf).forEach(b => b && gl.deleteBuffer(b)); if (this.tex) gl.deleteTexture(this.tex); this.buf = this.tex = null; this.count = 0; this.draw(); }
+    clear() { const gl = this.gl; if (this.buf) Object.values(this.buf).forEach(b => b && gl.deleteBuffer(b)); if (this.tex) gl.deleteTexture(this.tex); this.buf = this.tex = null; this.count = 0; this.pos = null; if (this.props) { for (const a of this.props.sets) { gl.deleteBuffer(a.p); gl.deleteBuffer(a.n); } this.props = null; } this.draw(); }
+    // The virtual supports, made when they are first asked for: how many lines go to the bed and how many to the model.
+    prop() {
+      if (this.props || !this.pos) return this.props;
+      const { list, step } = supports(this.pos, this.size), kinds = [list.filter(a => !a.own), list.filter(a => a.own)];
+      this.props = { bed: kinds[0].length, own: kinds[1].length, sets: kinds.map(l => { const a = arrows(l, step); return { p: this.buffer(a.p), n: this.buffer(a.n), count: a.count }; }) };
+      return this.props;
+    }
     makeGrid() {
       const [x, y] = this.bed.map(v => v / 2), v = [];
       for (let a = 0; a <= x; a += 10) for (const s of [a, -a]) v.push(s, -y, 0, s, y, 0);
@@ -144,9 +213,10 @@
       const cy = Math.cos(this.yaw), sy = Math.sin(this.yaw), cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
       const x = [cy, sy, 0], z = [sy * cp, -cy * cp, sp], y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
       this.axes = { x, y };
-      const eye = this.at.map((v, i) => v + z[i] * this.dist), dot = a => -(a[0] * eye[0] + a[1] * eye[1] + a[2] * eye[2]);
+      const back = this.dist * (1 + 1.5 * (this.apart || 0));   // further away as the pieces come apart
+      const eye = this.at.map((v, i) => v + z[i] * back), dot = a => -(a[0] * eye[0] + a[1] * eye[1] + a[2] * eye[2]);
       const view = new Float32Array([x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, dot(x), dot(y), dot(z), 1]);
-      const span = Math.hypot(...this.size) + Math.hypot(this.bed[0], this.bed[1]), near = Math.max(this.dist / 200, this.dist - span), far = this.dist + span, f = 1 / Math.tan(0.31) / Math.max(1, h / w), a = w / h;
+      const span = Math.hypot(...this.size) + Math.hypot(this.bed[0], this.bed[1]), near = Math.max(back / 200, back - span), far = back + span, f = 1 / Math.tan(0.31) / Math.max(1, h / w), a = w / h;
       const proj = new Float32Array([f / a, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) / (near - far), -1, 0, 0, 2 * far * near / (near - far), 0]), m = mul(proj, view);
       const bind = (i, b, n, type, norm) => { if (!b) { gl.disableVertexAttribArray(i); gl.vertexAttrib3f(i, 0, 0, 0); return; } gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, type || gl.FLOAT, !!norm, 0, 0); };
       const g = this.main, col = this.colors;
@@ -154,7 +224,18 @@
       gl.uniform3fv(g.u.clay, col.clay || [.62, .59, .56]); gl.uniform3fv(g.u.mark, col.mark || [.9, .18, .06]); gl.uniform3fv(g.u.wire, col.wire || [.05, .05, .06]); gl.uniform1i(g.u.mode, this.mode === 3 && !this.tex ? 0 : this.mode);
       if (this.tex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.tex); gl.uniform1i(g.u.tex, 0); }
       bind(0, this.buf.p, 3); bind(1, this.buf.n, 3); bind(2, this.buf.t, 2); bind(3, this.buf.b, 3, gl.UNSIGNED_BYTE, true);
-      gl.drawArrays(gl.TRIANGLES, 0, this.count);
+      const still = [0, 0, 0], reach = Math.max(...this.size) * 0.45 * (this.apart || 0);
+      gl.uniform3fv(g.u.off, still);
+      if (!this.groups) gl.drawArrays(gl.TRIANGLES, 0, this.count);
+      else for (const s of this.groups) {
+        const away = (this.away || {})[s.n] || still, c = PIECES[(s.n - 1) % PIECES.length];
+        gl.uniform3fv(g.u.off, away.map(v => v * reach)); gl.uniform3fv(g.u.clay, this.only && this.only !== s.n ? [.3, .3, .32] : rgb(c));
+        gl.drawArrays(gl.TRIANGLES, s.first, s.count);
+      }
+      if (this.mode === 2 && this.prop()) {
+        gl.uniform1i(g.u.mode, 0);
+        this.props.sets.forEach((a, i) => { if (!a.count) return; bind(0, a.p, 3); bind(1, a.n, 3); bind(2, null); bind(3, null); gl.uniform3fv(g.u.clay, i ? [.08, .42, .95] : [1, .42, .08]); gl.drawArrays(gl.TRIANGLES, 0, a.count); });
+      }
       for (let i = 1; i < 4; i++) gl.disableVertexAttribArray(i);
       gl.useProgram(this.flat.p); gl.uniformMatrix4fv(this.flat.u.m, false, m); bind(0, this.grid, 3);
       gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
@@ -181,5 +262,5 @@
       c.addEventListener("keydown", e => { const k = { ArrowLeft: [-20, 0], ArrowRight: [20, 0], ArrowUp: [0, -20], ArrowDown: [0, 20] }[e.key]; if (k) this.turn(...k); else if (e.key === "+" || e.key === "=") this.zoom(.85); else if (e.key === "-") this.zoom(1.18); else return; e.preventDefault(); });
     }
   }
-  window.MeshView = { Viewer, readStl, readGlb };
+  window.MeshView = { supports, Viewer, PIECES, readStl, readGlb };
 })();

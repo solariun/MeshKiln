@@ -4,7 +4,8 @@
 # ----------------------------------------------------------------------------
 #  make            bin/meshkiln, the web server (C++11)
 #  make engine     build/engine/trellis-cli and meshkiln-finish (needs CMake)
-#  make painter    build/painter/bin/sd-cli, which draws pictures from words (needs CMake)
+#  make painter    build/painter/bin/sd-cli and sd-server, which draw pictures from words (needs CMake)
+#  make splitter   build/splitter/meshkiln-split, which cuts a model into pieces (needs CMake)
 #  make models     downloads the weights: WEIGHTS=q8 (default, 9 GB), q4 or f16
 #  make run        the server, with ./meshkiln.ini
 #  make test       every tests/test_*.cpp
@@ -64,7 +65,11 @@ engine:
 # Its own ggml is newer than the engine's, so it is built apart. No web server, video or TLS.
 painter:
 	$(CMAKE) -S $(PAINTER) -B build/painter -DCMAKE_BUILD_TYPE=Release -DSD_WEBP=OFF -DSD_WEBM=OFF -DSD_OPENSSL=OFF -DSD_SERVER_BUILD_FRONTEND=OFF $(if $(filter Darwin,$(shell uname -s)),-DSD_METAL=ON) $(PAINTER_FLAGS)
-	$(CMAKE) --build build/painter --target sd-cli -j $(JOBS)
+	$(CMAKE) --build build/painter --target sd-cli sd-server -j $(JOBS)
+# Cuts a model into pieces that snap together. C++17, like the library it uses.
+splitter:
+	$(CMAKE) -S splitter -B build/splitter -DCMAKE_BUILD_TYPE=Release
+	$(CMAKE) --build build/splitter --target meshkiln-split -j $(JOBS)
 models:
 	sh tools/get-models.sh $(WEIGHTS) models
 run: bin/meshkiln
@@ -77,5 +82,5 @@ install: bin/meshkiln
 clean:   # the engine takes minutes to build: `rm -rf build/engine` when you mean it
 	rm -rf bin build/obj build/gen build/test_*
 
-.PHONY: all engine painter models run test install clean
+.PHONY: all engine painter splitter models run test install clean
 -include $(wildcard build/obj/*.d)

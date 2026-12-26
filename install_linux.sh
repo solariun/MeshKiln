@@ -257,7 +257,7 @@ elif { [ "$CLONE" = 1 ] || [ "$UPDATE" = 1 ]; } && [ -z "${MESHKILN_UPDATED:-}" 
 fi
 cd "$DIR"
 if [ -e .git ]; then git submodule update --init --recursive; fi
-[ -f external/INIx/Makefile ] && [ -f external/trellis.cpp/CMakeLists.txt ] && { [ "$PAINTER" = 0 ] || [ -f external/stable-diffusion.cpp/CMakeLists.txt ]; } || die "the submodules are missing. Clone with: git clone --recursive $REPO"
+[ -f external/INIx/Makefile ] && [ -f external/trellis.cpp/CMakeLists.txt ] && [ -f external/manifold/CMakeLists.txt ] && { [ "$PAINTER" = 0 ] || [ -f external/stable-diffusion.cpp/CMakeLists.txt ]; } || die "the submodules are missing. Clone with: git clone --recursive $REPO"
 
 NEED=4   # and for each type, its share of files that are not here
 for k in $KINDS; do
@@ -285,6 +285,8 @@ say "Building the server"
 make UPDATE=0 -j"$JOBS" all
 say "Building the engine for $BACKEND (this takes a while)"
 make UPDATE=0 engine JOBS="$JOBS" ENGINE_FLAGS="$FLAGS"
+say "Building the program that cuts models into pieces"
+make UPDATE=0 splitter JOBS="$JOBS"
 if [ "$PAINTER" = 1 ]; then
   say "Building the program that draws pictures for $BACKEND (this takes a while)"
   make UPDATE=0 painter JOBS="$JOBS" PAINTER_FLAGS="$PAINT_FLAGS"

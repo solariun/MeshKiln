@@ -340,6 +340,24 @@ bool loadTexture(const std::string& path, Texture& t) {
     return true;
 }
 
+bool settleAlpha(const std::string& path) {
+    int w = 0, h = 0;
+    unsigned char* p = pictureLoad(path.c_str(), w, h);
+    if (!p) return false;
+    const size_t n = (size_t)w * h;
+    size_t some = 0, clear = 0;
+    for (size_t i = 0; i < n; ++i) { some += p[4 * i + 3] < 255; clear += p[4 * i + 3] < 26; }
+    const bool change = some > 0 && clear * 50 < n;   // a cut-out leaves far more than 2% empty
+    if (change) for (size_t i = 0; i < n; ++i) {
+        const int a = p[4 * i + 3];
+        for (int c = 0; c < 3; ++c) p[4 * i + c] = (unsigned char)((p[4 * i + c] * a + 255 * (255 - a) + 127) / 255);
+        p[4 * i + 3] = 255;
+    }
+    const bool good = change && pictureWritePng((path + ".new").c_str(), w, h, p) && std::rename((path + ".new").c_str(), path.c_str()) == 0;
+    pictureFree(p);
+    return good;
+}
+
 bool pictureInfo(const std::string& d, std::string& ext, int& w, int& h) {
     if (d.size() > 8 && std::memcmp(d.data(), "\x89PNG\r\n\x1a\n", 8) == 0) ext = "png";
     else if (d.size() > 3 && (unsigned char)d[0] == 0xFF && (unsigned char)d[1] == 0xD8) ext = "jpg";

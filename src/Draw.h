@@ -1,6 +1,7 @@
 // MeshKiln - pictures from words, and new ones from other pictures and words. One at a time,
 // between the 3D models: both need the whole graphics chip. SPDX-License-Identifier: MIT
 #pragma once
+#include "Keeper.h"
 #include "Queue.h"
 
 namespace mk {
@@ -16,12 +17,20 @@ public:
                     const std::vector<Picture>& from, std::string& err);
     // {now, model, state: {...}, models: [...], items: [...]}; the items are those of `owner` only.
     Json list(const std::string& owner);
-    bool remove(const std::string& id, const std::string& owner, std::string& err);   // also stops it
+    bool remove(const std::string& id, const std::string& owner, std::string& err, bool forget = false);   // stops a running one, which stays on the list unless forgotten
     std::string file(const std::string& id) const;                                     // the PNG, or empty
     // Turns another model on, then loads it and draws a small test, told step by step in state.
     bool use(const std::string& model, std::string& err);
+    // One flat colour for each part of a grey model seen from four sides. The caller has the chip.
+    std::string colorParts(const std::string& sheet, bool small, const std::string& out, const std::string& log,
+                           const std::function<bool()>& halted, const std::function<void(double)>& tell) const;
     std::vector<std::string> command(const std::string& model, const std::string& prompt, int w, int h, int steps, long long seed,
                                      const std::vector<std::string>& from, const std::string& out) const;
+
+    void clear() { keeper_.stop(); }   // out of the chip's memory, for a 3D model
+    // The program that stays, and what it is asked for.
+    std::vector<std::string> serverCommand(const std::string& model) const;
+    static Json request(const std::string& model, const std::string& prompt, int w, int h, int steps, long long seed, const std::vector<std::string>& from);
 
 private:
     struct Item {
@@ -29,14 +38,19 @@ private:
         std::vector<std::string> from;
         long long seed, created, started, finished;
         double progress;
-        bool cancel;
-        Item() : seed(0), created(0), started(0), finished(0), progress(0), cancel(false) {}
+        bool cancel, forget;
+        Item() : seed(0), created(0), started(0), finished(0), progress(0), cancel(false), forget(false) {}
     };
     typedef std::list<Item> Items;
     void load();
     void save(const Item& i) const;
     void loop();
     void paint(Item i);
+    // Draws, with the model kept in memory if that is wanted and possible. The caller has the chip.
+    std::string make(const std::string& model, const std::string& prompt, int w, int h, int steps, long long seed, const std::vector<std::string>& from,
+                     const std::string& out, const std::string& log, const std::function<bool()>& halted, const std::function<void(int, double)>& tell) const;
+    bool keeps(const std::string& model) const;
+    void warm();   // loads the model again while nothing else wants the chip
     void test(const std::string& model);
     std::string run(const std::vector<std::string>& argv, const std::string& log, const std::function<bool()>& halted,
                     const std::function<void(int, double)>& tell) const;   // the fault in words, or empty
@@ -46,6 +60,9 @@ private:
     Settings& settings_;
     Queue& queue_;
     std::string work_;
+    mutable Keeper keeper_;
+    mutable std::mutex unfit_;
+    mutable std::string cannot_;   // the model that could not be kept; it is loaded for each picture instead
     mutable std::mutex m_;
     std::condition_variable cv_;
     Items items_;

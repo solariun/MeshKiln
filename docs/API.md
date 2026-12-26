@@ -17,6 +17,7 @@ curl -H "X-Browser: my-secret-1234" -F front=@cat.png -F name=Cat -F shape.steps
 | Request | |
 |---|---|
 | `POST /api/jobs` | Form fields: `front` (PNG or JPEG, required), `right`, `back`, `left`, `name`, `by`, and any `section.name` marked "per request" in `src/Params.cpp`. Answers 202 `{"id"}`. 413 or 415 not a usable picture, 422 a wrong value, a full queue, or several sides for an AI model that uses only the front, 503 the engine or weights are missing |
+| `GET /api/jobs/ID/picture` | The front picture of a request not finished yet, for its sender |
 | `GET /api/jobs` | The whole queue, below |
 | `DELETE /api/jobs/ID` | Cancel, stop or clear. Yours, or with the settings right |
 | `POST /api/jobs/ID/first` | Make it next. Needs the settings right |
@@ -40,10 +41,10 @@ curl -H "X-Browser: my-secret-1234" -F picture=@cat.png -F "prompt=The same cat 
 | `POST /api/pictures` | Form fields: `prompt` (required), `shape` (`portrait`, `square`, `landscape`), `seed`, and `picture` up to four times. Answers 202 `{"id"}` |
 | `GET /api/pictures` | `items`: only those sent with your `X-Browser`, with `state, stage, progress, ahead, error`. `models`: the picture models, which are `ready` and `used`. `state`: below |
 | `GET /api/pictures/ID/png` | The picture. Whoever has the address can see it |
-| `DELETE /api/pictures/ID` | Stop or delete yours |
+| `DELETE /api/pictures/ID` | Stop or delete yours. A stopped one stays on the list; `?forget` takes it off too. The same for `DELETE /api/jobs/ID` |
 | `POST /api/pictures/model` | `{"use": "flux2"}` turns another model on (`qwen`, `turbo`, `flux2`, `flux3`), loads it and draws a small test. Needs the settings right |
 
-`state` follows that change: `changing`, `online` or `failed` with `error`, `progress` (0 to 1), `since` and
+`loaded` says whether the model in use is in memory now. `state` follows that change: `changing`, `online` or `failed` with `error`, `progress` (0 to 1), `since` and
 `ended`, and `steps`, each with `label` and `state` (`done`, `now`, `todo`, `failed`).
 
 ## Finished models
@@ -52,9 +53,12 @@ curl -H "X-Browser: my-secret-1234" -F picture=@cat.png -F "prompt=The same cat 
 |---|---|
 | `GET /api/models?q=&filter=&sort=&page=&per=` | `filter`: `color`, `plain`, `tight`. `sort`: `new`, `name`, `size`. Answers `items, total, page, pages` |
 | `POST /api/models?name=NAME` | Add an STL; the body is the file |
-| `GET /api/models/ID` | Title, size in mm, volume in cm3, triangles, pieces, `watertight`, and the settings it was made with |
+| `GET /api/models/ID` | Title, size in mm, volume in cm3, triangles, separate shells, `watertight`, `parts` (its pieces and pins) or `parts_error`, and the settings it was made with |
 | `GET /api/models/ID/stl`, `/obj`, `/glb`, `/thumb`, `/source` | Files. `?download` names the file; `?v=VERSION` lets browsers keep it |
-| `POST /api/models/ID/print` | `{"print.size": "50", "print.base": "round"}` writes the STL again without the engine |
+| `POST /api/models/ID/print` | `{"print.size": "50", "print.base": "round"}` writes the STL again without the engine. A model in pieces is cut again; `cutting` is that request |
+| `POST /api/models/ID/cut` | `{"parts.cut": "few"}` (`normal`, `many`), also `parts.paint` and `parts.fit`: cuts it into pieces, as a request in the queue. Answers 202 `{"id"}` |
+| `GET /api/models/ID/parts` | The pieces as a ZIP, with the pins and a list of what goes where |
+| `GET /api/models/ID/part?n=2`, `/assembled` | One piece as an STL (`n=0`: the pins, `n=100`: the snap test); all in place, the piece's number in each triangle's attribute |
 | `POST /api/models/ID/rename` | `{"title": "New name"}` |
 | `DELETE /api/models/ID` | Moves it to `.trash` in the finished models folder |
 

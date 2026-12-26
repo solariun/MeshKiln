@@ -100,6 +100,7 @@ Response Web::info(const Request& r) const {
         blocked.set(others[m], f);
     }
     j.set("model_faults", blocked);
+    j.set("splitter", access(text(v, "parts.program").c_str(), X_OK) == 0);
     j.set("neural_background", exists(dir + "birefnet.gguf"));
     j.set("password", !text(v, "access.password").empty()).set("admin", admin(r)).set("anyone_deletes", on(v, "access.anyone_deletes"));
     j.set("upload_mb", integer(v, "server.upload_mb")).set("free_gb", (double)(freeBytes(text(v, "folders.converted")) >> 20) / 1024);
@@ -147,6 +148,8 @@ Response Web::jobs(const Request& r) {
             return Response::error(503, "Detail above 512 needs shape_flow_1024.gguf. On the server, run: make models");
         if (v.count("texture.enabled") && v["texture.enabled"] == "on" && !exists(dir + "tex_dec.gguf"))
             return Response::error(503, "Color needs tex_dec.gguf and tex_flow_512.gguf. On the server, run: make models");
+        if ((v.count("parts.cut") ? v["parts.cut"] : settings_.get("parts.cut")) != "off" && access(settings_.get("parts.program").c_str(), X_OK) != 0)
+            return Response::error(503, "Cutting into pieces needs its program. On the server, run: make splitter");
         const char* const about[] = {"shape.model", "shape.resolution", "texture.enabled"};
         std::string will[3];   // what this request asks for, or the server's default
         for (int i = 0; i < 3; ++i) will[i] = v.count(about[i]) ? v[about[i]] : settings_.get(about[i]);
@@ -157,10 +160,17 @@ Response Web::jobs(const Request& r) {
         Json j = Json::object();
         return Response::json(j.set("id", id), 202);
     }
-    if (r.method == "DELETE" && kind.empty()) return queue_.cancel(id, owner, !settings_.get("access.password").empty() ? admin(r) : r.local(), err) ? done() : Response::error(403, err);
+    if (r.method == "DELETE" && kind.empty()) return queue_.cancel(id, owner, !settings_.get("access.password").empty() ? admin(r) : r.local(), err, r.query.count("forget") > 0) ? done() : Response::error(403, err);
     if (r.method == "POST" && kind == "first") {
         if (!(settings_.get("access.password").empty() ? r.local() : admin(r))) return Response::error(403, "Only the person running the server can move requests ahead.");
         return queue_.toFront(id, err) ? done() : Response::error(404, err);
+    }
+    if (r.method == "GET" && kind == "picture") {
+        Response a;
+        a.file = queue_.picture(id, owner, !settings_.get("access.password").empty() ? admin(r) : r.local());
+        if (a.file.empty()) return Response::error(404, "That picture is not here any more.");
+        a.type = inix::mimeOf(a.file);
+        return a;
     }
     if (r.method == "GET" && kind == "log") {
         Response a;
@@ -214,7 +224,7 @@ Response Web::pictures(const Request& r) {
         a.headers["Cache-Control"] = "private, max-age=31536000, immutable";
         return a;
     }
-    if (r.method == "DELETE" && kind.empty()) return draw_.remove(id, owner, err) ? done() : Response::error(404, err);
+    if (r.method == "DELETE" && kind.empty()) return draw_.remove(id, owner, err, r.query.count("forget") > 0) ? done() : Response::error(404, err);
     return Response::error(404, "There is nothing here.");
 }
 
@@ -253,6 +263,37 @@ Response Web::models(const Request& r) {
         a.headers["Content-Disposition"] = attachment(title, ".obj");
         return a;
     }
+    if (r.method == "GET" && (kind == "part" || kind == "assembled")) {   // part?n=3, n=0 for the pins
+        Response a;
+        const int n = kind == "part" ? std::max(0, std::atoi(r.param("n", "0").c_str())) : -1;
+        a.file = library_.part(id, n);
+        if (a.file.empty()) return Response::error(404, "This model has no such piece.");
+        a.type = inix::mimeOf(a.file);
+        if (r.query.count("download")) a.headers["Content-Disposition"] = attachment(title + (n == 100 ? std::string(" snap test") : n ? " " + num(n) : std::string(" pins")), ".stl");
+        if (r.query.count("v")) a.headers["Cache-Control"] = "private, max-age=31536000, immutable";
+        return a;
+    }
+    if (r.method == "GET" && kind == "parts") {
+        Response a;
+        if (!library_.partsZip(id, a.body)) return Response::error(404, "This model is not cut into pieces.");
+        a.type = "application/zip";
+        a.headers["Content-Disposition"] = attachment(title + " pieces", ".zip");
+        return a;
+    }
+    if (r.method == "POST" && kind == "cut") {   // a request in the queue, like a new model
+        Json in;
+        if (!Json::parse(r.body, in) || !in.isObject()) return Response::error(400, "Expected a JSON object.");
+        Values v;
+        for (size_t i = 0; i < in.members().size(); ++i) {
+            if (!startsWith(in.members()[i].first, "parts.")) return Response::error(422, "Only the settings of the pieces can be given here.");
+            v[in.members()[i].first] = in.members()[i].second.asText();
+        }
+        if (!v.count("parts.cut") || v["parts.cut"] == "off") v["parts.cut"] = "normal";
+        if (access(settings_.get("parts.program").c_str(), X_OK) != 0) return Response::error(503, "Cutting into pieces needs its program. On the server, run: make splitter");
+        const std::string job = queue_.add(title, "", cleanText(r.header("x-browser"), 64), v, std::vector<Picture>(), err, id);
+        Json j = Json::object();
+        return job.empty() ? Response::error(422, err) : Response::json(j.set("id", job), 202);
+    }
     if (!may) return Response::error(403, "Changing finished models is turned off on this server.");
     if (r.method == "DELETE" && kind.empty()) return library_.remove(id, err) ? done() : Response::error(500, err);
     if (r.method == "POST" && (kind == "rename" || kind == "print")) {
@@ -261,7 +302,15 @@ Response Web::models(const Request& r) {
         if (kind == "rename") return library_.rename(id, cleanText(in.get("title").asString(), 80), err) ? done(library_.info(id)) : Response::error(422, err);
         Values v;
         for (size_t i = 0; i < in.members().size(); ++i) v[in.members()[i].first] = in.members()[i].second.asText();
-        return library_.resize(id, v, err) ? done(library_.info(id)) : Response::error(422, err);
+        if (!library_.resize(id, v, err)) return Response::error(422, err);
+        Json now = library_.info(id);
+        if (info.get("parts").isObject()) {   // the pins have their size in mm, so the pieces are cut anew
+            Values c;
+            const std::vector<Json::Member>& old = info.get("params").members();
+            for (size_t i = 0; i < old.size(); ++i) if (startsWith(old[i].first, "parts.")) c[old[i].first] = old[i].second.asString();
+            now.set("cutting", queue_.add(title, "", cleanText(r.header("x-browser"), 64), c, std::vector<Picture>(), err, id));
+        }
+        return done(now);
     }
     return Response::error(404, "There is nothing here.");
 }

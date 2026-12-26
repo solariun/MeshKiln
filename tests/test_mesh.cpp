@@ -7,6 +7,7 @@
 #include <cstring>
 #include <unistd.h>
 #include "Mesh.h"
+#include "Stb.h"
 #include "Util.h"
 using namespace mk;
 
@@ -101,6 +102,16 @@ int main() {
     CHECK(!pictureInfo("GIF89a", ext, pw, ph) && !pictureInfo(png.substr(0, 12), ext, pw, ph));
     CHECK(objText(m).find("f 1 3 2") != std::string::npos);
     CHECK(slug("Caf\xC3\xA9 / ../x") == "Caf-x" && slug("...") == "model" && !safeId("../x") && !safeId(".x") && safeId("a b"));
+    // Nearly opaque becomes opaque; a real cut-out stays as it is.
+    std::vector<unsigned char> dots(64 * 64 * 4, 255);
+    dots[3] = 248;
+    pw = ph = 0;
+    CHECK(pictureWritePng((d + "/a.png").c_str(), 64, 64, &dots[0]) && settleAlpha(d + "/a.png") && !settleAlpha(d + "/a.png"));
+    unsigned char* back = pictureLoad((d + "/a.png").c_str(), pw, ph);
+    CHECK(back && pw == 64 && back[3] == 255 && back[0] == 255);
+    pictureFree(back);
+    for (int i = 0; i < 64 * 32; ++i) dots[4 * i + 3] = 0;
+    CHECK(pictureWritePng((d + "/b.png").c_str(), 64, 64, &dots[0]) && !settleAlpha(d + "/b.png"));
     removeTree(d);
     return finish("mesh");
 }
