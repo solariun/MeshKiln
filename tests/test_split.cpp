@@ -57,6 +57,29 @@ int main() {
         if (i < 2) sum += measure(p).volume;
     }
     CHECK(sum > whole * 0.93 && sum < whole);   // what is missing is the holes and the room in the joint
+    CHECK(j.get("links").size() == j.get("parts").at(1).get("joints").at(0).get("pins").asNumber());   // the loose pins are shown in place
+    // A plate too thin for a hole gets pins of its own, which click into the ball above it.
+    line.clear();
+    for (int r = 0; r <= 52; ++r) line.push_back(std::make_pair(r * 0.5, 0.0));
+    for (int r = 52; r > 22; --r) line.push_back(std::make_pair(r * 0.5, 2.6));
+    for (int i = 9; i < 40; ++i) { const double a = M_PI * i / 40; line.push_back(std::make_pair(17 * std::sin(a), 15.5 - 17 * std::cos(a))); }
+    line.push_back(std::make_pair(0.0, 32.5));
+    writeFile(d + "/plate.stl", lathe(line, 72));
+    makeDirs(d + "/thin");
+    {   // painted: the plate red, the ball blue, the same from all four sides
+        const int w = 1024, cell = w / 2, edge = (int)(cell / 2 + (16.25 - 2.6) * 0.92 * cell / 52);
+        std::string map = "P6 1024 1024 255\n";
+        for (int y = 0; y < w; ++y) for (int x = 0; x < w; ++x) map += y % cell > edge ? std::string("\xff\0\0", 3) : std::string("\0\0\xff", 3);
+        writeFile(d + "/map.ppm", map);
+    }
+    CHECK(std::system((program + " " + d + "/plate.stl " + d + "/thin --map " + d + "/map.ppm --most 2 --threads 4 --verify on > " + d + "/log.txt 2>&1").c_str()) == 0);
+    CHECK(readFile(d + "/thin/parts.json", s) && Json::parse(s, j) && j.get("parts").size() == 2);
+    const Json pin = j.get("parts").at(1).get("joints").at(0);
+    CHECK(pin.get("grown").asNumber() == 2 && pin.get("snaps").asBool() && !j.get("parts").at(1).get("glue").asBool() && j.get("links").size() == 0);
+    CHECK(readFile(d + "/log.txt", s) && s.find("stud") != std::string::npos && s.find("SLIPS") == std::string::npos);
+    Mesh plate;
+    CHECK(loadStl(d + "/thin/02.stl", plate, err) && measure(plate).watertight && measure(plate).size[2] > 4);   // it lies flat, the pins up
+    if (std::getenv("KEEP")) { std::printf("%s\n", d.c_str()); return 0; }
     writeFile(d + "/bad.stl", s = std::string(80, ' ') + std::string(4, '\0'));
     CHECK(std::system((program + " " + d + "/bad.stl " + d + "/out > /dev/null 2>&1").c_str()) != 0);
     removeTree(d);

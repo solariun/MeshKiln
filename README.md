@@ -77,8 +77,9 @@ the parts by colour" off, under Joints, to go by shape alone in seconds. "Downlo
 numbered in the order they go together, the pins, one more of each size than needed, and a list of what goes where.
 
 Each pin has two prongs with a bulge at both ends: they close on the way in and open in a chamber inside the hole, which
-holds the piece. Small ones, in thin places, are plain pegs, and pieces too thin for any say "glue it on": a larger
-model gets more pins that click. **Print the snap test first**: five holes with 0.05, 0.10, 0.15, 0.20 and 0.28 mm of
+holds the piece. A piece too thin for a hole, such as a shield,
+a cape or a stand, has its pins built in, and they click into the thicker piece. The Pieces view opens a little apart and
+shows them all, the loose ones in white. What is too thin even for that, such as a sword of 2 mm, says "glue it on". **Print the snap test first**: five holes with 0.05, 0.10, 0.15, 0.20 and 0.28 mm of
 room, marked with 1 to 5 dots, and two pins. Put the tightest that clicks and holds into "Room in the joints" and press
 "Cut it again". How firmly they hold depends on printer and material, and has not been tried yet.
 
@@ -117,7 +118,7 @@ There is no encryption and there are no accounts. Keep it on a network you trust
 | `make painter` | the program that draws pictures; `PAINTER_FLAGS=-DSD_VULKAN=ON` or `-DSD_CUDA=ON` on Linux |
 | `make splitter` | the program that cuts a model into pieces |
 | `make models WEIGHTS=q8` | weights; `q4` is smaller, `f16` larger; see the AI model page |
-| `make test` | 244 checks, with a stand-in engine |
+| `make test` | 250 checks, with a stand-in engine |
 
 Submodules update by themselves; `UPDATE=0` leaves them alone.
 

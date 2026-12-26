@@ -265,7 +265,7 @@ int run(int argc, char** argv) {
 
     std::printf("[split 3/5] place the pins\n");
     const std::vector<int16_t> owner = g.part;
-    const std::vector<Joint> joints = pins(g, steps, fit);
+    std::vector<Joint> joints = pins(g, steps, fit);
     g.part = owner;
     const std::vector<Pin> sizes = pinSizes();
 
@@ -296,26 +296,51 @@ int run(int argc, char** argv) {
         if (root >= 0) roots[root].push_back(m); else dropped += m.Volume();
     }
     for (const auto& t : roots) done.push_back({t.first, largest(Manifold::BatchBoolean(t.second, manifold::OpType::Add), dropped), Vec{0, 0, 0}});
-    for (const Joint& j : joints) {
-        const Manifold hole = put(pinHole(sizes[j.size], fit), j.at);
+    for (size_t i = 0; i < joints.size(); ) {
+        const Joint& j = joints[i];
+        const int own = j.stud > 0 ? j.part : j.stud < 0 ? j.to : -1;
+        if (own >= 0) {   // a stud becomes one with its piece, and nothing of its foot shows outside
+            Piece& p = *std::find_if(done.begin(), done.end(), [&](const Piece& q) { return q.part == own; });
+            const Frame f = j.snap();
+            const double far = 4 * j.pin().half;
+            const Manifold grown = p.m + (put(studBody(j.pin()), f) ^ (body + put(Manifold::Cube({far, far, 30}).Translate({-far / 2, -far / 2, 0}), f)));
+            if (grown.Decompose().size() != p.m.Decompose().size()) { joints.erase(joints.begin() + i); continue; }
+            p.m = grown;
+        }
+        const Manifold hole = own >= 0 ? put(studHole(j.pin(), fit), j.snap()) : put(pinHole(j.pin(), fit), j.at);
         bool from = false;
-        for (Piece& p : done) { from = from || p.part == j.part; if (from) p.m = p.m - hole; }
+        for (Piece& p : done) { from = from || p.part == j.part; if (from && p.part != own) p.m = own >= 0 ? largest(p.m - hole, dropped) : p.m - hole; }
+        ++i;
     }
     if (verify) {   // each piece moves out of all that is put together before it, and each pin fits
         for (size_t i = 0; i + 1 < done.size(); ++i) {
             std::vector<Manifold> below;
             for (size_t k = i + 1; k < done.size(); ++k) below.push_back(done[k].m);
-            const Manifold base = Manifold::BatchBoolean(below, manifold::OpType::Add);
+            Manifold base = Manifold::BatchBoolean(below, manifold::OpType::Add);
+            for (const Joint& j : joints) if (j.stud && j.part == done[i].part) {   // the bulges of a stud press on their neck, and should
+                const Pin k = j.pin();
+                base = base - put(bar(k.half + k.bulge + 0.01, k.half + 0.01, -kRoot, k.deep), j.snap());
+            }
             double most = 0;
             for (double t : {0.0, 0.5, 1.5, 4.0, 10.0, 25.0}) most = std::max(most, (base ^ done[i].m.Translate({done[i].away.x * t, done[i].away.y * t, done[i].away.z * t})).Volume());
             std::printf("      verify: piece %d touches %.3f mm3 on its way out of %.0f\n", done[i].part, most, done[i].m.Volume());
         }
         for (const Joint& j : joints) for (const Piece& p : done) if (p.part == j.part || p.part == j.to) {
-            const Pin& k = sizes[j.size];
+            const Pin k = j.pin();
+            Manifold into = p.m;   // it may hold in more than one of the pieces under it
+            if (p.part == j.to) { bool from = false; for (const Piece& q : done) { if (from) into = into + q.m; from = from || q.part == j.part; } }
+            if (j.stud) {
+                if (p.part != (j.stud > 0 ? j.to : j.part)) continue;
+                const Frame f = j.snap();
+                const Manifold stud = put(studBody(k) ^ Manifold::Cube({40, 40, 40}).Translate({-20, -20, 0}), f);
+                const double t = -(0.4 + 0.5 * k.bulge);
+                std::printf("      verify: stud %.1f x %.1f of piece %d in piece %d, %.3f mm3 pressed, %s when pulled\n", k.half * 2, k.deep - 0.3, j.stud > 0 ? j.part : j.to, p.part, (into ^ stud).Volume(), (into ^ stud.Translate({f.d.x * t, f.d.y * t, f.d.z * t})).Volume() > 0.01 ? "holds" : "SLIPS");
+                continue;
+            }
             const Manifold pin = put(pinBody(k), j.at);
-            std::printf("      verify: pin %.1f x %.1f, %.0f of %.0f mm3 inside piece %d, %.3f mm3 pressed", k.half * 2, k.deep * 2 - 0.6, (Manifold::Hull({p.m}) ^ pin).Volume(), pin.Volume(), p.part, (p.m ^ pin).Volume());
+            std::printf("      verify: pin %.1f x %.1f, %.0f of %.0f mm3 inside piece %d, %.3f mm3 pressed", k.half * 2, k.deep * 2 - 0.6, (Manifold::Hull({p.m}) ^ pin).Volume(), pin.Volume(), p.part, (into ^ pin).Volume());
             const double t = (p.part == j.part ? -1 : 1) * (0.4 + 0.5 * k.bulge);   // pulled out a little: the bulge must meet the neck
-            if (k.bulge > 0) std::printf(", %s when pulled\n", (p.m ^ pin.Translate({j.at.d.x * t, j.at.d.y * t, j.at.d.z * t})).Volume() > 0.02 ? "holds" : "SLIPS"); else std::printf("\n");
+            if (k.bulge > 0) std::printf(", %s when pulled\n", (into ^ pin.Translate({j.at.d.x * t, j.at.d.y * t, j.at.d.z * t})).Volume() > 0.02 ? "holds" : "SLIPS"); else std::printf("\n");
         }
     }
     std::reverse(done.begin(), done.end());   // the body first: the order to put it together
@@ -333,7 +358,7 @@ int run(int argc, char** argv) {
         together.add(o, (uint16_t)(i + 1));
         std::vector<Vec> hints;
         if (length(done[i].away) > 0) hints.push_back(done[i].away * -1);
-        for (const Joint& j : joints) if (j.to == done[i].part) hints.push_back(j.at.d);
+        for (const Joint& j : joints) { if (j.to == done[i].part) hints.push_back(j.at.d); if (j.stud && (j.stud > 0 ? j.part : j.to) == done[i].part) hints.push_back(j.snap().d * -1); }
         const Surface flat = laid(o, hints);
         Writer one;
         one.add(flat);
@@ -345,15 +370,20 @@ int run(int argc, char** argv) {
         std::snprintf(b, sizeof b, "%s{\"n\":%d,\"size\":[%.1f,%.1f,%.1f],\"volume\":%.2f,\"away\":[%.3f,%.3f,%.3f],\"triangles\":%d,\"glue\":%s,\"joints\":[", i ? "," : "", (int)i + 1, hi.x * 2, hi.y * 2, hi.z, vol / 1000, done[i].away.x, done[i].away.y, done[i].away.z, (int)o.faces(), length(done[i].away) > 0 && std::none_of(joints.begin(), joints.end(), [&](const Joint& j) { return j.part == done[i].part; }) ? "true" : "false");
         js += b;
         bool more = false;
-        std::map<std::pair<int, int>, int> mine;
-        for (const Joint& j : joints) if (j.part == done[i].part) ++mine[{number[j.to], j.size}];
-        for (const auto& m : mine) { std::snprintf(b, sizeof b, "%s{\"to\":%d,\"pins\":%d,\"width\":%.1f,\"long\":%.1f}", more ? "," : "", m.first.first, m.second, sizes[m.first.second].half * 2, (sizes[m.first.second].deep - 0.3) * 2); js += b; more = true; }
+        std::map<std::pair<int, std::pair<int, int>>, int> mine;
+        for (const Joint& j : joints) if (j.part == done[i].part) ++mine[{number[j.to], {j.stud, j.size}}];
+        for (const auto& m : mine) {   // grown: the piece the pin is part of, 0 for a loose one
+            const int stud = m.first.second.first;
+            const Pin k = stud ? studSizes()[m.first.second.second] : sizes[m.first.second.second];
+            std::snprintf(b, sizeof b, "%s{\"to\":%d,\"pins\":%d,\"width\":%.1f,\"long\":%.1f,\"grown\":%d,\"snaps\":%s}", more ? "," : "", m.first.first, m.second, k.half * 2, (k.deep - 0.3) * (stud ? 1 : 2), stud > 0 ? (int)i + 1 : stud < 0 ? m.first.first : 0, k.bulge > 0 ? "true" : "false");
+            js += b; more = true;
+        }
         js += "]}";
         std::printf("      %s: %.1f x %.1f x %.1f mm, %.2f cm3, %d pins%s\n", two((int)i + 1).c_str(), hi.x * 2, hi.y * 2, hi.z, vol / 1000, (int)std::count_if(joints.begin(), joints.end(), [&](const Joint& j) { return j.part == done[i].part; }), length(done[i].away) > 0 && !more ? ", to be glued" : "");
     }
     js += "],\"pins\":[";
     std::map<int, int> need;
-    for (const Joint& j : joints) ++need[j.size];
+    for (const Joint& j : joints) if (!j.stud) ++need[j.size];
     Writer pinFile;
     double y = 0;
     bool more = false;
@@ -372,7 +402,7 @@ int run(int argc, char** argv) {
         std::snprintf(b, sizeof b, "%s{\"width\":%.1f,\"long\":%.1f,\"need\":%d,\"made\":%d,\"snaps\":%s}", more ? "," : "", k.half * 2, (k.deep - 0.3) * 2, t.second, t.second + 1, k.bulge > 0 ? "true" : "false");
         js += b; more = true;
     }
-    if (!need.empty()) {   // the try-out: the snapping pin used most, or the middle one
+    if (!joints.empty()) {   // the try-out: the snapping pin used most, or the middle one
         int pick = 4, most = 0;
         for (const auto& t : need) if (sizes[t.first].bulge > 0 && t.second > most) { most = t.second; pick = t.first; }
         const Pin& k = sizes[pick];
@@ -387,7 +417,16 @@ int run(int argc, char** argv) {
         }
         if (!w.save(dir + "/test.stl")) return 1;
     }
-    std::snprintf(b, sizeof b, "],\"test\":%s,\"fit\":%.2f,\"by\":\"%s\",\"kept\":%.4f}", need.empty() ? "false" : "true", fit, paint.colors.empty() ? "shape" : "picture", sum / whole);
+    // The loose pins in their places too, numbered from 1001: links says which two pieces each one holds.
+    std::string links = "[";
+    int loose = 0;
+    for (const Joint& j : joints) if (!j.stud) {
+        together.add(surface(put(pinBody(j.pin()), j.at)), (uint16_t)(1001 + loose));
+        links += std::string(loose++ ? "," : "") + "[" + std::to_string(number[j.part]) + "," + std::to_string(number[j.to]) + "]";
+    }
+    links += "]";
+    js += "],\"links\":" + links;
+    std::snprintf(b, sizeof b, ",\"test\":%s,\"fit\":%.2f,\"by\":\"%s\",\"kept\":%.4f}", joints.empty() ? "false" : "true", fit, paint.colors.empty() ? "shape" : "picture", sum / whole);
     js += b;
     std::ofstream j(dir + "/parts.json");
     j << js;

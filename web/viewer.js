@@ -228,8 +228,10 @@
       gl.uniform3fv(g.u.off, still);
       if (!this.groups) gl.drawArrays(gl.TRIANGLES, 0, this.count);
       else for (const s of this.groups) {
-        const away = (this.away || {})[s.n] || still, c = PIECES[(s.n - 1) % PIECES.length];
-        gl.uniform3fv(g.u.off, away.map(v => v * reach)); gl.uniform3fv(g.u.clay, this.only && this.only !== s.n ? [.3, .3, .32] : rgb(c));
+        // From 1001 on: a loose pin, which hangs halfway between the two pieces it holds.
+        const pin = s.n > 1000 ? (this.links || [])[s.n - 1001] || [] : null, of = n => (this.away || {})[n] || still;
+        const away = pin ? of(pin[0]).map((v, i) => (v + of(pin[1])[i]) / 2) : of(s.n), dim = this.only && (pin ? !pin.includes(this.only) : this.only !== s.n);
+        gl.uniform3fv(g.u.off, away.map(v => v * reach)); gl.uniform3fv(g.u.clay, dim ? [.3, .3, .32] : pin ? [1, 1, 1] : rgb(PIECES[(s.n - 1) % PIECES.length]));
         gl.drawArrays(gl.TRIANGLES, s.first, s.count);
       }
       if (this.mode === 2 && this.prop()) {

@@ -328,13 +328,14 @@
   function hint() {
     if (!viewer || !viewer.count) return;
     const how = matchMedia("(pointer: coarse)").matches ? "Drag to turn, pinch to zoom." : "Drag to turn, scroll to zoom, right-drag to move.";
+    if (mode === 4 && model && model.parts && (model.parts.links || []).length) { note.replaceChildren(h("span", { class: "key pin" }, "loose pin"), h("span", {}, "The others are built in.")); return; }
     if (mode !== 2) { note.replaceChildren(how); return; }
     const n = viewer.prop() || { bed: 0, own: 0 };
     note.replaceChildren(...(n.bed + n.own ? [n.bed ? h("span", { class: "key bed" }, "support down to the bed") : "", n.own ? h("span", { class: "key own" }, "support that would stand on the model") : "", h("span", {}, "Only shown here, not in the STL.")] : ["Nothing here needs support."]));
   }
   const looks = ["home", "front", "right", "back", "top", "under"].map(l => h("button", { type: "button", onclick: () => viewer && viewer.look(l) }, l === "home" ? "Reset" : l[0].toUpperCase() + l.slice(1)));
   const tools = [h("div", { class: "tools" }, modeButtons, flatButton), h("div", { class: "tools look" }, looks)];
-  const apart = h("input", { type: "range", min: 0, max: 100, value: 0, "aria-label": "How far the pieces are pulled apart", oninput: () => { if (viewer) { viewer.apart = apart.value / 100; viewer.draw(); } } }), pull = h("label", { class: "pull", hidden: true }, "Together", apart, "Apart"), stand = h("div", { class: "stand", hidden: true }), empty = h("div", { class: "stand", hidden: true }, h("div", { class: "nothing" }, h("h2", {}, "Say it, and it is drawn"), h("p", {}, "Or start from your own pictures and say what to change. Every picture stays on the right, ready to use for 3D.")));
+  const apart = h("input", { type: "range", min: 0, max: 100, value: 40, "aria-label": "How far the pieces are pulled apart", oninput: () => { if (viewer) { viewer.apart = apart.value / 100; viewer.draw(); } } }), pull = h("label", { class: "pull", hidden: true }, "Together", apart, "Apart"), stand = h("div", { class: "stand", hidden: true }), empty = h("div", { class: "stand", hidden: true }, h("div", { class: "nothing" }, h("h2", {}, "Say it, and it is drawn"), h("p", {}, "Or start from your own pictures and say what to change. Every picture stays on the right, ready to use for 3D.")));
   function marks() { modeButtons.forEach((b, i) => { b.setAttribute("aria-pressed", MODES[i][1] === mode && !flat); b.hidden = (MODES[i][1] === 3 && !(model && model.color)) || (MODES[i][1] === 4 && !cutUp(model)); }); tools.forEach(t => { t.hidden = !model || !!chosen || images(); }); flatButton.hidden = !model || !model.source; flatButton.setAttribute("aria-pressed", flat); flatBox.hidden = !flat || !model || !!chosen || images(); if (flat) tools[1].hidden = true; pull.hidden = !model || !!chosen || images() || flat || mode !== 4; note.hidden = !!chosen || images() || flat; empty.hidden = !images() || !!chosen; welcome.hidden = !!model || !!chosen || images(); }
   const cutUp = m => m && m.parts && m.parts.parts;
 
@@ -403,7 +404,7 @@
       viewer.bed = [+info.view.bed_x, +info.view.bed_y, +info.view.bed_z];
       viewer.mode = mode;
       viewer.show(mesh, color && m.stats ? [0, 0, m.stats.size[2] - base] : null, keep);
-      if (mode === 4) { viewer.away = Object.fromEntries(m.parts.parts.map(p => [p.n, p.away])); viewer.apart = apart.value / 100; viewer.draw(); }
+      if (mode === 4) { viewer.links = m.parts.links || []; viewer.away = Object.fromEntries(m.parts.parts.map(p => [p.n, p.away])); viewer.apart = apart.value / 100; viewer.draw(); }
       viewer.canvas.setAttribute("aria-label", "3D view of " + m.title);
       hint();
     } catch (e) { if (!mine.signal.aborted) note.textContent = "This model could not be shown. " + e.message; }
@@ -412,9 +413,10 @@
 
   // The pieces of a cut model: what each one is, how it holds, and its file.
   const parted = m => m.parts_error ? h("p", { class: "warn" }, "Not cut into pieces. " + m.parts_error) : !cutUp(m) ? "" : h("ol", { class: "bits-list" }, m.parts.parts.map(p => {
-    const show = n => () => { if (viewer && mode === 4) { viewer.only = n; viewer.draw(); } }, pins = p.joints.reduce((a, j) => a + j.pins, 0);
+    const show = n => () => { if (viewer && mode === 4) { viewer.only = n; viewer.draw(); } }, kinds = p.joints.reduce((a, j) => { const k = (j.grown ? "built-in" : "loose") + "|" + (j.snaps === false ? "no click" : j.snaps ? "click" : ""); a[k] = (a[k] || 0) + j.pins; return a; }, {}),
+      holds = Object.entries(kinds).map(([k, n]) => { const [t, c] = k.split("|"); return `${n} ${t} pin${n > 1 ? "s" : ""}${c === "click" ? (n > 1 ? " that click" : " that clicks") : c ? ", " + c : ""}`; }).join("; ");
     return h("li", {}, h("button", { type: "button", title: "Download this piece", onmouseenter: show(p.n), onmouseleave: show(0), onfocus: show(p.n), onblur: show(0), onclick: () => h("a", { href: `${url(m.id, "part")}?n=${p.n}&download`, download: "" }).click() },
-      h("i", { style: `background:${MeshView.PIECES[(p.n - 1) % MeshView.PIECES.length]}` }), h("b", {}, p.n), h("span", {}, p.size.map(v => nice(v)).join(" \u00d7 ") + " mm", h("small", {}, p.glue ? "glue it on" : pins ? `${pins} pin${pins > 1 ? "s" : ""}` : "the others go onto it"))));
+      h("i", { style: `background:${MeshView.PIECES[(p.n - 1) % MeshView.PIECES.length]}` }), h("b", {}, p.n), h("span", {}, p.size.map(v => nice(v)).join(" \u00d7 ") + " mm", h("small", {}, p.glue ? "glue it on" : holds || "the others go onto it"))));
   }), m.parts.test ? h("li", {}, h("button", { type: "button", title: "Five holes with five gaps, and two pins. The tightest that clicks and holds is right for your printer.", onclick: () => h("a", { href: `${url(m.id, "part")}?n=100&download`, download: "" }).click() }, h("b", {}, "?"), h("span", {}, "Snap test", h("small", {}, "print this first")))) : "");
   function cutNow() {
     const v = {}, ps = schema.params.filter(p => p.key.startsWith("parts.") && (p.tags || []).includes("generate")), rows = [];

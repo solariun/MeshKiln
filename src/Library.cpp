@@ -223,7 +223,7 @@ bool Library::partsZip(const std::string& id, std::string& zip) {
         z.add(name + "-" + two(n) + ".stl", s);
         how += two(n) + "  " + num(p.get("size").at(0).asNumber()) + " x " + num(p.get("size").at(1).asNumber()) + " x " + num(p.get("size").at(2).asNumber()) + " mm";
         for (size_t k = 0; k < joints.size(); ++k)
-            how += ", " + num(joints.at(k).get("pins").asNumber()) + " pin" + (joints.at(k).get("pins").asNumber() > 1 ? "s" : "") + " of " + num(joints.at(k).get("width").asNumber()) + " x " + num(joints.at(k).get("long").asNumber()) + " mm into " + two((int)joints.at(k).get("to").asNumber());
+            how += ", " + num(joints.at(k).get("pins").asNumber()) + (joints.at(k).get("grown").asNumber() > 0 ? " built-in pin" : " loose pin") + (joints.at(k).get("pins").asNumber() > 1 ? "s" : "") + " of " + num(joints.at(k).get("width").asNumber()) + " x " + num(joints.at(k).get("long").asNumber()) + " mm into " + two((int)joints.at(k).get("to").asNumber());
         how += std::string(p.get("glue").asBool() ? ", glue it on" : "") + "\r\n";
     }
     if (pins.size() && readFile(dir + "pins.stl", s)) {
@@ -232,7 +232,8 @@ bool Library::partsZip(const std::string& id, std::string& zip) {
         for (size_t k = 0; k < pins.size(); ++k) how += "    " + num(pins.at(k).get("need").asNumber()) + " of " + num(pins.at(k).get("width").asNumber()) + " x " + num(pins.at(k).get("long").asNumber()) + " mm\r\n";
         how += "\r\nPaint first, without paint in the holes. Push a pin into one piece until it clicks, then the other piece onto it.\r\n";
     }
-    if (pins.size() && readFile(dir + "test.stl", s)) {
+    how += "\r\nBuilt-in pins are part of a piece: push it on until it clicks.\r\n";
+    if (readFile(dir + "test.stl", s)) {
         z.add("Print this first - snap test.stl", s);
         how += "\r\nPrint the snap test first. Its five holes, marked with 1 to 5 dots, leave 0.05, 0.10, 0.15, 0.20 and 0.28 mm of room.\r\nTake the tightest one the pin clicks into and holds; if it is not " + num(parts.get("fit").asNumber()) + " mm, cut the model again with that \"Room in the joints\".\r\n";
     }

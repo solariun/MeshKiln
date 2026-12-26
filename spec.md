@@ -7,6 +7,7 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 
 | Date | Change |
 |---|---|
+| 2026-12-26 | **Every piece clicks where it can, and the pins are shown** ("what I am missing is the snap in place we agreed on"): pins built into thin pieces, plain pegs only as a last way, loose pins drawn in white in the Pieces view, which opens a little apart. D30, E27. |
 | 2026-12-26 | **The chip's memory in the installer, and a way to try others** ("put this memory option in install_linux.sh, also an option to test others"): D29, E26. Chips with 4 GB or more from the BIOS were left out before. |
 | 2026-12-26 | **Virtual supports in the overhang view** ("arrows toward the plate or to where it touches, almost like a support, but only virtual") and **the original picture as a view** beside it (both asked for): `supports()` in `web/viewer.js`. |
 | 2026-12-26 | **Pieces that make sense** ("this pieces does not make any sense", "the cut must make sense for printing separately"): the painter gets a fixed legend of body parts instead of "every separate part", colour leads and shape follows: D26, E23. |
@@ -69,6 +70,7 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 | D27 | **A pin clicks by bending, not by force**: two prongs per end, a gentle slope in, a steep side out. The room is the printer's own, so a test block with five gaps comes with every cut model. |
 | D28 | **The cut-out is our own step before the engine**, since the engine skips its own for any picture with clear pixels and keeps side figures. |
 | D29 | **The chip's memory is counted as a total**, what the BIOS set aside plus what it borrows, since that is what a model sees. `--memory` shows or changes only that. By itself the installer never lowers it; a number asked for may be lower, may leave Linux 3 GB instead of 5, and is moved out of GRUB's settings so that there is one place. A card with its own memory borrows nothing. Two models at once, not four, if Linux has less than 24 GB. |
+| D30 | **A piece too thin for a hole carries the pin itself.** Loose pins come first, since they print lying down, which is the strong way. A stud grows on the smaller piece, which is then laid with it up or sideways. Studs under 2.1 mm are not made: they would hold nothing. |
 
 ## 1. Requirements
 
@@ -135,6 +137,7 @@ E1 to E8 on macOS, Apple M2, 16 GB; all 2026-12-24.
 | E24 | A whole run live with all of it, from the picture of E22, beside a second model | 853 s: subject 40, model about 500 (two shared the chip), pieces 308. 7 whole parts: helmet, upper body, legs, cape, shield, sword, stand; 3 with pins, cape, shield and sword to be glued. |
 | E25 | Each part drawn apart instead ("use the image generator to create image in a separate and coherent way"): one picture of the knight as a kit of five parts, then one model of it | The picture is coherent, but the arms are in another pose and nothing in it fits together. In 3D the parts run into each other, one body of 153 cm3, and the detail is gone, since five things share the resolution of one. Cutting the finished model stays (D26). |
 | E26 | 25 GB on the machine of E14 (16 from the BIOS, 9 borrowed, `ttm.pages_limit=2359296`), after a restart | The driver reports 16384 and 9216 MB; the service, the page and the picture model came back by themselves. `--memory` there: now 25, automatic 25, most 27. Setting a number is tried with stand-ins only (`test_install`); no model has been timed at other amounts. |
+| E27 | Pins built in: both knights, the doll and the dragon again, `--verify on` | At 100 mm every piece but the sword clicks (before: shield and sword of one, cape, shield and sword of the other glued, stands on plain pegs). No stud presses at rest, all hold when pulled, at most 0.23 mm3 touching on the way out besides the click itself. The swords, about 2 mm thick, stay glued, also with the knights at 150 mm. For the first knight, the doll and the dragon the colours were taken from their earlier cut. Not printed. |
 
 ## 4. Open
 

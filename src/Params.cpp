@@ -241,7 +241,7 @@ inix::Schema build() {
         .option("few", "Few", "Up to 6 whole parts: head, body, legs, cape, what is held in a hand, stand.")
         .option("normal", "Normal", "Up to 10: each of those on its own, both hands' things too.")
         .option("many", "Many", "Up to 16: the arms apart as well. More to print, less to mask.")
-        .help("Cuts the finished model where one part ends and the next begins, so that each is printed flat and painted on its own. Split pins, printed with them, click into the pieces and hold them. The whole model is kept too.")
+        .help("Cuts the finished model where one part ends and the next begins, so that each is printed flat and painted on its own. Split pins click into the pieces and hold them: loose ones, or built into a piece too thin for a hole. The whole model is kept too.")
         .tag("generate");
     s.toggle("parts.paint", true).label("Find the parts by colour").group("Pieces")
         .effect("By shape alone: seconds, but clothes stay with the body.", "The picture model colours each part first: a few minutes, better parts.")

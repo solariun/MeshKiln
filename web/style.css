@@ -170,3 +170,4 @@ dialog input[type=text] { width: 100%; background: var(--field); border: 1px sol
 .stand.under { z-index: 0; } .stand.under .whole { inset: 64px 14px 14px; height: calc(100% - 78px); }
 .note .key { display: inline-flex; align-items: center; gap: 6px; margin-right: 14px; } .note .key::before { content: ""; width: 10px; height: 10px; border-radius: 3px; background: #ff8a2b; } .note .key.own::before { background: #3f8cf5; }
 .note .key { background: var(--panel); padding: 2px 8px; border-radius: 7px; margin: 0 8px 4px 0; }
+.note .key.pin::before { background: #fff; border: 1px solid var(--dim); }

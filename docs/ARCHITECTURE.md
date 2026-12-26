@@ -97,8 +97,12 @@ STL, after the model is in the library, so a failure never costs the model.
 4. `Joint.h` places loose pins, as large as both sides allow, and the holes for them. A pin that clicks has two prongs
    at each end with a bulge that opens in a chamber inside the hole; the prongs are thin enough to bend 2.5 % (up
    to about 3.5 % on the smallest). Where nothing that clicks fits it places a plain peg.
+   Where no such pin fits, a stud grows on one of the two pieces (`studSizes`, `roomStud`), the smaller one if it can, with
+   prongs at its free end; they bend less, since layers may run across them. Then a plain peg, then glue. A stud is
+   refused if its foot does not stand on its piece, or if something would run into it on the way in or out.
 5. Each piece is cut, laid on its best flat side, and written with the pins, the snap test (`test.stl`), all in place,
-   and `parts.json`. `--verify on` slides every piece out and pulls every pin.
+   and `parts.json`. In `assembled.stl` the loose pins are numbered from 1001, and `links` in `parts.json` names the two
+   pieces of each. `--verify on` slides every piece out and pulls every pin.
 
 ## Virtual supports
 
