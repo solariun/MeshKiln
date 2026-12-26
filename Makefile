@@ -4,11 +4,13 @@
 # ----------------------------------------------------------------------------
 #  make            bin/meshkiln, the web server (C++11)
 #  make engine     build/engine/trellis-cli and meshkiln-finish (needs CMake)
+#  make painter    build/painter/bin/sd-cli, which draws pictures from words (needs CMake)
 #  make models     downloads the weights: WEIGHTS=q8 (default, 9 GB), q4 or f16
 #  make run        the server, with ./meshkiln.ini
 #  make test       every tests/test_*.cpp
 #  make install    under $(PREFIX); for a Linux service use ./install_linux.sh
 #  Variables: CXX, CXXFLAGS, PREFIX, JOBS, UPDATE=0 (leave the submodules alone),
+#             PAINTER_FLAGS, e.g. -DSD_VULKAN=ON or -DSD_CUDA=ON (Linux); Metal is chosen on a Mac
 #             ENGINE_FLAGS, e.g. -DGGML_CUDA=ON or -DGGML_VULKAN=ON (Linux)
 # ============================================================================
 VERSION := 0.1.0
@@ -22,6 +24,7 @@ endif
 
 INIX    := external/INIx
 TRELLIS := external/trellis.cpp
+PAINTER := external/stable-diffusion.cpp
 CMAKE   ?= $(firstword $(wildcard /opt/homebrew/bin/cmake) cmake)
 JOBS    ?= 6
 WEIGHTS ?= q8
@@ -58,6 +61,10 @@ build/test_%: tests/test_%.cpp $(OBJS) $(LIBINIX)
 engine:
 	$(CMAKE) -S $(TRELLIS) -B build/engine -DCMAKE_BUILD_TYPE=Release -DCMAKE_PROJECT_trellis_cpp_INCLUDE=$(CURDIR)/engine/finish.cmake $(ENGINE_FLAGS)
 	$(CMAKE) --build build/engine --target trellis-cli trellis-devices meshkiln-finish -j $(JOBS)
+# Its own ggml is newer than the engine's, so it is built apart. No web server, video or TLS.
+painter:
+	$(CMAKE) -S $(PAINTER) -B build/painter -DCMAKE_BUILD_TYPE=Release -DSD_WEBP=OFF -DSD_WEBM=OFF -DSD_OPENSSL=OFF -DSD_SERVER_BUILD_FRONTEND=OFF $(if $(filter Darwin,$(shell uname -s)),-DSD_METAL=ON) $(PAINTER_FLAGS)
+	$(CMAKE) --build build/painter --target sd-cli -j $(JOBS)
 models:
 	sh tools/get-models.sh $(WEIGHTS) models
 run: bin/meshkiln
@@ -70,5 +77,5 @@ install: bin/meshkiln
 clean:   # the engine takes minutes to build: `rm -rf build/engine` when you mean it
 	rm -rf bin build/obj build/gen build/test_*
 
-.PHONY: all engine models run test install clean
+.PHONY: all engine painter models run test install clean
 -include $(wildcard build/obj/*.d)

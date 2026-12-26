@@ -4,3 +4,6 @@
 [submodule "external/INIx"]
 	path = external/INIx
 	url = ../INIx
+[submodule "external/stable-diffusion.cpp"]
+	path = external/stable-diffusion.cpp
+	url = https://github.com/leejet/stable-diffusion.cpp

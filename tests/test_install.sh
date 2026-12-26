@@ -19,6 +19,7 @@ stub getent '[ "$2" = render ]'
 stub nproc 'echo ${FAKE_CORES:-8}'
 stub lscpu 'echo "# CORE,SOCKET"; i=0; while [ $i -lt ${FAKE_CORES:-8} ]; do echo "$((i / 2)),0"; i=$((i + 1)); done'
 stub git ''
+stub df 'echo header; echo "disk 0 0 ${FAKE_FREE:-209715200} 0% /"'   # KB free: the test's own folder may be small
 stub cmake ''
 stub avahi-publish ''
 stub update-initramfs ''
@@ -37,9 +38,9 @@ stub make 'mkdir -p build/engine; for f in trellis-cli meshkiln-finish; do print
 # curl: headers (with a checksum if FAKE_SUM is set), a small file, or the page's answer.
 stub curl 'case "$*" in *sSI*) [ -z "${FAKE_SUM:-}" ] || echo "x-linked-etag: \"$FAKE_SUM\"" ;; esac; while [ $# -gt 0 ]; do [ "$1" = -o ] && [ "$2" != /dev/null ] && echo weights > "$2"; shift; done'
 fresh() {
-  rm -rf "$t/kiln" "$t/calls" "$t/units"; mkdir -p "$t/kiln/src" "$t/kiln/external/INIx" "$t/kiln/external/trellis.cpp" "$t/units"; : > "$t/calls"
+  rm -rf "$t/kiln" "$t/calls" "$t/units"; mkdir -p "$t/kiln/src" "$t/kiln/external/INIx" "$t/kiln/external/trellis.cpp" "$t/kiln/external/stable-diffusion.cpp" "$t/units"; : > "$t/calls"
   cp "$repo/install_linux.sh" "$t/kiln/"; cp -R "$repo/deploy" "$repo/tools" "$repo/bin" "$t/kiln/"
-  : > "$t/kiln/src/Params.cpp"; : > "$t/kiln/external/INIx/Makefile"; : > "$t/kiln/external/trellis.cpp/CMakeLists.txt"
+  : > "$t/kiln/src/Params.cpp"; : > "$t/kiln/external/INIx/Makefile"; : > "$t/kiln/external/trellis.cpp/CMakeLists.txt"; : > "$t/kiln/external/stable-diffusion.cpp/CMakeLists.txt"
 }
 run() { (cd "$t" && PATH="$t/s:$PATH" MESHKILN_UNIT_DIR="$t/units" MESHKILN_DRI="$t/dri" MESHKILN_LIB_DIR="$t/lib" MESHKILN_MODPROBE_DIR="$t/mod" MESHKILN_SYS="$t/sys" MESHKILN_CPUINFO="$t/cpuinfo" MESHKILN_MEMINFO="$t/meminfo" MESHKILN_CMDLINE="$t/cmdline" bash "$t/kiln/install_linux.sh" "$@" > "$t/out" 2>&1 < /dev/null); rc=$?; }
 get() { (cd "$t/kiln" && ./bin/meshkiln --get "$1"); }
@@ -51,7 +52,9 @@ run --yes; ok "installs" '[ "$rc" -eq 0 ]'
 ok "f16 is turned on" '[ "$(get engine.models)" = models-f16 ]'
 ok "f16 starts with the usual 12 steps" '[ "$(get shape.steps)" = 12 ]'
 ok "the threads of all cores but one" '[ "$(get engine.threads)" = 6 ]'
-ok "all three types are complete" '[ "$(ls "$t/kiln/models-f16"/*.gguf | wc -l)" -eq 10 ] && [ "$(ls "$t/kiln/models-q4"/*.gguf | wc -l)" -eq 10 ] && [ "$(ls "$t/kiln/models-q8"/*.gguf | wc -l)" -eq 10 ]'
+ok "all three types are complete" '[ "$(ls "$t/kiln/models-f16"/*.gguf | wc -l)" -eq 20 ] && [ "$(ls "$t/kiln/models-q4"/*.gguf | wc -l)" -eq 20 ] && [ "$(ls "$t/kiln/models-q8"/*.gguf | wc -l)" -eq 20 ]'
+ok "the other AI models, for every Detail, from their own places and stored once" 'calls "direct3d-v3-gguf/resolve/main/d3dv3_1536.gguf" && calls "vegax87/Pixal3D/resolve/main/pixal3d_naf.gguf" && calls "trellis2-gguf/resolve/main/shape_enc.gguf" && [ "$(ls "$t/kiln/models-extra"/*.gguf | wc -l)" -eq 10 ] && [ "$t/kiln/models-extra/d3dv3_512.gguf" -ef "$t/kiln/models-q4/d3dv3_512.gguf" ] && [ "$(grep -c "curl -fL.*d3dv3_512" "$t/calls")" -eq 1 ]'
+ok "every picture model, and the program that draws, for this card" '[ "$(ls "$t/kiln/models-image" | wc -l)" -eq 10 ] && calls "Qwen-Image-2.1-Turbo-GGUF" && calls "leejet/Qwen-Image-2.1-GGUF/resolve/main/qwen_image_2.1-Q8_0.gguf" && calls "flux-3-image-klein-GGUF" && calls "make UPDATE=0 painter .*PAINTER_FLAGS=-DSD_VULKAN=ON" && [ "$(get draw.model)" = turbo ]'
 ok "the shared files are stored once" '[ "$t/kiln/models-q4/birefnet.gguf" -ef "$t/kiln/models-q8/birefnet.gguf" ] && [ "$t/kiln/models-q4/ss_dec.gguf" -ef "$t/kiln/models-f16/ss_dec.gguf" ] && ! [ "$t/kiln/models-q4/ss_flow.gguf" -ef "$t/kiln/models-q8/ss_flow.gguf" ]'
 ok "each type comes from its own place" 'calls "main/q4/ss_flow.gguf" && calls "main/q8/ss_flow.gguf" && calls "main/ss_flow.gguf"'
 ok "Vulkan for a card without CUDA" 'calls "GGML_VULKAN=ON" && calls "libvulkan-dev glslc spirv-headers"'
@@ -62,9 +65,9 @@ ok "the service is started" 'calls "systemctl enable meshkiln" && calls "systemc
 
 (cd "$t/kiln" && ./bin/meshkiln --set engine.models=models-q8 --set server.host=127.0.0.1 --set server.port=8123)
 : > "$t/calls"; run --yes; ok "a second run keeps later choices" '[ "$rc" -eq 0 ] && [ "$(get engine.models)" = models-q8 ] && [ "$(get server.host)" = 127.0.0.1 ] && [ "$(get server.port)" = 8123 ]'
-ok "and downloads nothing again" '! calls "gguf"'
+ok "and downloads nothing again" '! calls "gguf" && ! calls safetensors'
 rm -r "$t/kiln/models-f16" "$t/kiln/models-q8/dinov3.gguf"; : > "$t/kiln/models-q4/tex_dec.gguf"; : > "$t/calls"; run --yes
-ok "files that are missing or empty come on any run, and only those" '[ "$rc" -eq 0 ] && [ "$(ls "$t/kiln/models-f16"/*.gguf | wc -l)" -eq 10 ] && [ -s "$t/kiln/models-q8/dinov3.gguf" ] && [ -s "$t/kiln/models-q4/tex_dec.gguf" ] && [ "$(grep -c "curl -fL" "$t/calls")" -eq 10 ] && [ "$(get engine.models)" = models-q8 ]'
+ok "files that are missing or empty come on any run, and only those" '[ "$rc" -eq 0 ] && [ "$(ls "$t/kiln/models-f16"/*.gguf | wc -l)" -eq 20 ] && [ -s "$t/kiln/models-q8/dinov3.gguf" ] && [ -s "$t/kiln/models-q4/tex_dec.gguf" ] && [ "$(grep -c "curl -fL" "$t/calls")" -eq 10 ] && [ "$(get engine.models)" = models-q8 ]'
 run --yes --use q16 --no-service; ok "q16 means f16" '[ "$rc" -eq 0 ] && [ "$(get engine.models)" = models-f16 ]'
 run --yes --use q4 --port 8090; ok "--use and --port win" '[ "$(get engine.models)" = models-q4 ] && [ "$(get server.port)" = 8090 ]'
 run --uninstall; ok "--uninstall removes only the service" '[ "$rc" -eq 0 ] && [ ! -e "$u" ] && [ -e "$t/kiln/meshkiln.ini" ] && [ -e "$t/kiln/models-q4/ss_flow.gguf" ]'
@@ -74,7 +77,7 @@ ok "no card: processor, said plainly" '[ "$rc" -eq 0 ] && [ "$(get engine.gpu)" 
 ok "--no-weights, --no-service, --this-computer" '[ "$(get engine.models)" = models-f16 ] && [ "$(get server.host)" = 127.0.0.1 ] && [ ! -e "$t/units/meshkiln.service" ] && ! calls gguf'
 FAKE_NVIDIA=1; export FAKE_NVIDIA
 run --yes --no-weights --no-service; ok "NVIDIA without the toolkit: Vulkan, and the card is used again" 'calls "GGML_VULKAN=ON" && [ "$(get engine.gpu)" = 0 ] && [ "$(get engine.require_gpu)" = on ]'
-stub nvcc ''; run --yes --only q8 --no-service; ok "NVIDIA with the toolkit: CUDA for this very card, only q8" 'calls "GGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89" && [ "$(get engine.models)" = models-q8 ] && ! calls "main/q4/"'
+stub nvcc ''; run --yes --only q8 --no-service; ok "NVIDIA with the toolkit: CUDA for this very card, only q8" 'calls "GGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89" && [ "$(get engine.models)" = models-q8 ] && ! calls "main/q4/" && ! calls d3dv3'
 unset FAKE_NVIDIA; rm "$t/s/nvcc"; : > "$t/dri/renderD128"
 fresh; mkdir -p "$t/mod"; amd 64 58; run --yes --no-weights
 ok "a chip that may use enough already is left alone; four at once" '[ "$rc" -eq 0 ] && [ ! -e "$t/mod/meshkiln-gpu.conf" ] && ! calls update-initramfs && [ "$(get queue.concurrent)" = 4 ]'
@@ -95,6 +98,7 @@ fresh; amd 16 7; run --yes --no-weights; ok "16 GB: 11 for the graphics chip, on
 rm "$t/mod/meshkiln-gpu.conf"; fresh; amd 16 7; FAKE_CORES=1; export FAKE_CORES; run --yes --no-weights --gpu-memory 14; unset FAKE_CORES; ok "never fewer than one thread" '[ "$(get engine.threads)" = 1 ]'
  ok "too little memory: left alone, and said" '[ "$rc" -eq 0 ] && [ ! -e "$t/mod/meshkiln-gpu.conf" ] && grep -q "too little to give" "$t/out" && [ "$(get queue.concurrent)" = 1 ]'
 
+fresh; run --yes --no-extras --no-service; ok "--no-extras" '[ "$rc" -eq 0 ] && ! calls d3dv3 && [ ! -e "$t/kiln/models-extra" ] && calls "main/q8/ss_flow.gguf"'
 mv "$t/s/curl" "$t/s/curl.whole"; stub curl 'case "$*" in *sSI*) ;; *) [ -e "'"$t"'/broke" ] && exec "'"$t"'/s/curl.whole" "$@"; : > "'"$t"'/broke"; exit 56 ;; esac'
 (PATH="$t/s:$PATH" PAUSE=0 sh "$repo/tools/get-models.sh" q4 "$t/again" ss_dec > "$t/out" 2>&1); mv "$t/s/curl.whole" "$t/s/curl"
 ok "a broken download goes on by itself" '[ -s "$t/again/ss_dec.gguf" ] && grep -q "the connection broke; going on (try 2)" "$t/out"'
@@ -117,6 +121,9 @@ ok "a port in use is named, and nothing is started" '[ "$rc" -ne 0 ] && grep -q 
 stub avahi-publish 'echo "$@" >> "$T/published"; exec sleep 30'; stub ip 'case "$*" in *"-6"*) echo "2: en0 inet6 fe80::1:2/64 scope link" ;; *) echo "1.1.1.1 via 10.0.0.1 dev en0 src 10.0.0.9 uid 1" ;; esac'
 (T=$t PATH="$t/s:$PATH" sh "$repo/deploy/name.sh" kiln > /dev/null 2>&1 & p=$!; sleep 2; kill $p; wait $p 2>/dev/null)
 ok "both kinds of address are announced, so no Mac has to wait" 'grep -q "kiln.local 10.0.0.9$" "$t/published" && grep -q "kiln.local fe80::1:2$" "$t/published"'
+fresh; run --yes --no-pictures --no-service; ok "--no-pictures" '[ "$rc" -eq 0 ] && ! calls painter && [ ! -e "$t/kiln/models-image" ] && calls d3dv3'
+fresh; FAKE_FREE=41943040; export FAKE_FREE; run --yes --no-service; ok "40 GB are too little for everything, and it says so before a download" '[ "$rc" -ne 0 ] && grep -q "GB of free disk are needed" "$t/out" && ! calls gguf'
+run --yes --no-extras --no-pictures --no-service; unset FAKE_FREE; ok "but enough without the other models and pictures" '[ "$rc" -eq 0 ]'
 run --yes --name "a b"; ok "a wrong name is refused" '[ "$rc" -ne 0 ]'
 run --yes --use q5; ok "a wrong type is refused" '[ "$rc" -ne 0 ]'
 run --yes --use; ok "a missing value is refused" '[ "$rc" -ne 0 ]'

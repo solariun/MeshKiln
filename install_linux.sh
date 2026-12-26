@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Installs MeshKiln on a Linux machine: builds it, downloads the q4, q8 and f16 weights, turns
-# on f16, and starts it as a service for the local network. Run it again to update or to continue:
+# Installs MeshKiln on a Linux machine: builds it, downloads the q4, q8 and f16 weights, the other
+# AI models (Direct3D-V3, Pixal3D) for every Detail and the models that draw pictures from words,
+# turns on f16, and starts it as a service for the local network. Run it again to update or to continue:
 # weight files that are missing are downloaded on every run.
 #
 #   ./install_linux.sh            asks before it starts
@@ -15,6 +16,9 @@ Usage: ./install_linux.sh [options]
 
   --use q4|q8|f16      weights to turn on (default: f16, the most exact)
   --only q4|q8|f16     download only this type, and turn it on; q16 also means f16
+  --no-extras          leave out the other AI models, Direct3D-V3 and Pixal3D (23 GB)
+  --no-pictures        leave out drawing pictures from words: its program, and the models
+                       Qwen-Image 2.1 Turbo (the default) and full, FLUX.2 klein and FLUX.3 klein (42 GB)
   --no-weights         download no weights
   --backend NAME       cuda, vulkan or cpu (default: chosen for this machine)
   --update             get the newest MeshKiln, and check every weight file against what is
@@ -44,7 +48,7 @@ have() { command -v "$1" >/dev/null 2>&1; }
 
 REPO=https://github.com/solariun/MeshKiln
 UNIT=${MESHKILN_UNIT_DIR:-/etc/systemd/system}/meshkiln.service
-USE=""; KINDS="q4 q8 f16"; BACKEND=""; PORT=""; HOST=0.0.0.0; HOST_GIVEN=0; SERVICE=1; PACKAGES=1; DIR=""; YES=0; UNINSTALL=0
+USE=""; KINDS="q4 q8 f16"; EXTRAS="direct3d pixal3d"; PAINT="qwen-image qwen-turbo flux2-klein flux3-klein"; PAINTER=1; BACKEND=""; PORT=""; HOST=0.0.0.0; HOST_GIVEN=0; SERVICE=1; PACKAGES=1; DIR=""; YES=0; UNINSTALL=0
 UPDATE=0; FORCE=0; TOGETHER=""; NAME=mesh; GPU_GB=""; POWER=1; ARGS=("$@")
 UNITS=$(dirname "$UNIT"); LIB=${MESHKILN_LIB_DIR:-/usr/local/lib/meshkiln}; MODCONF=${MESHKILN_MODPROBE_DIR:-/etc/modprobe.d}/meshkiln-gpu.conf
 SYS=${MESHKILN_SYS:-/sys}; CPUINFO=${MESHKILN_CPUINFO:-/proc/cpuinfo}; MEMINFO=${MESHKILN_MEMINFO:-/proc/meminfo}; CMDLINE=${MESHKILN_CMDLINE:-/proc/cmdline}
@@ -54,8 +58,10 @@ kind()  { case "$2" in q4|q8|f16) KIND=$2 ;; q16) KIND=f16 ;; *) die "$1 takes q
 while [ $# -gt 0 ]; do
   case "$1" in
     --use)           value "$@"; kind "$@"; USE=$KIND; shift ;;
-    --only)          value "$@"; kind "$@"; USE=$KIND; KINDS=$KIND; shift ;;
-    --no-weights)    KINDS="" ;;
+    --only)          value "$@"; kind "$@"; USE=$KIND; KINDS=$KIND; EXTRAS=""; PAINT=""; PAINTER=0; shift ;;
+    --no-weights)    KINDS=""; EXTRAS=""; PAINT="" ;;
+    --no-extras)     EXTRAS="" ;;
+    --no-pictures)   PAINT=""; PAINTER=0 ;;
     --update)        UPDATE=1 ;;
     --force)         FORCE=1 ;;
     --together)      value "$@"; TOGETHER=$2; shift ;;
@@ -134,14 +140,15 @@ if [ -z "$BACKEND" ]; then
 fi
 [ "$BACKEND" != cuda ] || have nvcc || die "CUDA needs NVIDIA's CUDA toolkit (nvcc). Install it, or use --backend vulkan."
 
-FLAGS=""
+FLAGS=""; PAINT_FLAGS=""
 case "$BACKEND" in
   cuda)
     FLAGS="-DGGML_CUDA=ON"
     # The engine's own default covers the RTX 30, 40 and 50 series only.
     CAP=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -n 1 | tr -cd '0-9' || true)
-    [ -z "$CAP" ] || FLAGS="$FLAGS -DCMAKE_CUDA_ARCHITECTURES=$CAP" ;;
-  vulkan) FLAGS="-DGGML_VULKAN=ON" ;;
+    PAINT_FLAGS="-DSD_CUDA=ON"
+    [ -z "$CAP" ] || { FLAGS="$FLAGS -DCMAKE_CUDA_ARCHITECTURES=$CAP"; PAINT_FLAGS="$PAINT_FLAGS -DCMAKE_CUDA_ARCHITECTURES=$CAP"; } ;;
+  vulkan) FLAGS="-DGGML_VULKAN=ON"; PAINT_FLAGS="-DSD_VULKAN=ON" ;;
 esac
 
 # A built-in AMD chip shares the computer's memory, up to a limit set when the driver starts.
@@ -175,6 +182,9 @@ echo "MeshKiln for Linux"
 note "folder    $DIR$([ "$CLONE" = 0 ] || echo ", cloned from $REPO")"
 note "graphics  $BACKEND"
 note "weights   ${KINDS:-none}$([ -z "$KINDS" ] || echo " (q4 6.5 GB, q8 10 GB, f16 16.5 GB; all together 31 GB; only what is missing)")"
+[ -z "$EXTRAS" ] || note "models    also Direct3D-V3 (11.5 GB) and Pixal3D (11 GB), for Detail 512, 1024 and 1536"
+[ -z "$PAINT" ] || note "pictures  drawn from words by Qwen-Image 2.1 (14.5 GB) and its Turbo (7.5 GB), FLUX.2 klein (9 GB) and FLUX.3 klein (10.5 GB);"
+[ -z "$PAINT" ] || note "          Qwen-Image and FLUX.3 are not for commercial use; read their licences, or use --no-pictures"
 note "turned on ${USE:-f16, unless you chose another before}"
 [ "$UPDATE" = 0 ] || note "update    the newest code, and weights that changed"
 [ "$FORCE" = 0 ] || [ ! -f "$DIR/meshkiln.ini" ] || note "settings  back to the defaults, also the password; a copy of the old file stays"
@@ -247,7 +257,7 @@ elif { [ "$CLONE" = 1 ] || [ "$UPDATE" = 1 ]; } && [ -z "${MESHKILN_UPDATED:-}" 
 fi
 cd "$DIR"
 if [ -e .git ]; then git submodule update --init --recursive; fi
-[ -f external/INIx/Makefile ] && [ -f external/trellis.cpp/CMakeLists.txt ] || die "the submodules are missing. Clone with: git clone --recursive $REPO"
+[ -f external/INIx/Makefile ] && [ -f external/trellis.cpp/CMakeLists.txt ] && { [ "$PAINTER" = 0 ] || [ -f external/stable-diffusion.cpp/CMakeLists.txt ]; } || die "the submodules are missing. Clone with: git clone --recursive $REPO"
 
 NEED=4   # and for each type, its share of files that are not here
 for k in $KINDS; do
@@ -255,6 +265,14 @@ for k in $KINDS; do
   HAS=$({ find "models-$k" -name '*.gguf' -size +0 2>/dev/null || true; } | wc -l)
   [ "$HAS" -ge 10 ] || NEED=$((NEED + (GB * (10 - HAS) + 9) / 10))
 done
+if [ -n "$EXTRAS" ]; then
+  HAS=$({ find models-extra -name '*.gguf' -size +0 2>/dev/null || true; } | wc -l)
+  [ "$HAS" -ge 10 ] || NEED=$((NEED + (23 * (10 - HAS) + 9) / 10))
+fi
+if [ -n "$PAINT" ]; then   # 10 files, 42 GB
+  HAS=$({ find models-image -type f ! -name '*.part' -size +0 2>/dev/null || true; } | wc -l)
+  [ "$HAS" -ge 10 ] || NEED=$((NEED + (42 * (10 - HAS) + 9) / 10))
+fi
 FREE=$(df -Pk . | awk 'NR == 2 { print int($4 / 1048576) }')
 [ "$FREE" -ge "$NEED" ] || die "about $NEED GB of free disk are needed in $DIR, and there are $FREE"
 
@@ -267,6 +285,10 @@ say "Building the server"
 make UPDATE=0 -j"$JOBS" all
 say "Building the engine for $BACKEND (this takes a while)"
 make UPDATE=0 engine JOBS="$JOBS" ENGINE_FLAGS="$FLAGS"
+if [ "$PAINTER" = 1 ]; then
+  say "Building the program that draws pictures for $BACKEND (this takes a while)"
+  make UPDATE=0 painter JOBS="$JOBS" PAINTER_FLAGS="$PAINT_FLAGS"
+fi
 
 # --- weights ---------------------------------------------------------------------------------
 for k in $KINDS; do
@@ -277,6 +299,25 @@ for k in $KINDS; do
     if [ ! -e "models-$k/$f.gguf" ] && [ -s "models-$o/$f.gguf" ]; then ln "models-$o/$f.gguf" "models-$k/$f.gguf"; fi
   done; done
   CHECK=$UPDATE sh tools/get-models.sh "$k" "models-$k"
+done
+
+# The other AI models are the same for every type: stored once, and linked into each type's folder,
+# where the engine looks for them.
+for x in $EXTRAS; do
+  say "AI model: $x"
+  CHECK=$UPDATE sh tools/get-models.sh "$x" models-extra
+done
+if [ -n "$EXTRAS" ]; then
+  for k in $KINDS; do for f in models-extra/*.gguf; do
+    to=models-$k/${f##*/}
+    [ "$f" -ef "$to" ] || ln -f "$f" "$to"
+  done; done
+fi
+
+# Pictures from words. Every model is here, so the page can switch with one click.
+for x in $PAINT; do
+  say "Picture model: $x"
+  CHECK=$UPDATE sh tools/get-models.sh "$x" models-image
 done
 
 # --- settings --------------------------------------------------------------------------------

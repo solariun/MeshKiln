@@ -27,6 +27,12 @@ const Stage kStages[] = {
     {"[5/7]", 0.87, 0.685, "Building the surface"},
     {"[6/7]", 0.93, 0.73, "Coloring"},
     {"[7/7]", 0.93, 0.9, "Writing the surface"},
+    // Direct3D-V3: the TRELLIS.2 shape, then its own. Not timed yet; the shares are estimates.
+    {"[d3d 1/4]", 0.01, 0.01, "Cutting out the subject"},
+    {"[d3d 2/4]", 0.03, 0.03, "Making the first shape"},
+    {"[d3d 3/4]", 0.55, 0.45, "Working out the surface anew"},
+    {"[d3d 4/4]", 0.93, 0.7, "Coloring"},
+    {"[tex 4/4]", 0.93, 0.9, "Writing the surface"},
     {"[finish 1/4]", 0.935, 0.96, "Closing gaps"},
     {"[finish 2/4]", 0.94, 0.962, "Making it watertight"},
     {"[finish 3/4]", 0.965, 0.977, "Simplifying"},
@@ -52,7 +58,7 @@ std::string reason(const std::string& log) {
 }
 }  // namespace
 
-Queue::Queue(Settings& s, Library& l) : settings_(s), library_(l), work_(root()), stopping_(false) {}
+Queue::Queue(Settings& s, Library& l) : settings_(s), library_(l), work_(root()), guests_(0), guest_(false), stopping_(false) {}
 Queue::~Queue() { stop(); }
 
 void Queue::start() {
@@ -166,7 +172,8 @@ std::vector<Queue::Jobs::iterator> Queue::line() {
 }
 
 std::string Queue::kind(const Values& v) {
-    return text(v, "shape.resolution") + (on(v, "texture.enabled") ? "-color" : "");
+    const std::string model = text(v, "shape.model");
+    return text(v, "shape.resolution") + (model.empty() || model == "trellis" ? "" : "-" + model) + (on(v, "texture.enabled") ? "-color" : "");
 }
 
 int Queue::running() const {
@@ -200,7 +207,7 @@ Json Queue::view(const Job& j, const std::string& owner) const {
     o.set("id", j.id).set("name", j.name).set("by", j.by).set("mine", !owner.empty() && j.owner == owner).set("state", j.state);
     o.set("created", j.created).set("started", j.started).set("finished", j.finished).set("stage", j.stage).set("progress", j.progress);
     o.set("error", j.error).set("model", j.model).set("views", j.pictures.size());
-    o.set("detail", text(j.v, "shape.resolution")).set("steps", real(j.v, "shape.steps")).set("color", on(j.v, "texture.enabled"));
+    o.set("detail", text(j.v, "shape.resolution")).set("ai", text(j.v, "shape.model")).set("steps", real(j.v, "shape.steps")).set("color", on(j.v, "texture.enabled"));
     return o;
 }
 
@@ -243,8 +250,9 @@ Json Queue::list(const std::string& owner) {
         waiting.push(o);
     }
     const char* const details[] = {"512", "1024", "1536"};
-    for (int i = 0; i < 6; ++i) {   // what a request sent now would take
-        const std::string k = std::string(details[i / 2]) + (i % 2 ? "-color" : "");
+    const char* const models[] = {"", "-direct3d", "-pixal3d"};
+    for (int i = 0; i < 18; ++i) {   // what a request sent now would take
+        const std::string k = std::string(details[i / 2 % 3]) + models[i / 6] + (i % 2 ? "-color" : "");
         const double e = per12(k, std::max(n, std::min(limit, active + (int)w.size() + 1)));
         if (e > 0) times.set(k, e);
     }
@@ -312,6 +320,24 @@ void Queue::progress(const std::string& id, double p, const std::string& stage) 
     }
 }
 
+bool Queue::takeChip(const std::function<bool()>& giveUp) {
+    { std::lock_guard<std::mutex> lock(m_); ++guests_; }
+    for (;;) {
+        const bool enough = giveUp();   // not with the lock: it may ask for one of its own
+        std::unique_lock<std::mutex> lock(m_);
+        if (enough || stopping_) { --guests_; cv_.notify_all(); return false; }
+        if (!guest_ && !running()) { guest_ = true; return true; }
+        cv_.wait_for(lock, std::chrono::milliseconds(200));
+    }
+}
+
+void Queue::freeChip() {
+    { std::lock_guard<std::mutex> lock(m_); guest_ = false; --guests_; }
+    cv_.notify_all();
+}
+
+int Queue::busy() { std::lock_guard<std::mutex> lock(m_); return running(); }
+
 void Queue::loop() {
     for (;;) {
         std::string id;
@@ -319,7 +345,7 @@ void Queue::loop() {
             std::unique_lock<std::mutex> lock(m_);
             while (!stopping_) {
                 const std::vector<Jobs::iterator> w = line();
-                if (!w.empty() && !settings_.on("queue.paused") && running() < settings_.integer("queue.concurrent")) {
+                if (!w.empty() && !guests_ && !settings_.on("queue.paused") && running() < settings_.integer("queue.concurrent")) {
                     Job& j = *w[0];
                     id = j.id;
                     j.state = "running"; j.started = now(); j.progress = 0; j.stage = "Starting";
@@ -352,6 +378,8 @@ std::vector<std::string> Queue::engineCommand(const Job& j, const std::string& d
     }
     add("--output", dir + "/raw.glb");
     add("--models", text(s, "engine.models"));
+    const std::string model = text(j.v, "shape.model");
+    if (!model.empty() && model != "trellis") add("--model", model);   // empty in requests from before there was a choice
     add("--res", text(j.v, "shape.resolution"));
     add("--steps", text(j.v, "shape.steps"));
     add("--seed", text(j.v, "shape.seed"));
@@ -384,7 +412,8 @@ std::vector<std::string> Queue::engineCommand(const Job& j, const std::string& d
 std::vector<std::string> Queue::finishCommand(const Job& j, const std::string& dir, const Values& s) const {
     std::vector<std::string> a;
     a.push_back(text(s, "engine.finisher"));
-    a.push_back(dir + (on(j.v, "texture.enabled") ? "/raw.glb" : "/raw.ply"));   // the textured path writes no PLY
+    // Neither the textured path nor Direct3D-V3 writes a PLY.
+    a.push_back(dir + (on(j.v, "texture.enabled") || text(j.v, "shape.model") == "direct3d" ? "/raw.glb" : "/raw.ply"));
     a.push_back(dir + "/final.glb");
     const std::string o[] = {"--res", text(j.v, "shape.resolution"), "--faces", text(j.v, "mesh.faces"),
                              "--band", text(j.v, "mesh.band"), "--remesh", text(j.v, "mesh.remesh"),
@@ -404,6 +433,8 @@ void Queue::run(const std::string& id) {
     const Values s = settings_.all();
     const std::string dir = dirOf(id);
     const bool color = on(j.v, "texture.enabled");
+    const std::string ai = text(j.v, "shape.model");
+    const int detail = integer(j.v, "shape.resolution"), passes = detail / 512;   // Direct3D-V3: 512, then 1024, then 1536
     std::string log;
     FILE* lf = std::fopen((dir + "/log.txt").c_str(), "wb");
     double from = 0.0, to = 0.01;
@@ -419,6 +450,12 @@ void Queue::run(const std::string& id) {
             flows = 0;
             progress(id, from, kStages[i].label);
         }
+        int at = 0, k3 = 0, n3 = 0;
+        const size_t d = l.find("[d3d ");
+        if (ai == "direct3d" && d != std::string::npos && std::sscanf(l.c_str() + d, "[d3d %d] step %d/%d", &at, &k3, &n3) == 3 && n3 > 0) {
+            progress(id, from + (to - from) * std::min(1.0, (at / 512 - 1 + (double)k3 / n3) / passes), "");
+            return;
+        }
         const size_t f = l.find("[flow] [");
         if (f == std::string::npos) return;
         const size_t e = l.find(']', f + 8);
@@ -427,7 +464,12 @@ void Queue::run(const std::string& id) {
         if (k == 0) ++flows;
         // At 1024 and 1536 the detail stage samples twice; the second pass is most of it.
         double q = (double)k / n;
-        if (text(j.v, "shape.resolution") != "512" && from == (color ? kStages[3].color : kStages[3].plain))
+        if (startsWith(ai, "direct3d")) {   // two networks make the first shape; a colored run samples once more
+            const double part = std::min(1.0, (flows <= 1 ? 0.6 * q : flows == 2 ? 0.6 + 0.4 * q : q));
+            progress(id, from + (to - from) * part, "");
+            return;
+        }
+        if (detail != 512 && from == (color ? kStages[3].color : kStages[3].plain))
             q = flows <= 1 ? 0.15 * q : 0.15 + 0.85 * q;
         progress(id, from + (to - from) * std::min(1.0, q), "");
     };

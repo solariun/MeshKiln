@@ -59,7 +59,8 @@ int main(int argc, char** argv) {
     mk::Library library(settings);
     if (!library.prepare()) { std::fprintf(stderr, "Cannot write to the folder %s\n", library.dir().c_str()); return 1; }
     mk::Queue queue(settings, library);
-    mk::Web web(settings, queue, library);
+    mk::Draw draw(settings, queue);
+    mk::Web web(settings, queue, library, draw);
     settings.onChange([&](const std::vector<std::string>&) { library.prepare(); queue.wake(); });
 
     inix::HttpServer http([&](const inix::Request& r) { return web.answer(r); });
@@ -71,11 +72,13 @@ int main(int argc, char** argv) {
     server = &http;
     std::signal(SIGINT, onSignal);
     std::signal(SIGTERM, onSignal);
+    draw.start();
     queue.start();   // after the port is ours: two servers must not share one queue
     std::printf("MeshKiln %s at http://%s:%d/\n", MESHKILN_VERSION, host == "0.0.0.0" || host == "::" ? "localhost" : host.c_str(), http.port());
     std::fflush(stdout);
     http.run();
     std::printf("Stopping. An unfinished model starts again next time.\n");
+    draw.stop();
     queue.stop();
     return 0;
 }

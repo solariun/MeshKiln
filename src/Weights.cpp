@@ -3,6 +3,8 @@
 
 #include <sys/stat.h>
 
+#include <cstdlib>
+
 #include "Util.h"
 
 namespace mk {
@@ -30,6 +32,27 @@ const File kFiles[] = {
     {"tex_flow_1024", "Finer colors.", "color above 512", 730548224, 1376178176, 2586734336},
     {"tex_dec", "Turns the colors into an image.", "color", 845414272, 881344576, 948713888},
 };
+// Other AI models on the same engine. They stand beside any type above and share its files.
+struct Extra { const char *id, *label, *says, *page; };
+const Extra kExtras[] = {
+    {"direct3d", "Direct3D-V3", "Takes the shape TRELLIS.2 makes and works out its surface anew, for finer detail. Slower than TRELLIS.2 alone at Detail 512.", "https://huggingface.co/ilintar/direct3d-v3-gguf"},
+    {"pixal3d", "Pixal3D", "TRELLIS.2 trained further to keep every part where the picture shows it.", "https://huggingface.co/vegax87/Pixal3D"},
+};
+// detail: from which Detail it is needed; color: only for color. Sizes as published on 2026-12-26.
+struct ExtraFile { const char *model, *source, *name, *does; int detail; bool color; double bytes; };
+const ExtraFile kExtraFiles[] = {
+    {"direct3d", "https://huggingface.co/ilintar/direct3d-v3-gguf", "dinov3_vithplus", "Looks at the picture more closely.", 512, false, 1682365792},
+    {"direct3d", "https://huggingface.co/ilintar/direct3d-v3-gguf", "d3dv3_512", "Works out the surface.", 512, false, 3043352992},
+    {"direct3d", "https://huggingface.co/ilintar/direct3d-v3-gguf", "d3dv3_1024", "Finer surface.", 1024, false, 3043352992},
+    {"direct3d", "https://huggingface.co/ilintar/direct3d-v3-gguf", "d3dv3_1536", "The finest surface.", 1536, false, 3043352992},
+    {"direct3d", "https://huggingface.co/ilintar/trellis2-gguf", "shape_enc", "Reads the new surface back, to color it.", 512, true, 709034016},
+    {"pixal3d", "https://huggingface.co/vegax87/Pixal3D", "pixal3d_ss_flow", "Works out the rough form in 3D.", 512, false, 2681588992},
+    {"pixal3d", "https://huggingface.co/vegax87/Pixal3D", "pixal3d_shape_flow_512", "Works out the detail of the shape.", 512, false, 2775572064},
+    {"pixal3d", "https://huggingface.co/vegax87/Pixal3D", "pixal3d_naf", "Sharpens what was seen in the picture.", 512, false, 1334656},
+    {"pixal3d", "https://huggingface.co/vegax87/Pixal3D", "pixal3d_shape_flow_1024", "Finer detail.", 1024, false, 2775572064},
+    {"pixal3d", "https://huggingface.co/vegax87/Pixal3D", "pixal3d_tex_flow_1024", "Works out the colors.", 1024, true, 2775670368},
+};
+const size_t kExtraCount = sizeof kExtras / sizeof kExtras[0], kExtraFileCount = sizeof kExtraFiles / sizeof kExtraFiles[0];
 const size_t kTypeCount = sizeof kTypes / sizeof kTypes[0], kFileCount = sizeof kFiles / sizeof kFiles[0];
 const size_t kAlways = 5;   // the first files above, without which no model is made
 double sizeOf(const File& f, size_t type) { return type == 0 ? f.q4 : type == 1 ? f.q8 : f.f16; }
@@ -59,6 +82,23 @@ std::string findType(const std::string& now, size_t type, size_t& files) {
 std::string weightsFolder(const Values& v, const std::string& type) {
     size_t n = 0;
     for (size_t t = 0; t < kTypeCount; ++t) if (type == kTypes[t].id) return findType(text(v, "engine.models"), t, n);
+    return "";
+}
+
+std::string modelFault(const std::string& folder, const std::string& model, const std::string& detail, bool color, size_t pictures) {
+    if (model.empty() || model == "trellis") return "";
+    std::string label = model;
+    for (size_t i = 0; i < kExtraCount; ++i) if (model == kExtras[i].id) label = kExtras[i].label;
+    const int cells = std::atoi(detail.c_str());
+    if (pictures > 1) return label + " uses the front picture only. Turn \"More sides\" off, or choose TRELLIS.2.";
+    if (model == "pixal3d" && color && cells < 1024) return "Pixal3D has no colors at Detail 512. Choose Detail 1024, or turn Color off.";
+    for (size_t i = 0; i < kExtraFileCount; ++i) {
+        const ExtraFile& f = kExtraFiles[i];
+        struct stat st;
+        if (model != f.model || cells < f.detail || (f.color && !color)) continue;
+        if (stat((folder + "/" + f.name + ".gguf").c_str(), &st) != 0 || st.st_size == 0)
+            return label + " needs " + f.name + ".gguf, which is not on this server yet. Run install_linux.sh again, or see the AI model page.";
+    }
     return "";
 }
 
@@ -107,7 +147,24 @@ Json weights(const Values& v) {
         const std::string at = findType(folder, t, have);
         types.push(o.set("ready", !at.empty()).set("used", at == folder).set("have", (double)have));
     }
-    return out.set("source", kSource).set("model", "https://huggingface.co/microsoft/TRELLIS.2-4B").set("engine", "https://github.com/pwilkin/trellis.cpp")
+    Json extras = Json::array();
+    for (size_t e = 0; e < kExtraCount; ++e) {
+        const std::string id = kExtras[e].id;
+        Json o = Json::object(), list = Json::array();
+        double bytes = 0;
+        size_t have = 0, all = 0;
+        for (size_t i = 0; i < kExtraFileCount; ++i) if (id == kExtraFiles[i].model) {
+            const ExtraFile& f = kExtraFiles[i];
+            Json one = Json::object();
+            struct stat st;
+            const bool there = stat((folder + "/" + f.name + ".gguf").c_str(), &st) == 0 && (double)st.st_size == f.bytes;
+            bytes += f.bytes; ++all; have += there;
+            list.push(one.set("name", std::string(f.name) + ".gguf").set("does", f.does).set("bytes", f.bytes).set("have", there).set("link", std::string(f.source) + "/resolve/main/" + f.name + ".gguf?download=true"));
+        }
+        extras.push(o.set("id", id).set("label", kExtras[e].label).set("says", kExtras[e].says).set("page", kExtras[e].page).set("bytes", bytes)
+            .set("ready", have == all).set("have", (double)have).set("files", list).set("command", "sh tools/get-models.sh " + id + " " + folder));
+    }
+    return out.set("extras", extras).set("source", kSource).set("model", "https://huggingface.co/microsoft/TRELLIS.2-4B").set("engine", "https://github.com/pwilkin/trellis.cpp")
         .set("folder", folder).set("installed", installed).set("types", types).set("files", files);
 }
 

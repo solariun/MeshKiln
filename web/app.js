@@ -59,7 +59,8 @@
     return el;
   }
   function drawPics() {
-    $("pics").replaceChildren(drop("front", true), many ? h("div", { class: "sides" }, SIDES.slice(1).map(s => drop(s))) : "");
+    drawArt();
+    $("pics").replaceChildren(drop("front", true), sides() ? h("div", { class: "sides" }, SIDES.slice(1).map(s => drop(s))) : "");
     refresh();
   }
   addEventListener("paste", e => { const f = [...(e.clipboardData ? e.clipboardData.files : [])].find(f => f.type.startsWith("image/")); if (f && !$("page-create").hidden) { e.preventDefault(); setPic(many && pics.front ? SIDES.find(s => !pics[s]) || "front" : "front", f); } });
@@ -72,13 +73,19 @@
     controls[p.key] = c;
     const flat = p.type === "switch";
     const el = h("div", { class: "field" + (flat ? " flat" : "") }, h("div", { class: "name" }, h("label", { htmlFor: c.id }, p.label, p.help ? h("button", { type: "button", class: "why", "aria-label": "About " + p.label, onclick: e => { e.preventDefault(); help.hidden = !help.hidden; } }, "?") : null), flat ? c.el : null), flat ? null : c.el, help, err);
+    if (p.key === "shape.model") updates.push(() => { const v = $("many"); if (!v) return; const off = get("shape.model") !== "trellis"; if (v.disabled !== off) { v.disabled = off; v.checked = !off && many; drawPics(); } });
     updates.push(() => { el.hidden = !active(p, get, params) || (/^image\.(blend|yaw|stages)$/.test(p.key) && count() < 2); err.textContent = el.hidden ? "" : fault(p, get(p.key)); });
     return el;
   }
-  const count = () => SIDES.filter(s => pics[s] && (many || s === "front")).length;
+  // The other AI models see the front picture only.
+  const sides = () => many && get("shape.model") === "trellis", aiName = id => ({ direct3d: "Direct3D-V3", pixal3d: "Pixal3D" })[id] || "TRELLIS.2";
+  const count = () => SIDES.filter(s => pics[s] && (sides() || s === "front")).length;
+  // What stands in the way of the chosen AI model, in words.
+  const aiFault = () => get("shape.model") === "pixal3d" && get("texture.enabled") === "on" && get("shape.resolution") === "512" ? "Pixal3D has no colors at Detail 512. Choose Detail 1024, or turn Color off."
+    : ((info.model_faults || {})[get("shape.model")] || {})[get("shape.resolution") + (get("texture.enabled") === "on" ? "-color" : "")] || "";
   const SHORT = {
     image: () => ({ auto: "automatic cut-out", birefnet: "neural cut-out", threshold: "white background" })[get("image.background")],
-    shape: () => `${get("shape.resolution")}, ${get("shape.steps")} steps`, mesh: () => (+get("mesh.faces") ? nice(+get("mesh.faces")) : "all") + " triangles",
+    shape: () => `${get("shape.model") === "trellis" ? "" : aiName(get("shape.model")) + ", "}${get("shape.resolution")}, ${get("shape.steps")} steps`, mesh: () => (+get("mesh.faces") ? nice(+get("mesh.faces")) : "all") + " triangles",
     print: () => `${get("print.size")} mm` + (get("print.base") === "none" ? "" : ", " + get("print.base") + " base"), texture: () => get("texture.enabled") === "on" ? "with a colored copy" : "off" };
 
   function buildCreate() {
@@ -94,10 +101,10 @@
     const views = h("input", { type: "checkbox", role: "switch", class: "ix-switch", id: "many", onchange: () => { many = views.checked; drawPics(); } });
     const presets = h("div", { class: "presets", role: "group", "aria-label": "Quality" }, PRESETS.map(([n, s, v]) => {
       const b = h("button", { type: "button", onclick: () => set(v) }, n, h("small", {}, s));
-      updates.push(() => { b.setAttribute("aria-pressed", Object.entries(v).every(([k, x]) => get(k) === x)); b.disabled = v["shape.resolution"] !== "512" && !info.high_detail; });
+      updates.push(() => { b.setAttribute("aria-pressed", Object.entries(v).every(([k, x]) => get(k) === x)); b.disabled = v["shape.resolution"] !== "512" && get("shape.model") === "trellis" && !info.high_detail; });
       return b;
     }));
-    $("create").replaceChildren(h("div", { class: "fields" }, h("div", { id: "pics" }), h("div", { class: "toggle" }, h("label", { htmlFor: "many" }, "More sides (better backs)"), views),
+    $("create").replaceChildren(h("div", { class: "fields" }, drawBox, h("div", { id: "pics" }), h("div", { class: "toggle" }, h("label", { htmlFor: "many" }, "More sides (better backs)"), views),
       h("div", { class: "pair" }, h("div", {}, h("label", { htmlFor: "name" }, "Name of the model"), h("input", { id: "name", type: "text", maxLength: 60 })), h("div", {}, h("label", { htmlFor: "by" }, "Your name"), h("input", { id: "by", type: "text", maxLength: 40, value: store.get("mk-by") || "", placeholder: "Shown in the queue", oninput: e => store.set("mk-by", e.target.value) }))),
       presets, sections, h("button", { type: "button", class: "link", onclick: () => set(Object.fromEntries(make.map(p => [p.key, schema.values[p.key]]))) }, "Back to the server's defaults")),
       h("div", { class: "send" }, h("p", { id: "cost" }), h("button", { id: "send", class: "go", type: "submit" }, "Make the model")));
@@ -105,16 +112,17 @@
     drawPics();
   }
   function set(v) { for (const [k, x] of Object.entries(v)) if (k in controls) { values[k] = x; controls[k].set(x); } refresh(); }
-  function expected() { const t = queue && queue.times && queue.times[get("shape.resolution") + (get("texture.enabled") === "on" ? "-color" : "")]; return t ? t * get("shape.steps") / 12 : 0; }
+  function expected() { const t = queue && queue.times && queue.times[get("shape.resolution") + (get("shape.model") === "trellis" ? "" : "-" + get("shape.model")) + (get("texture.enabled") === "on" ? "-color" : "")]; return t ? t * get("shape.steps") / 12 : 0; }
   function refresh() {
     updates.forEach(f => f());
     if (!$("cost")) return;
     const bad = schema.params.some(p => p.key in controls && active(p, get, params) && fault(p, get(p.key))), own = expected(), full = queue && (queue.waiting.length || queue.running.length >= queue.concurrent), n = full ? queue.waiting.length + queue.running.length : 0;
+    const ai0 = aiFault();
     const last = queue ? queue.next_in : 0;
     const wait = !n ? "" : n === 1 ? ", after 1 other" : `, after ${n} others`;
-    $("cost").className = bad ? "err" : "";
-    $("cost").textContent = bad ? "Fix the marked settings first." : !pics.front ? "Add a picture to begin." : own ? `About ${span(own)}${wait}${n && last !== undefined ? `, ready in about ${span(last + own)}` : ""}.` : `No estimate yet: nothing like this has run here${wait}.`;
-    $("send").disabled = bad || !pics.front || sending || info.faults.length > 0;
+    $("cost").className = bad || ai0 ? "err" : "";
+    $("cost").textContent = bad ? "Fix the marked settings first." : ai0 ? ai0 : !pics.front ? "Add a picture to begin." : own ? `About ${span(own)}${wait}${n && last !== undefined ? `, ready in about ${span(last + own)}` : ""}.` : `No estimate yet: nothing like this has run here${wait}.`;
+    $("send").disabled = bad || !!ai0 || !pics.front || sending || info.faults.length > 0;
     store.set("mk-values", JSON.stringify(values));
   }
   const send = async e => {
@@ -122,13 +130,74 @@
     if (sending) return;
     sending = true; refresh();
     const f = new FormData();
-    for (const s of SIDES) if (pics[s] && (many || s === "front")) f.append(s, pics[s].file);
+    for (const s of SIDES) if (pics[s] && (sides() || s === "front")) f.append(s, pics[s].file);
     f.append("name", $("name").value); f.append("by", $("by").value);
     for (const [k, v] of Object.entries(values)) if (active(params[k], get, params)) f.append(k, v);
     try { await api("POST", "/jobs", f); toast("In the queue. You can send another one, or close this page."); await poll(); }
     catch (x) { toast(x.message); }
     sending = false; refresh();
   };
+
+  // --- pictures from words ---------------------------------------------------------------------
+  let art = null, from = [], artTimer, following = false;
+  const artShape = () => store.get("mk-shape") || "portrait";
+  const words = h("textarea", { id: "words", rows: 4, maxLength: 2000, placeholder: "A grey resin statue of an armoured dragon knight, whole figure, seen from the front, plain white background", oninput: () => { store.set("mk-words", words.value); drawArt(); } });
+  words.value = store.get("mk-words") || "";
+  const fromFile = h("input", { type: "file", accept: "image/*", multiple: true, hidden: true, onchange: tell(async () => { const f = [...fromFile.files]; fromFile.value = ""; for (const x of f) addFrom(await toPng(x)); }) });
+  const artModels = h("div", { class: "pills", role: "group", "aria-label": "Picture model" }), artFrom = h("div", { class: "from" }), artShapes = h("div", { class: "pills", role: "group", "aria-label": "Shape of the picture" }), artNote = h("p", { class: "sub" }), artList = h("ul", { class: "art" });
+  const artGo = h("button", { type: "button", class: "go", onclick: tell(async () => {
+    const f = new FormData();
+    f.append("prompt", words.value); f.append("shape", artShape());
+    for (const p of from) f.append("picture", p.file);
+    artGo.disabled = true;
+    try { await api("POST", "/pictures", f); } finally { artGo.disabled = false; }
+    await pollArt();
+  }) }, "Draw the picture");
+  const drawBox = h("details", { class: "sec draw", open: store.get("mk-draw") === "1", ontoggle: () => store.set("mk-draw", drawBox.open ? "1" : "0") }, h("summary", {}, "Draw a picture from words", h("span", {}, "optional")),
+    h("div", { class: "field" }, h("label", { htmlFor: "words" }, "What should it show?"), words),
+    h("div", { class: "field" }, h("div", { class: "name" }, h("span", {}, "Start from pictures")), artFrom, fromFile, h("p", {}, "Up to four, or none. Say what to change, or how to put them together.")),
+    h("div", { class: "field" }, artShapes), h("div", { class: "field" }, h("div", { class: "name" }, h("span", {}, "Picture model")), artModels, artNote), artGo, artList);
+  function addFrom(file) { if (from.length >= 4) throw new Error("Four pictures at most. Remove one first."); from.push({ file, url: URL.createObjectURL(file) }); drawArt(); }
+  const artFile = async i => new File([await (await fetch(`/api/pictures/${i.id}/png`)).blob()], (i.prompt.slice(0, 40).trim() || "picture") + ".png", { type: "image/png" });
+  async function useArt(m) { following = true; art = await api("POST", "/pictures/model", { use: m.id }); drawArt(); drawSwitch(); pollArt(); if (!$("page-model").hidden) drawWeights(); }
+  const artButton = m => h("button", { type: "button", disabled: !m.ready || (art.state.changing && m.used), "aria-pressed": String(m.used), title: m.ready ? m.says : "Not downloaded. See the AI model page.", onclick: tell(() => m.used ? null : useArt(m)) }, m.label);
+  let artKey = "";
+  function drawArt() {
+    if (!art) return;
+    const now = art.models.find(m => m.used) || {};
+    artModels.replaceChildren(...art.models.map(artButton));
+    artNote.className = art.state.failed || (!art.state.online && !art.state.changing) ? "err" : "sub";
+    artNote.textContent = art.state.changing ? `${now.label} is being turned on.` : art.state.error ? art.state.error : !art.state.online ? "Its files are not on the server yet. See the AI model page." : now.says + (now.seconds ? ` About ${span(now.seconds)} for a picture.` : "");
+    artShapes.replaceChildren(...["portrait", "square", "landscape"].map(s => h("button", { type: "button", "aria-pressed": String(artShape() === s), onclick: () => { store.set("mk-shape", s); drawArt(); } }, s[0].toUpperCase() + s.slice(1))));
+    artFrom.replaceChildren(...from.map((p, n) => h("span", {}, h("img", { src: p.url, alt: "Picture " + (n + 1) + " to start from" }), h("button", { type: "button", "aria-label": "Remove picture " + (n + 1), onclick: () => { URL.revokeObjectURL(p.url); from.splice(n, 1); drawArt(); } }, "\u00d7"))),
+      from.length < 4 ? h("button", { type: "button", onclick: () => fromFile.click() }, "Add") : "", from.length < 4 && pics.front && !from.some(p => p.file === pics.front.file) ? h("button", { type: "button", onclick: tell(async () => addFrom(pics.front.file)) }, "Use the one below") : "");
+    artGo.disabled = !words.value.trim() || !(art.state.online || art.state.changing);
+    const key = JSON.stringify(art.items.map(i => [i.id, i.state, i.stage, Math.round(i.progress * 100), i.ahead, i.models]));
+    if (key === artKey) return;
+    artKey = key;
+    artList.replaceChildren(...[...art.items].reverse().map(i => h("li", {}, i.state === "done" ? h("a", { href: `/api/pictures/${i.id}/png`, target: "_blank", rel: "noopener" }, h("img", { src: `/api/pictures/${i.id}/png`, alt: i.prompt, loading: "lazy" })) : "",
+      h("p", { title: i.prompt }, i.prompt), h("small", { class: i.state === "failed" ? "bad" : "sub" }, i.state === "failed" ? i.error : i.state === "running" ? `${i.stage}, ${Math.round(i.progress * 100)}%` : i.state === "waiting" ? (i.models ? "After the 3D model being made" : i.ahead ? `After ${i.ahead} other${i.ahead > 1 ? "s" : ""}` : "Starting") : i.state === "cancelled" ? "Stopped" : `${i.model}, ${span(i.finished - i.started)}`),
+      i.state === "running" ? h("div", { class: "heat" }, h("i", { style: `width:${i.progress * 100}%` })) : "",
+      h("div", { class: "acts" }, i.state === "done" ? [h("button", { type: "button", class: "go", onclick: tell(async () => { await setPic("front", await artFile(i)); $("pics").scrollIntoView({ block: "center" }); }) }, "Use for 3D"), h("button", { type: "button", onclick: tell(async () => { addFrom(await artFile(i)); words.focus(); }) }, "Change it")] : "",
+        h("button", { type: "button", onclick: tell(async () => { await api("DELETE", "/pictures/" + i.id); await pollArt(); }) }, i.state === "running" ? "Stop" : i.state === "waiting" ? "Cancel" : "Delete")))));
+  }
+  // The panel with every step of turning a model on, as it happens.
+  function drawSwitch() {
+    const s = art.state, m = art.models.find(x => x.id === s.model) || {}, box = $("switching");
+    if (s.changing) following = true;
+    if (!following || !s.steps.length) { box.replaceChildren(); return; }
+    const secs = (s.ended || art.now) - s.since, close = () => { following = false; box.replaceChildren(); };
+    box.replaceChildren(h("section", { class: "ix-kit" + (s.failed ? " failed" : s.changing ? " busy" : "") }, h("h2", {}, h("i", {}), s.failed ? `${m.label} did not start` : s.changing ? `Turning on ${m.label}` : `${m.label} is online`),
+      h("ol", { class: "steps" }, s.steps.map(x => h("li", { class: "is-" + x.state }, h("b", {}, { done: "\u2713", now: "", todo: "", failed: "!" }[x.state]), h("span", {}, x.label, x.note ? h("small", {}, x.note) : "")))),
+      h("div", { class: "heat", role: "progressbar", "aria-label": "Progress", "aria-valuenow": Math.round(s.progress * 100), "aria-valuemin": 0, "aria-valuemax": 100 }, h("i", { style: `width:${s.progress * 100}%` })),
+      h("p", {}, s.failed ? s.error : s.changing ? `${span(secs)} so far. The page and the 3D models go on as usual.` : `Loaded and tried in ${span(secs)}. New pictures are drawn with it.`),
+      s.changing ? "" : h("div", {}, h("button", { type: "button", onclick: close }, "OK"))));
+  }
+  async function pollArt() {
+    clearTimeout(artTimer);
+    try { art = await api("GET", "/pictures"); drawArt(); drawSwitch(); } catch (e) { /* the queue's own check says so */ }
+    artTimer = setTimeout(pollArt, art && (art.state.changing || art.items.some(i => i.state === "running" || i.state === "waiting")) ? 1000 : document.hidden ? 20000 : 6000);
+  }
 
   // --- the model in the middle ---------------------------------------------------------------
   let viewer = null, mode = 0, load = 0;
@@ -226,7 +295,7 @@
 
   // --- queue ---------------------------------------------------------------------------------
   let seen = null;
-  const what = j => [j.detail, j.steps + " steps", j.color ? "color" : "", j.views > 1 ? j.views + " sides" : "", j.by ? "by " + j.by : ""].filter(Boolean).join(", ");
+  const what = j => [j.ai && j.ai !== "trellis" ? aiName(j.ai) : "", j.detail, j.steps + " steps", j.color ? "color" : "", j.views > 1 ? j.views + " sides" : "", j.by ? "by " + j.by : ""].filter(Boolean).join(", ");
   const host = () => info.admin && (info.password || ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname));
   const drop1 = (j, t) => h("button", { type: "button", onclick: tell(async () => { await api("DELETE", "/jobs/" + j.id); await poll(); }) }, t);
   function drawQueue() {
@@ -299,13 +368,21 @@
       h("div", { class: "kinds" }, w.types.map(t => h("section", { class: t.used ? "on" : "" }, h("h3", {}, t.label), h("p", { class: "big" }, gb(t.bytes)), h("p", {}, t.says),
         h("button", { type: "button", class: t.ready && !t.used ? "go" : "", disabled: !t.ready || t.used, "aria-pressed": String(t.used), onclick: tell(() => use(t)) }, t.used ? "In use" : t.ready ? "Use this" : "Not downloaded"),
         h("small", {}, t.ready && t.have < w.files.length ? `${w.files.length - t.have} files for color, cut-out or high detail are missing. ` : "", out(t.page, "See the files"))))),
+      h("h3", {}, "Other AI models"), h("p", {}, "They work beside the type in use. Choose one for each request, under Shape."),
+      h("div", { class: "kinds" }, w.extras.map(x => h("section", { class: x.ready ? "on" : "" }, h("h3", {}, x.label), h("p", { class: "big" }, gb(x.bytes)), h("p", {}, x.says),
+        h("p", { class: x.ready ? "good" : "" }, x.ready ? "Complete on this server" : x.have ? `${x.have} of ${x.files.length} files are here` : "Not downloaded"),
+        x.files.map(f => h("small", {}, out(f.link, f.name), `, ${gb(f.bytes)}. ${f.does}${f.have ? "" : " Not here."}`)), h("small", {}, out(x.page, "See the files"))))),
+      h("h3", {}, "Picture models"), h("p", {}, "They draw a picture from words, or change yours, before it becomes 3D. One is on at a time; click another to turn it on."),
+      h("div", { class: "kinds" }, (art ? art.models : []).map(m => h("section", { class: m.used ? "on" : "" }, h("h3", {}, m.label), h("p", { class: "big" }, gb(m.bytes)), h("p", {}, m.says),
+        h("button", { type: "button", class: m.ready && !m.used ? "go" : "", disabled: !m.ready || m.used, "aria-pressed": String(m.used), onclick: tell(() => useArt(m)) }, m.used ? "In use" : m.ready ? "Use this" : "Not downloaded"),
+        h("small", {}, m.license + ". ", out(m.page, "About it"))))),
       h("h3", {}, "Download on the server"), h("p", {}, "In MeshKiln's folder, run the line for the type you want. It checks every file and continues where it stopped."),
-      h("dl", { class: "cmds" }, w.types.map(t => [h("dt", {}, t.label), h("dd", {}, h("code", {}, t.command), h("button", { type: "button", onclick: tell(async () => { if (!navigator.clipboard) throw new Error("Copying needs localhost or https. Select the line instead."); await navigator.clipboard.writeText(t.command); toast("Copied."); }) }, "Copy"))])),
-      h("p", {}, "Then click the type above. Run install_linux.sh again to get every type at once."),
+      h("dl", { class: "cmds" }, [...w.types, ...w.extras, ...(art ? art.models : [])].map(t => [h("dt", {}, t.label), h("dd", {}, h("code", {}, t.command), h("button", { type: "button", onclick: tell(async () => { if (!navigator.clipboard) throw new Error("Copying needs localhost or https. Select the line instead."); await navigator.clipboard.writeText(t.command); toast("Copied."); }) }, "Copy"))])),
+      h("p", {}, "Then click the type above. Run install_linux.sh again to get every type and model at once."),
       h("h3", {}, "Or download single files"), h("p", {}, "Click a size to download. Put the files, with their names unchanged, into one folder on the server."),
       h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["File", "Needed for", ...w.types.map(t => t.id), "Installed"].map(x => h("th", {}, x)))),
         h("tbody", {}, w.files.map(f => h("tr", {}, h("td", {}, h("b", {}, f.name), h("small", {}, f.does)), h("td", {}, f.need), w.types.map(t => h("td", {}, out(f.links[t.id], gb(f.sizes[t.id])))), h("td", { class: f.have ? "good" : "sub" }, !f.have ? "no" : f.have === "same" ? "yes" : f.have === "other" ? "yes, other size" : f.have)))))),
-      h("p", { class: "sub" }, "The files include DINOv3 by Meta, which has its own license; read it before commercial use. The engine also knows other models (Pixal3D, Direct3D-V3); MeshKiln does not use those.")));
+      h("p", { class: "sub" }, "The files include DINOv3 by Meta, which has its own license; read it before commercial use.")));
   });
 
   // --- settings, pages, start ----------------------------------------------------------------
@@ -334,7 +411,9 @@
     try { viewer = new MeshView.Viewer($("view")); } catch (e) { note.textContent = e.message; }
     marks();
     try { await getInfo(); await getSchema(); } catch (e) { $("fault").hidden = false; $("fault").textContent = e.message + " Reload the page when it is back."; return; }
+    art = await api("GET", "/pictures").catch(() => null);
     buildCreate(); route();
+    pollArt();
     await poll();
     const r = await api("GET", "/models?per=1").catch(() => null);
     await models();

@@ -62,6 +62,8 @@ int main() {
     writeThumbnail(d + "/p.png", pm, NULL, 128);
     readFile(d + "/p.png", pic);
 
+    setenv("MESHKILN_FAKE_PNG", (d + "/p.png").c_str(), 1);
+
     const std::vector<std::string> mistakes = schema().selfCheck();
     for (size_t i = 0; i < mistakes.size(); ++i) std::printf("  %s\n", mistakes[i].c_str());
     CHECK(mistakes.empty());
@@ -75,7 +77,8 @@ int main() {
         Library l(s);
         CHECK(l.prepare());
         Queue q(s, l);
-        Web web(s, q, l);
+        Draw draw(s, q);
+        Web web(s, q, l, draw);
         s.onChange([&](const std::vector<std::string>&) { q.wake(); });
         q.start();
         Client ann = {web, "ann", "", true}, bob = {web, "bob", "", true}, host = {web, "", "", false};
@@ -113,6 +116,24 @@ int main() {
         ann.send("tinted", pic, "texture.enabled", "on");
         CHECK(waitFor([&]() { return ann.get("/api/models/tinted").get("color").asBool(); }) && exists(d + "/CONVERTED/.meshkiln/tinted.color.glb") && exists(d + "/CONVERTED/.meshkiln/tinted.glb"));
         CHECK(ann.get("/api/models?filter=color").get("total").asNumber() == 1 && ann.ask("GET", "/api/models/tinted/thumb").status == 200 && ann.ask("DELETE", "/api/models/tinted").status == 200 && !exists(d + "/CONVERTED/.meshkiln/tinted.color.glb"));
+
+        // Another AI model: refused in words until its files are here, then run with its own output file and its own times.
+        CHECK(ann.send("d", pic, "shape.model", "direct3d").status == 503 && ann.send("d", pic, "shape.model", "direct3d").body.find("dinov3_vithplus.gguf") != std::string::npos && ann.send("d", pic, "shape.model", "nonsense").status == 422);
+        CHECK(!ann.get("/api/info").get("model_faults").get("direct3d").get("512").asString().empty());
+        const char* extra[] = {"dinov3_vithplus", "d3dv3_512", "pixal3d_ss_flow", "pixal3d_shape_flow_512", "pixal3d_naf"};
+        for (int i = 0; i < 5; ++i) writeFile(d + "/models/" + extra[i] + ".gguf", "x");
+        CHECK(ann.send("d", pic, "shape.model", "direct3d", "back").status == 422);   // the front picture only
+        const std::string d3 = idOf(ann.send("finer", pic, "shape.model", "direct3d"));
+        CHECK(waitFor([&]() { const Json r = ann.get("/api/jobs").get("running"); return r.size() > 0 && r.at(0).get("stage").asString() == "Working out the surface anew" && r.at(0).get("progress").asNumber() > 0.6; }));
+        CHECK(waitFor([&]() { return ann.get("/api/models/finer").isObject() && ann.get("/api/jobs").get("running").size() == 0; }));
+        CHECK(q.log(d3, log) && log.find("--model direct3d") != std::string::npos && log.find("raw.glb " ) != std::string::npos);
+        std::string learned;   // under a second here, so only that it has a place of its own
+        CHECK(readFile(d + "/work/times.json", learned) && learned.find("\"512-direct3d\"") != std::string::npos);
+        CHECK(ann.get("/api/info").get("model_faults").get("direct3d").get("512").asString().empty() && !ann.get("/api/info").get("model_faults").get("direct3d").get("1024").asString().empty());
+        s.change({{"shape.model", "pixal3d"}}, p);   // as the server's default
+        CHECK(ann.send("d", pic, "texture.enabled", "on").status == 422 && ann.send("d", pic, "shape.resolution", "1024").status == 503);
+        s.change({{"shape.model", "trellis"}}, p);
+        CHECK(ann.get("/api/weights").get("extras").size() == 2 && !ann.get("/api/weights").get("extras").at(0).get("ready").asBool());
 
         // Failures reach the person in words.
         idOf(ann.send("oom", pic, "shape.seed", "13"));
@@ -200,6 +221,50 @@ int main() {
         CHECK(ann.ask("PUT", "/api/settings", theme).status == 403);
 
         // Stop in the middle: the request must be there again after a restart.
+        // Pictures from words. Nothing is offered before the files are here.
+        s.change({{"draw.program", engine}, {"draw.models", d + "/draw"}, {"queue.max_per_person", "5"}, {"access.password", ""}}, p);
+        makeDirs(d + "/draw");
+        const auto draws = [&](Client& c, const std::string& words, const std::string& from, const std::string& shape) {
+            std::string b = "--B\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n" + words + "\r\n--B\r\nContent-Disposition: form-data; name=\"shape\"\r\n\r\n" + shape;
+            if (!from.empty()) b += "\r\n--B\r\nContent-Disposition: form-data; name=\"picture\"; filename=\"a.png\"\r\n\r\n" + from;
+            return c.ask("POST", "/api/pictures", b + "\r\n--B--\r\n", "multipart/form-data; boundary=B");
+        };
+        CHECK(!ann.get("/api/pictures").get("state").get("online").asBool() && draws(ann, "a dragon", "", "portrait").status == 422);
+        CHECK(ann.ask("POST", "/api/pictures/model", "{\"use\":\"flux2\"}").status == 422);
+        const char* paints[] = {"qwen-image-2.1-turbo-Q8_0.gguf", "qwen_image_2.1-Q8_0.gguf", "Qwen3VL-8B-Instruct-Q4_K_M.gguf", "mmproj-Qwen3VL-8B-Instruct-F16.gguf", "qwen_image_2.1_vae_bf16.safetensors", "flux-2-klein-4b-Q8_0.gguf", "Qwen3-4B-Q8_0.gguf", "flux2-vae.safetensors"};
+        for (int i = 0; i < 8; ++i) writeFile(d + "/draw/" + paints[i], "x");
+        draw.start();
+        Json art = ann.get("/api/pictures");
+        CHECK(art.get("state").get("online").asBool() && art.get("model").asString() == "turbo" && art.get("models").size() == 4);
+        CHECK(draws(ann, "", "", "portrait").status == 422 && draws(ann, "x", "not a picture", "portrait").status == 415 && draws(ann, "x", "", "round").status == 422);
+        const std::string drawn = idOf(draws(ann, "a \"dragon\"; $(rm -r x)", pic, "portrait"));
+        CHECK(!drawn.empty() && waitFor([&]() { const Json i = ann.get("/api/pictures").get("items").at(0); return i.get("state").asString() == "running" && i.get("stage").asString() == "Drawing"; }));
+        CHECK(ann.send("behind the picture", pic).status == 202);   // a model waits while a picture is drawn
+        CHECK(ann.get("/api/jobs").get("running").size() == 0 && ann.get("/api/jobs").get("waiting").size() == 1);
+        CHECK(waitFor([&]() { return ann.get("/api/pictures").get("items").at(0).get("state").asString() == "done"; }));
+        CHECK(readFile(d + "/work/pictures/" + drawn + "/log.txt", log) && log.find("-p a \"dragon\"; $(rm -r x) -W 832 -H 1216 --steps 8 --cfg-scale 1.0") != std::string::npos && log.find("--sigmas qwen-image-2.1-turbo") != std::string::npos && log.find("-r " + d + "/work/pictures/" + drawn + "/from1.png") != std::string::npos);
+        CHECK(ann.ask("GET", "/api/pictures/" + drawn + "/png").status == 200 && ann.ask("GET", "/api/pictures/..%2f/png").status == 404);
+        CHECK(bob.get("/api/pictures").get("items").size() == 0 && bob.ask("DELETE", "/api/pictures/" + drawn).status == 404);   // words are private
+        // One click: the other model waits for the 3D model being made, is loaded, tried, and then online.
+        CHECK(waitFor([&]() { return ann.get("/api/jobs").get("running").size() == 1; }));
+        CHECK(ann.ask("POST", "/api/pictures/model", "{\"use\":\"flux2\"}").status == 200 && s.get("draw.model") == "flux2");
+        art = ann.get("/api/pictures").get("state");
+        CHECK(art.get("changing").asBool() && !art.get("online").asBool() && art.get("steps").at(0).get("state").asString() == "done" && art.get("steps").at(1).get("state").asString() == "now" && !art.get("steps").at(1).get("note").asString().empty());
+        CHECK(waitFor([&]() { return ann.get("/api/pictures").get("state").get("steps").at(4).get("state").asString() == "now"; }));
+        CHECK(ann.get("/api/jobs").get("running").size() == 0);   // never both on the chip
+        CHECK(waitFor([&]() { return ann.get("/api/pictures").get("state").get("online").asBool(); }) && ann.get("/api/pictures").get("state").get("steps").at(4).get("state").asString() == "done");
+        const std::string broken = idOf(draws(ann, "break it", "", "portrait"));
+        CHECK(waitFor([&]() { return ann.get("/api/pictures").get("items").at(1).get("state").asString() == "failed"; }) && ann.get("/api/pictures").get("items").at(1).get("error").asString().find("out of memory") != std::string::npos);
+        CHECK(ann.ask("DELETE", "/api/pictures/" + broken).status == 200 && ann.get("/api/pictures").get("items").size() == 1);
+        s.change({{"draw.program", "/bin/false"}}, p);
+        CHECK(ann.ask("POST", "/api/pictures/model", "{\"use\":\"qwen\"}").status == 200 && waitFor([&]() { return ann.get("/api/pictures").get("state").get("failed").asBool(); }));
+        art = ann.get("/api/pictures").get("state");
+        CHECK(!art.get("online").asBool() && !art.get("error").asString().empty() && art.get("steps").at(2).get("state").asString() == "failed");
+        s.change({{"access.password", "secret1"}}, p);
+        CHECK(ann.ask("POST", "/api/pictures/model", "{\"use\":\"flux2\"}").status == 403);
+        s.change({{"access.password", ""}}, p);
+        draw.stop();
+
         ann.send("survivor", pic);
         CHECK(waitFor([&]() { return ann.get("/api/jobs").get("running").size() > 0; }));
         const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();

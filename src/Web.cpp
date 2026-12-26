@@ -58,7 +58,7 @@ std::vector<std::string> engineFaults(const Values& v) {
     return f;
 }
 
-Web::Web(Settings& s, Queue& q, Library& l) : settings_(s), queue_(q), library_(l), editor_(s, "/api/settings") {
+Web::Web(Settings& s, Queue& q, Library& l, Draw& d) : settings_(s), queue_(q), library_(l), draw_(d), editor_(s, "/api/settings") {
     editor_.browse(true);   // the path settings are "local", so only the server itself can list folders
     editor_.lock([this](const inix::Param& p, const Request& r) -> std::string {
         if (p.hasTag("local") && !r.local()) return "Change this on the server itself, or in " + settings_.path() + ".";
@@ -67,7 +67,7 @@ Web::Web(Settings& s, Queue& q, Library& l) : settings_(s), queue_(q), library_(
 }
 
 size_t Web::bodyLimit(Settings& s, const Request& r) {
-    if (r.path == "/api/jobs") return (size_t)s.integer("server.upload_mb") * 4 * (1u << 20) + (1u << 16);
+    if (r.path == "/api/jobs" || r.path == "/api/pictures") return (size_t)s.integer("server.upload_mb") * 4 * (1u << 20) + (1u << 16);
     if (r.path == "/api/models") return 300u << 20;
     return 1u << 20;
 }
@@ -87,6 +87,19 @@ Response Web::info(const Request& r) const {
     j.set("name", "MeshKiln").set("version", MESHKILN_VERSION).set("faults", f).set("view", view);
     j.set("high_detail", exists(dir + "shape_flow_1024.gguf"));
     j.set("color", exists(dir + "tex_flow_512.gguf") && exists(dir + "tex_dec.gguf"));
+    // For each other AI model, what keeps it from working, by detail and color.
+    const char* const details[] = {"512", "1024", "1536"};
+    const char* const others[] = {"direct3d", "pixal3d"};
+    Json blocked = Json::object();
+    for (int m = 0; m < 2; ++m) {
+        Json f = Json::object();
+        for (int i = 0; i < 6; ++i) {
+            const std::string say = modelFault(text(v, "engine.models"), others[m], details[i / 2], i % 2 != 0, 1);
+            if (!say.empty()) f.set(std::string(details[i / 2]) + (i % 2 ? "-color" : ""), say);
+        }
+        blocked.set(others[m], f);
+    }
+    j.set("model_faults", blocked);
     j.set("neural_background", exists(dir + "birefnet.gguf"));
     j.set("password", !text(v, "access.password").empty()).set("admin", admin(r)).set("anyone_deletes", on(v, "access.anyone_deletes"));
     j.set("upload_mb", integer(v, "server.upload_mb")).set("free_gb", (double)(freeBytes(text(v, "folders.converted")) >> 20) / 1024);
@@ -129,10 +142,16 @@ Response Web::jobs(const Request& r) {
         const std::vector<std::string> faults = engineFaults(settings_.all());
         if (!faults.empty()) return Response::error(503, faults[0]);
         const std::string dir = settings_.get("engine.models") + "/";
-        if (v.count("shape.resolution") && v["shape.resolution"] != "512" && !exists(dir + "shape_flow_1024.gguf"))
+        const bool trellis = (v.count("shape.model") ? v["shape.model"] : settings_.get("shape.model")) == "trellis";
+        if (v.count("shape.resolution") && v["shape.resolution"] != "512" && trellis && !exists(dir + "shape_flow_1024.gguf"))
             return Response::error(503, "Detail above 512 needs shape_flow_1024.gguf. On the server, run: make models");
         if (v.count("texture.enabled") && v["texture.enabled"] == "on" && !exists(dir + "tex_dec.gguf"))
             return Response::error(503, "Color needs tex_dec.gguf and tex_flow_512.gguf. On the server, run: make models");
+        const char* const about[] = {"shape.model", "shape.resolution", "texture.enabled"};
+        std::string will[3];   // what this request asks for, or the server's default
+        for (int i = 0; i < 3; ++i) will[i] = v.count(about[i]) ? v[about[i]] : settings_.get(about[i]);
+        const std::string wrong = modelFault(settings_.get("engine.models"), will[0], will[1], will[2] == "on", pics.size());
+        if (!wrong.empty()) return Response::error(wrong.find(".gguf") != std::string::npos ? 503 : 422, wrong);
         id = queue_.add(name.empty() ? "Model" : name, cleanText(by, 40), owner, v, pics, err);
         if (id.empty()) return Response::error(422, err);
         Json j = Json::object();
@@ -147,6 +166,55 @@ Response Web::jobs(const Request& r) {
         Response a;
         return queue_.log(id, a.body) ? a : Response::error(404, "There is no log for that request.");
     }
+    return Response::error(404, "There is nothing here.");
+}
+
+Response Web::pictures(const Request& r) {
+    const std::string owner = cleanText(r.header("x-browser"), 64);
+    std::string id, kind, err;
+    tail(r.path, "/api/pictures", id, kind);
+    if (id.empty() && r.method == "GET") return done(draw_.list(owner));
+    if (id == "model" && kind.empty() && r.method == "POST") {
+        Json in;
+        if (!admin(r)) return Response::error(403, "Enter the settings password first, on the Settings page.");
+        if (!Json::parse(r.body, in) || !in.isObject()) return Response::error(400, "Expected a JSON object.");
+        return draw_.use(in.get("use").asString(), err) ? done(draw_.list(owner)) : Response::error(422, err);
+    }
+    if (id.empty() && r.method == "POST") {
+        std::vector<inix::Part> parts;
+        if (!r.parts(parts)) return Response::error(400, "Send the request as a form with the words as prompt.");
+        std::vector<Picture> from;
+        std::string prompt, shape = "portrait";
+        long long seed = 0;
+        const size_t limit = (size_t)settings_.integer("server.upload_mb") << 20;
+        for (size_t i = 0; i < parts.size(); ++i) {
+            if (parts[i].name == "prompt") prompt = parts[i].data;
+            else if (parts[i].name == "shape") shape = parts[i].data;
+            else if (parts[i].name == "seed") seed = std::atoll(parts[i].data.c_str());
+            else if (parts[i].name == "picture" && !parts[i].data.empty()) {
+                Picture p;
+                int w = 0, h = 0;
+                p.data = parts[i].data;
+                if (p.data.size() > limit) return Response::error(413, "A picture is larger than " + num((double)(limit >> 20)) + " MB.");
+                if (!pictureInfo(p.data, p.ext, w, h)) return Response::error(415, "A picture to start from is not a PNG or JPEG.");
+                if (w < 64 || h < 64 || (double)w * h > 64e6) return Response::error(422, "A picture to start from is too small or too large. Use 64 by 64 up to 64 million pixels.");
+                from.push_back(p);
+            }
+        }
+        if (seed < 0 || seed > 2147483647LL) return Response::error(422, "The seed is a number from 0 to 2147483647.");
+        id = draw_.add(prompt, owner, shape, seed, from, err);
+        Json j = Json::object();
+        return id.empty() ? Response::error(422, err) : Response::json(j.set("id", id), 202);
+    }
+    if (r.method == "GET" && kind == "png") {
+        Response a;
+        a.file = draw_.file(id);
+        if (a.file.empty()) return Response::error(404, "That picture is not here any more.");
+        a.type = "image/png";
+        a.headers["Cache-Control"] = "private, max-age=31536000, immutable";
+        return a;
+    }
+    if (r.method == "DELETE" && kind.empty()) return draw_.remove(id, owner, err) ? done() : Response::error(404, err);
     return Response::error(404, "There is nothing here.");
 }
 
@@ -227,6 +295,7 @@ Response Web::answer(const Request& r) {
     if (editor_.owns(r)) return editor_.answer(r);
     if (r.path == "/api/jobs" || startsWith(r.path, "/api/jobs/")) return jobs(r);
     if (r.path == "/api/models" || startsWith(r.path, "/api/models/")) return models(r);
+    if (r.path == "/api/pictures" || startsWith(r.path, "/api/pictures/")) return pictures(r);
     return Response::error(404, "There is nothing here.");
 }
 

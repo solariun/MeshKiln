@@ -11,6 +11,7 @@
 //
 // C++17 because the engine's headers are; the server itself is strict C++11.
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -24,6 +25,21 @@
 #include "solid.h"
 #include "tri_bvh.h"
 #include "uv_bake.h"
+
+// True when every edge is shared by faces that run it in opposite directions: no hole anywhere.
+// Direct3D-V3 hands over such a surface; remeshing or welding it would only roughen or tear it.
+static bool isClosed(const std::vector<int32_t>& f) {
+    std::vector<uint64_t> to, back;
+    to.reserve(f.size()); back.reserve(f.size());
+    for (size_t i = 0; i + 2 < f.size(); i += 3)
+        for (int k = 0; k < 3; ++k) {
+            const uint64_t a = (uint32_t)f[i + k], b = (uint32_t)f[i + (k + 1) % 3];
+            to.push_back(a << 32 | b); back.push_back(b << 32 | a);
+        }
+    std::sort(to.begin(), to.end());
+    std::sort(back.begin(), back.end());
+    return !to.empty() && to == back;
+}
 
 static int run(int argc, char** argv) {
     if (argc < 3) {
@@ -58,11 +74,16 @@ static int run(int argc, char** argv) {
         for (size_t i = 0; i < m.verts.size(); i += 3) { const float y = m.verts[i + 1]; m.verts[i + 1] = -m.verts[i + 2]; m.verts[i + 2] = y; }
     std::printf("[finish 1/4] weld and fill: V=%d F=%d\n", m.V(), m.F());
     const float step = 1.0f / ((float)res * 8.0f);
-    trellis::weld_vertices(m.verts, m.faces, nullptr, step);
-    trellis::fill_small_holes(m.faces);
+    bool closed = isClosed(m.faces);
+    if (closed) {
+        std::printf("      already closed; kept as it is\n");
+        remesh = false;
+    } else {
+        trellis::weld_vertices(m.verts, m.faces, nullptr, step);
+        trellis::fill_small_holes(m.faces);
+    }
 
     std::printf("[finish 2/4] watertight remesh %s\n", !remesh ? "off" : solid ? "solid" : "shell");
-    bool closed = false;
     if (remesh && solid) {
         // 6% of the model is the widest leak worth closing; 1024 cells is what 16 GB takes with ease.
         const int cells = std::min(res, 1024);

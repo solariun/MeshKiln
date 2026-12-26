@@ -4,6 +4,7 @@
 #pragma once
 #include <atomic>
 #include <condition_variable>
+#include <functional>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -42,6 +43,11 @@ public:
     bool toFront(const std::string& id, std::string& err);
     bool log(const std::string& id, std::string& out);
     void wake() { cv_.notify_all(); }
+    // The graphics chip for something other than a model: waits until the ones being made are done,
+    // and no new one starts before freeChip. False when giveUp() said so, or the queue stops.
+    bool takeChip(const std::function<bool()>& giveUp);
+    void freeChip();
+    int busy();                                 // models being made now
     std::vector<std::string> engineCommand(const Job& j, const std::string& dir, const Values& now) const;
     std::vector<std::string> finishCommand(const Job& j, const std::string& dir, const Values& now) const;
 
@@ -72,6 +78,8 @@ private:
     Jobs jobs_;
     Json times_;
     std::string lastOwner_;
+    int guests_;                                // those in or waiting for takeChip
+    bool guest_;                                // one of them has the chip
     std::atomic<bool> stopping_;
     std::vector<std::thread> threads_;
 };

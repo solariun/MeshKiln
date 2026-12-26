@@ -16,7 +16,7 @@ curl -H "X-Browser: my-secret-1234" -F front=@cat.png -F name=Cat -F shape.steps
 
 | Request | |
 |---|---|
-| `POST /api/jobs` | Form fields: `front` (PNG or JPEG, required), `right`, `back`, `left`, `name`, `by`, and any `section.name` marked "per request" in `src/Params.cpp`. Answers 202 `{"id"}`. 413 or 415 not a usable picture, 422 a wrong value or a full queue, 503 the engine or weights are missing |
+| `POST /api/jobs` | Form fields: `front` (PNG or JPEG, required), `right`, `back`, `left`, `name`, `by`, and any `section.name` marked "per request" in `src/Params.cpp`. Answers 202 `{"id"}`. 413 or 415 not a usable picture, 422 a wrong value, a full queue, or several sides for an AI model that uses only the front, 503 the engine or weights are missing |
 | `GET /api/jobs` | The whole queue, below |
 | `DELETE /api/jobs/ID` | Cancel, stop or clear. Yours, or with the settings right |
 | `POST /api/jobs/ID/first` | Make it next. Needs the settings right |
@@ -24,10 +24,27 @@ curl -H "X-Browser: my-secret-1234" -F front=@cat.png -F name=Cat -F shape.steps
 
 `GET /api/jobs` answers `now`, `paused`, `concurrent`, the lists `running`, `waiting` and `recent`,
 `next_in` (when a request sent now would start) and `times` (seconds a run
-of each kind took here, at 12 steps). Every entry has `id, name, by, mine, state, detail, steps,
+of each kind took here, at 12 steps). A kind is the detail, then `-direct3d` or `-pixal3d`, then `-color`: `512-direct3d-color`. Every entry has `id, name, by, mine, state, ai, detail, steps,
 color, views, created, started, finished, error, model`. Running ones add `progress` (0 to 1),
 `stage`, `elapsed`, `left`. Waiting ones add `position`, `starts_in`, `ready_in`, in seconds. The
 times are missing until a similar model has been made once.
+
+## Pictures from words
+
+```bash
+curl -H "X-Browser: my-secret-1234" -F picture=@cat.png -F "prompt=The same cat as a grey resin statue" -F shape=portrait http://localhost:8080/api/pictures
+```
+
+| Request | |
+|---|---|
+| `POST /api/pictures` | Form fields: `prompt` (required), `shape` (`portrait`, `square`, `landscape`), `seed`, and `picture` up to four times. Answers 202 `{"id"}` |
+| `GET /api/pictures` | `items`: only those sent with your `X-Browser`, with `state, stage, progress, ahead, error`. `models`: the picture models, which are `ready` and `used`. `state`: below |
+| `GET /api/pictures/ID/png` | The picture. Whoever has the address can see it |
+| `DELETE /api/pictures/ID` | Stop or delete yours |
+| `POST /api/pictures/model` | `{"use": "flux2"}` turns another model on (`qwen`, `turbo`, `flux2`, `flux3`), loads it and draws a small test. Needs the settings right |
+
+`state` follows that change: `changing`, `online` or `failed` with `error`, `progress` (0 to 1), `since` and
+`ended`, and `steps`, each with `label` and `state` (`done`, `now`, `todo`, `failed`).
 
 ## Finished models
 
@@ -45,7 +62,9 @@ times are missing until a similar model has been made once.
 
 `GET /api/info` tells what is missing (`faults`), whether color and high detail are installed,
 page preferences, whether there is a password and whether you have the right. `GET /api/weights`
-lists the AI model's files: types, sizes, links, which are installed (`ready`) and in use (`used`).
+lists the AI model's files: types, sizes, links, which are installed (`ready`) and in use (`used`),
+and in `extras` the other AI models. `model_faults` in `/api/info` says, for each of those, what keeps it from
+working at a detail, with and without color; choose one per request with `shape.model`.
 `GET /api/jobs` says in `ai` which type is in use, whether it works, and which are complete.
 `POST /api/weights` with `{"use": "f16"}` changes to a type that is on the server, from the next model on. `/api/settings` and
 below is INIx: see `external/INIx/docs/SCHEMA.md`.

@@ -18,6 +18,7 @@ inix::Schema build() {
     s.section("texture", "Color", "Optional colored copy (GLB). An STL never carries color.", "New models");
     s.section("queue", "Queue", "How requests from everyone on the network wait their turn.", "This server");
     s.section("engine", "Engine", "The program and weights that do the work.", "This server");
+    s.section("draw", "Pictures from words", "The programs and models that draw a picture, or a new one from yours.", "This server");
     s.section("folders", "Folders", "Where results and unfinished work are kept.", "This server");
     s.section("access", "Access", "What people on the network may do.", "This server");
     s.section("view", "Page", "How the page looks and what the print estimate assumes.", "This server");
@@ -43,6 +44,12 @@ inix::Schema build() {
         .help("Which steps use all the views; the others use the front one.")
         .tag("generate").advanced();
 
+    s.choice("shape.model", "trellis").label("AI model").group("Model")
+        .option("trellis", "TRELLIS.2", "The usual one. Works with several sides, and is the fastest.")
+        .option("direct3d", "Direct3D-V3", "Makes the TRELLIS.2 shape first, then works out its surface anew for finer detail. Slower; front picture only.")
+        .option("pixal3d", "Pixal3D", "TRELLIS.2 trained to stay closer to the picture. Front picture only; color needs Detail 1024 or more.")
+        .help("Which networks make the shape. The extra ones need their own files; the AI model page says which are here.")
+        .tag("generate");
     s.choice("shape.resolution", "512").label("Detail").group("Quality")
         .option("512", "512", "One network. A few minutes on a recent graphics chip, about 10 on an M2.")
         .option("1024", "1024", "Finer surface, a second network, far longer.")
@@ -223,6 +230,19 @@ inix::Schema build() {
     s.integer("engine.timeout", 180).label("Give up after").group("Limits")
         .effect("Frees the line from stuck runs sooner.", "Gives slow machines and high detail time to finish.").unit("min").range(1, 2880).step(1)
         .help("A run longer than this is stopped and marked failed.");
+
+    s.choice("draw.model", "turbo").label("Picture model").group("Model")
+        .option("turbo", "Qwen-Image 2.1 Turbo", "Faithful to your pictures, in eight steps.")
+        .option("qwen", "Qwen-Image 2.1", "The full version of it: about four times as slow.")
+        .option("flux2", "FLUX.2 klein 4B", "Four steps, so much quicker.")
+        .option("flux3", "FLUX.3 klein", "Newer than FLUX.2, and larger.")
+        .help("Draws pictures from words. Switch it on the AI model page or beside the words: there it is also loaded and tried at once.");
+    s.path("draw.program", "build/painter/bin/sd-cli").required().label("Drawing program").group("Files")
+        .help("sd-cli of stable-diffusion.cpp, built by `make painter`.")
+        .tag("local");
+    s.path("draw.models", "models-image").required().label("Picture models folder").group("Files")
+        .help("Filled by tools/get-models.sh qwen-image, qwen-turbo, flux2-klein and flux3-klein.")
+        .tag("local");
 
     s.path("folders.converted", "CONVERTED").required().label("Finished models").group("On disk")
         .help("Every STL lands here. Relative paths start at the folder the server was started in.")

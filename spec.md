@@ -7,6 +7,10 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 
 | Date | Change |
 |---|---|
+| 2026-12-26 | **Qwen-Image 2.1 Turbo is the picture model a new install starts with**, instead of the full Qwen-Image: nearest to the drawing in E18 and about four times as quick (chosen by the owner). The others stay one click away: D21. |
+| 2026-12-26 | **Pictures from words** ("a prompt with the images to generate another custom one, or only a prompt", "one click change and a panel with the status in real time"): `src/Draw.cpp`, four models, `make painter`, and the installer sets all of it up: D21 to D23, E18. |
+| 2026-12-26 | **A surface that arrives closed is kept**: the finisher no longer welds or remeshes it, it only simplifies. Direct3D-V3's is; the remesh had put teeth along its creases, and welding tore small holes (E15). |
+| 2026-12-26 | **Other AI models**: Direct3D-V3 and Pixal3D can be chosen per request, and the installer downloads them for every Detail ("install all the available model for the 512, 1024 and next above and any other you deem good for us"): D20. Hunyuan3D 2.1 was looked at and left out: its license does not apply in the EU, not even for home use. |
 | 2026-12-24 | **One whole core stays free**: `engine.threads` starts as all threads less those of one core, at least 1: on a first run, with `--force`, and whenever it is 0, not set. A number set by hand stays (asked for; it was all threads less one). |
 | 2026-12-24 | **The graphics chip may use all memory but 5 GB** by default, instead of 25 GB ("all the memory less 5G to run the server and linux smoothly"): D18. |
 | 2026-12-24 | **One click changes the type** on the AI model page, and **a panel says which model is online** and when another has arrived ("make choosing easy as clicking", "a panel in the screen to say when the new model is online"): D19. |
@@ -45,6 +49,10 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 | D17 | **mesh.local is an extra name**, announced by `meshkiln-name`; the computer keeps its own. A name already taken on the network is not fought over. The IPv6 address is announced although the server listens on IPv4 only: a Mac otherwise waits 5 s for it, and turns to IPv4 at once when it gets one. |
 | D18 | **Full speed stays within the maker's limits**: the performance setting, and 54 W on a Ryzen AI 9 300, AMD's maximum. What root runs is root's own copy. GPU memory is a limit: all but 5 GB (asked for), never lowered, set for the next restart. A limit in the kernel's start line would win over ours, so it is left and named. Four models at once only from 25 GB on. |
 | D19 | **Changing the type is allowed from any computer that may change settings**, though `engine.models` stays "local": `POST /api/weights` takes a type, never a path, and only finds `models-TYPE` or `models` beside the folder in use, with the needed files at their published sizes. |
+| D20 | **Other AI models are extras beside TRELLIS.2, which stays the default.** Only ones the engine already runs and whose license allows use here: Direct3D-V3 and Pixal3D (weights MIT; Direct3D-V3's picture reader is DINOv3, Meta's license). Stored once in `models-extra`, hard links in each type's folder. `--only`, `--no-weights` and `--no-extras` leave them out. Requests they cannot serve are refused in words before they wait in line. |
+| D21 | **Pictures from words run in stable-diffusion.cpp, another child process** (MIT, GGML, a submodule left unmodified), not in Python. Four models, all downloaded, one on at a time for the whole server: Qwen-Image 2.1 Turbo by default (chosen after E18; asked for: "the most faithful, but give the option to change"), the full Qwen-Image 2.1, FLUX.3 klein, FLUX.2 klein. Qwen-Image and FLUX.3 are not for commercial use, which fits this home server; the installer says so, and `--no-pictures` leaves them out. MeshKiln adds no filter to words or pictures and ships the makers' own models only. |
+| D22 | **"Online" means tried.** No process keeps running between pictures, so nothing restarts when the model changes; still, choosing one loads it and draws a small test, and the panel shows each step as it happens. |
+| D23 | **A picture and a 3D model never share the graphics chip.** A picture goes before the waiting 3D models, after those being made. |
 
 ## 1. Requirements
 
@@ -55,6 +63,7 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 | R3 | `CONVERTED` in the running directory, or set by INI | done |
 | R4 | Shared queue with position and expected time | done, E2 |
 | R5 | Every parameter managed graphically, in sections, with an explanation | done, E4 |
+| R9 | Pictures from words and from other pictures, models switched with one click | done, E18 |
 | R7 | Several requests at once, number set by INI | done, E2, E6 |
 | R8 | Links to the model files and an explanation of the types | done, E4 |
 | R6 | Runs on a Linux server for the network | built and run on Ubuntu with an AMD chip, E9, E10; the services there: P1 |
@@ -66,13 +75,14 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 | `src/Params.cpp` | every parameter |
 | `src/Web.cpp`, `src/main.cpp` | requests and rights; start-up |
 | `src/Queue.cpp` | the line, the child processes, progress and time estimates |
+| `src/Draw.cpp` | pictures from words: models, their line, the switch and its test |
 | `src/Weights.cpp` | the AI model's files, types and links |
 | `src/Library.cpp`, `src/Mesh.cpp` | finished models; STL, GLB, size, base, checks, thumbnails |
 | `engine/` | the finishing program: closing, solid remesh, simplifying |
 | `web/` | the page and the WebGL viewer, compiled into the program |
 | `tests/` | checks, and `fake-engine.sh`, a stand-in for the engine |
 | `install_linux.sh`, `deploy/`, `tools/get-models.sh` | Linux installer; its service and guide; weights |
-| `external/` | trellis.cpp and INIx |
+| `external/` | trellis.cpp, stable-diffusion.cpp and INIx |
 
 ## 3. Evidence
 
@@ -92,16 +102,26 @@ E1 to E8 on macOS, Apple M2, 16 GB; all 2026-12-24.
 | E10 | Ubuntu 24.04 on GitHub, no graphics card | installer, build, all tests, one weight file, service and uninstall pass (before D17 and D18) |
 | E11 | Two pictures at once through the page on the machine of E9, 8 steps | both finished after 216 s, one piece and closed, with thumbnails; `--update`'s check found all ten q4 files up to date |
 | E12 | f16 on the machine of E9, same picture and seed, no color, 23 threads | 12 steps: 190 s; 8 steps: 145 s; 2.7 GB of graphics memory. One piece, closed. Shape almost as with q8, and as clean at 8 steps, though the flames differ. The installer keeps 12 steps for it |
+| E13 | What limits a Ryzen 9 6900HX with Radeon 680M (32 GB LPDDR5-6400, 1 GB of it set aside for the chip), f16, 512 | One step of the rough form takes 63 s, on a chip that is 100% busy at 2.4 GHz, 35 W and under 50 degrees; 2 or 14 threads make no difference. 87% of the time is matrix products with the weights, at about 350 GFLOPS. Alone, the same products reach 2,080 with weights in the chip's own 1 GB and 274 in system memory, which it reads at 4.6 GB/s instead of 80. q4 and q8: 38 s for that step. Measured after the chip had been reset once by the driver (25 December, 00:35) |
+| E14 | The same machine after a restart, with 16 GB now set aside in the BIOS (UMA frame buffer) and 15 GB left for Linux, same picture and seed | Rough form, f16: 14.8 s a step, was 63. The chip's own memory reads at 81 GB/s and system memory at 78, was 4.6. Both changed in one go, so this does not tell which one cured it; system memory being fast again points at the restart |
+| E15 | Direct3D-V3 against TRELLIS.2, 512, f16, a doll cut from a photo-like picture, same finisher, on the machine of E14 | TRELLIS.2 5 min 41 s; Direct3D-V3 10 min 49 s on top of its shape. Direct3D-V3 shows buttons, buckle, folds and separate fingers that TRELLIS.2 leaves out; TRELLIS.2's face is smoother, Direct3D-V3 adds waves on the forehead and creases by the mouth. Its raw surface has 0 open edges and 1 piece (TRELLIS.2's: 53,750 and 1,597). With the closed surface kept, 200,000 faces leave facets, 500,000 hardly any; both 0 open edges, 1 piece |
+| E16 | The same with a pen drawing of an armoured dragon (338x552), and Pixal3D | Seed 891524746: TRELLIS.2 made a flat plate, and Direct3D-V3 refined the plate. Seed 1: a full body from both, on a wide slab nobody drew. Direct3D-V3 has by far the most detail (eye, nostril, straps, scales), with visible voxel steps. Pixal3D: 6 min 22 s with finishing, one seed, right pose, no slab, sharp shapes, but ragged patches at the neck and a cape-like sheet by the tail. TRELLIS.2 5 min 26 s, Direct3D-V3 8 min 34 s more. None shows the emblem on the shield. All closed: 0 open edges |
+| E17 | Direct3D-V3 at 1024 with the doll of E15, same coarse shape and seed | 36 min 41 s on top of TRELLIS.2's shape, against 10 min 49 s at 512. Skin smooth instead of streaked, separate strands of hair, seams, eyelets and lashes clean; one piece, no open edge, at 500,000 and 1,000,000 triangles. The engine's limit of 20,000 blocks was reached (19,739), so the doll was shrunk in the grid: less than the full 1024. |
+| E18 | The pen drawing of E16 turned "into a grey resin statue", 832x1216, seed 7, on the machine of E14 (Vulkan) | FLUX.2 klein 1 min 56 s, 5.9 GB; Qwen-Image 2.1 Turbo 4 min 37 s; FLUX.3 klein 9 min 31 s, 7.2 GB; Qwen-Image 2.1 with 20 steps 19 min 48 s, 14.9 GB of the 16 set aside. All four keep pose, sword, tail and the emblem on the shield, with none of the noise reported for another built-in AMD chip. Turbo is nearest to the drawing; FLUX.2 leaves out pattern and scales; FLUX.3 adds the most texture, and a base nobody asked for; Qwen-Image softens scales and changed a boot. One picture, one seed. Turning Turbo on, by the server with the real files: 15 s, every step shown. |
+| E19 | Drawing to picture to STL, all sent to the server's API: Turbo's picture of E18, then Direct3D-V3, 512, f16, seed 1, 500,000 triangles | 4 min 37 s and 13 min 41 s. One piece, watertight, no bad edges, 33 cm3 at 100 mm. Whole figure without the slab of E16, sword, tail and, for the first time, the emblem in relief. Best way found for a flat drawing: a grey statue first, then 3D. |
 
 ## 4. Open
 
 | # | Point |
 |---|---|
 | P1 | The mesh.local, power and GPU memory services have run with stand-ins only. GitHub's run tests the first two once pushed. Package names for openSUSE were not looked up. NVIDIA has not been tried. |
-| P2 | Detail 1024 and 1536, and several sides, have not been run with the real engine; only their commands were checked. |
+| P2 | Detail 1024 ran with Direct3D-V3 only (E17). 1024 with the other two, 1536, and several sides have not been run with the real engine; only their commands were checked. |
 | P3 | Creases of a solid model are slightly rough when seen very close. A light smoothing after the remesh may help. |
 | P4 | A base is a second piece overlapping the model, so "Pieces" says 2. Slicers join them; a real union would be cleaner. |
 | P5 | No encryption and no accounts. For trusted networks only. |
 | P6 | No automatic builds or releases yet. |
 | P7 | Several models at once share one graphics card, the one in `engine.gpu`; so four at once make only about a tenth more per hour, and each waits longer (E9). Not measured with color or above 512. |
 | P8 | The three types were compared on one picture only, f16 not with color, above 512 or several at once. The sizes in `src/Weights.cpp` are those published on 2026-12-24. |
+| P9 | Direct3D-V3 and Pixal3D ran from the command line only, at 512 (E15, E16), Direct3D-V3 also at 1024 (E17); Direct3D-V3 also went through the server at 512 (E19), Pixal3D not yet. The shares of the progress bar for Direct3D-V3 are estimates. |
+| P10 | Why the 680M read system memory at 5 GB/s before the restart (E13, E14). Suspected: the driver's reset of the chip on 25 December. Not proven. If steps become slow again, look for `GPU reset` in `journalctl -k` and restart. Open: whether 16 GB set aside is needed at all, or a smaller share would leave Linux more. |
+| P11 | The installer with the picture models ran with stand-ins only. On this computer the same `make painter` and downloads were run by hand. |

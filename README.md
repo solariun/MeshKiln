@@ -7,10 +7,14 @@ networks run in a GGML engine (the llama.cpp family) on Metal, CUDA, Vulkan or R
 - **Left**: the picture (up to four sides) and every parameter of the model, surface and print.
 - **Middle**: the newest model in 3D, with solid, triangle and overhang views, size and weight.
 - **Right**: the finished models, plain STL files in `CONVERTED/`. Your own STLs can be added.
+- **Pictures from words**: describe a picture, or say what to change in up to four of yours, and use the
+  result for 3D. Four models to switch between with one click, while a panel shows the new one loading.
 - **Queue**: anyone on the network can send requests, follow the line and see when theirs is due.
-- **AI model**: one click changes the type; which types of weights there are, what each is for, links to every file, and what is
+- **Three AI models**: TRELLIS.2, or for each request Direct3D-V3 (finer surface) or Pixal3D (closer to
+  the picture), on the same engine.
+- **AI model page**: one click changes the type; which types of weights there are, what each is for, links to every file, and what is
   installed.
-- **Settings**: 61 parameters in panels, each with its own graphical control beside an explanation
+- **Settings**: 65 parameters in panels, each with its own graphical control beside an explanation
   of what it does. Backed by a plain `meshkiln.ini`, with review before saving and earlier versions.
 
 Picking the project up again, or starting a new session on it? Read [spec.md](spec.md), then
@@ -33,13 +37,13 @@ Open http://localhost:8080/. The first command takes a while: it builds the engi
 
 ## Install on Linux
 
-On Ubuntu 24.04 or Debian 12 and later, Fedora, Arch or openSUSE, with about 40 GB of free disk:
+On Ubuntu 24.04 or Debian 12 and later, Fedora, Arch or openSUSE, with about 110 GB of free disk (65 with `--no-pictures`, 40 with `--no-extras` too):
 
 ```bash
 git clone --recursive https://github.com/solariun/MeshKiln && cd MeshKiln && ./install_linux.sh
 ```
 
-It installs what is needed, builds for your graphics card, downloads the q4, q8 and f16 weights, turns
+It installs what is needed, builds for your graphics card, downloads the q4, q8 and f16 weights, the two other AI models and the four that draw pictures, turns
 on **f16**, the most exact, tunes the machine for speed, and starts a service that everyone on your network can open
 at **http://mesh.local:8080** (`--port 80` makes it just http://mesh.local/). Later, `./install_linux.sh --update` gets the newest code and weights,
 and `--force` goes back to the default settings. Switch types with one click on the AI model page, or with `--use q4`. Running it
@@ -51,6 +55,10 @@ again downloads any weight file that is missing. Options, uninstalling and troub
 One subject, whole, on a plain background, seen slightly from the front. Hidden sides are guessed;
 "More sides" lets you add right, back and left pictures. Thin parts print better after "Change size
 or base", which needs no new run.
+
+A flat drawing makes a much better model when it is turned into a statue first: add it under "Draw a
+picture from words", write "Turn this drawing into a grey resin statue, whole figure, plain white
+background", then press "Use for 3D".
 
 ## What to expect
 
@@ -84,8 +92,9 @@ There is no encryption and there are no accounts. Keep it on a network you trust
 |---|---|
 | `make` | the server |
 | `make engine` | the engine and the finishing program; `ENGINE_FLAGS=-DGGML_CUDA=ON` on Linux |
+| `make painter` | the program that draws pictures; `PAINTER_FLAGS=-DSD_VULKAN=ON` or `-DSD_CUDA=ON` on Linux |
 | `make models WEIGHTS=q8` | weights; `q4` is smaller, `f16` larger; see the AI model page |
-| `make test` | 150 checks, with a stand-in engine |
+| `make test` | 188 checks, with a stand-in engine |
 
 Submodules update by themselves; `UPDATE=0` leaves them alone.
 
@@ -94,6 +103,14 @@ Submodules update by themselves; `UPDATE=0` leaves them alone.
 - [trellis.cpp](https://github.com/pwilkin/trellis.cpp) (MIT) running Microsoft's
   [TRELLIS.2-4B](https://huggingface.co/microsoft/TRELLIS.2-4B) (MIT), from the
   [GGUF weights](https://huggingface.co/ilintar/trellis2-gguf).
+- [Direct3D-V3](https://huggingface.co/wushuang98/Direct3D-V3) and
+  [Pixal3D](https://huggingface.co/TencentARC/Pixal3D) (both MIT), optional.
+- [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (MIT) running
+  [Qwen-Image 2.1 Turbo](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo) (the default), the full
+  [Qwen-Image 2.1](https://huggingface.co/Qwen/Qwen-Image-2.1),
+  [FLUX.2 klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) (Apache 2.0) and
+  [FLUX.3 klein](https://huggingface.co/black-forest-labs/flux-3-image-klein). **Qwen-Image and FLUX.3 have
+  licences of their own that are not for commercial use; read them first.** `--no-pictures` leaves all of them out.
 - The weights include DINOv3 (Meta) and BiRefNet, which have their own terms. Read DINOv3's before
   using results commercially.
 - [INIx](external/INIx), the INI library and editor made for this project, in its own repository.

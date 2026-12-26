@@ -18,7 +18,9 @@ version and any weights that changed.
 | `--name mesh`, `--no-name` | the name on the network, or none |
 | `--gpu-memory 25` | GB a built-in AMD chip may use, instead of all but 5; 0 leaves it alone |
 | `--no-power` | leave the processor's speed and power settings alone |
-| `--only q4` | download one type only |
+| `--only q4` | download one type only, and no other AI models |
+| `--no-extras` | leave out Direct3D-V3 and Pixal3D, 23 GB |
+| `--no-pictures` | leave out drawing pictures from words: its program and four models, 42 GB |
 | `--backend cuda`, `vulkan`, `cpu` | instead of what was found |
 | `--port 80`, `--this-computer` | another port; not open to the network. With 80 the address is just http://mesh.local/ |
 | `--no-service`, `--no-weights`, `--no-packages` | leave that part out |
@@ -33,6 +35,9 @@ version and any weights that changed.
 3. Downloads q4, q8 and f16 to `models-q4`, `models-q8` and `models-f16`, checked against their
    checksums. Files that are the same in all are stored once: 31 GB in all. Every run downloads what
    is missing; `--update` also replaces what was published anew.
+   Direct3D-V3 (Detail 512, 1024 and 1536) and Pixal3D go to `models-extra`, 23 GB more, and are
+   linked into each type's folder. The four picture models go to `models-image`, 42 GB, and their
+   program is built like the engine.
 4. Sets `[engine] models = models-f16` unless you chose a type before, and on a new installation
    `[server] host = 0.0.0.0`, the threads of all processor cores but one, 8 steps if q4 was asked for, and four models at once where a built-in AMD chip may use 25 GB or more.
 5. Fills in `deploy/meshkiln.service`, starts it, and waits for the page to answer. For a port below
