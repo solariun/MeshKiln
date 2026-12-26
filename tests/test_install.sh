@@ -23,6 +23,7 @@ stub df 'echo header; echo "disk 0 0 ${FAKE_FREE:-209715200} 0% /"'   # KB free:
 stub cmake ''
 stub avahi-publish ''
 stub update-initramfs ''
+stub update-grub ''
 stub ryzenadj ''
 stub ss '[ -z "${FAKE_TAKEN:-}" ] || echo "LISTEN 0 128 0.0.0.0:80 0.0.0.0:* users:((\"$FAKE_TAKEN\",pid=1,fd=3))"'
 stub ufw '[ "$1" != status ] || [ -z "${FAKE_UFW:-}" ] || echo "Status: active"'
@@ -42,7 +43,7 @@ fresh() {
   cp "$repo/install_linux.sh" "$t/kiln/"; cp -R "$repo/deploy" "$repo/tools" "$repo/bin" "$t/kiln/"
   : > "$t/kiln/src/Params.cpp"; : > "$t/kiln/external/INIx/Makefile"; : > "$t/kiln/external/trellis.cpp/CMakeLists.txt"; : > "$t/kiln/external/stable-diffusion.cpp/CMakeLists.txt"; : > "$t/kiln/external/manifold/CMakeLists.txt"
 }
-run() { (cd "$t" && PATH="$t/s:$PATH" MESHKILN_UNIT_DIR="$t/units" MESHKILN_DRI="$t/dri" MESHKILN_LIB_DIR="$t/lib" MESHKILN_MODPROBE_DIR="$t/mod" MESHKILN_SYS="$t/sys" MESHKILN_CPUINFO="$t/cpuinfo" MESHKILN_MEMINFO="$t/meminfo" MESHKILN_CMDLINE="$t/cmdline" bash "$t/kiln/install_linux.sh" "$@" > "$t/out" 2>&1 < /dev/null); rc=$?; }
+run() { (cd "$t" && PATH="$t/s:$PATH" MESHKILN_UNIT_DIR="$t/units" MESHKILN_DRI="$t/dri" MESHKILN_LIB_DIR="$t/lib" MESHKILN_MODPROBE_DIR="$t/mod" MESHKILN_SYS="$t/sys" MESHKILN_CPUINFO="$t/cpuinfo" MESHKILN_MEMINFO="$t/meminfo" MESHKILN_CMDLINE="$t/cmdline" MESHKILN_GRUB="$t/grub" bash "$t/kiln/install_linux.sh" "$@" > "$t/out" 2>&1 < /dev/null); rc=$?; }
 get() { (cd "$t/kiln" && ./bin/meshkiln --get "$1"); }
 calls() { grep -q -- "$1" "$t/calls"; }
 
@@ -95,9 +96,31 @@ run --uninstall; ok "--uninstall takes the GPU setting along" '[ "$rc" -eq 0 ] &
 fresh; amd 48 23; echo "ro ttm.pages_limit=6029312" > "$t/cmdline"; run --yes --no-weights; rm "$t/cmdline"
 ok "a limit in the kernel's start line is kept, and said" '[ "$rc" -eq 0 ] && [ ! -e "$t/mod/meshkiln-gpu.conf" ] && grep -q "23 GB of memory, set in the kernel" "$t/out"'
 fresh; amd 48 23; run --yes --no-weights --gpu-memory 30; ok "--gpu-memory wins" 'grep -qx "options ttm pages_limit=7864320" "$t/mod/meshkiln-gpu.conf"'
-fresh; amd 16 7; run --yes --no-weights; ok "16 GB: 11 for the graphics chip, one at a time" 'grep -qx "options ttm pages_limit=2883584" "$t/mod/meshkiln-gpu.conf" && [ "$(get queue.concurrent)" = 1 ]'
+fresh; rm "$t/mod/meshkiln-gpu.conf"; amd 16 7; run --yes --no-weights; ok "16 GB: 11 for the graphics chip, one at a time" 'grep -qx "options ttm pages_limit=2883584" "$t/mod/meshkiln-gpu.conf" && [ "$(get queue.concurrent)" = 1 ]'
 rm "$t/mod/meshkiln-gpu.conf"; fresh; amd 16 7; FAKE_CORES=1; export FAKE_CORES; run --yes --no-weights --gpu-memory 14; unset FAKE_CORES; ok "never fewer than one thread" '[ "$(get engine.threads)" = 1 ]'
  ok "too little memory: left alone, and said" '[ "$rc" -eq 0 ] && [ ! -e "$t/mod/meshkiln-gpu.conf" ] && grep -q "too little to give" "$t/out" && [ "$(get queue.concurrent)" = 1 ]'
+
+# A large share from the BIOS: 16 GB for the chip, 15 GB left for Linux.
+bios() { amd 15 "$1"; echo 17179869184 > "$t/sys/class/drm/card0/device/mem_info_vram_total"; echo "model name : AMD Ryzen 9 6900HX with Radeon Graphics" > "$t/cpuinfo"; }
+fresh; rm -f "$t/mod/meshkiln-gpu.conf"; bios 7; run --yes --no-weights
+ok "a share from the BIOS counts: 16 and 10 borrowed, two at once" 'grep -qx "options ttm pages_limit=2621440" "$t/mod/meshkiln-gpu.conf" && grep -q "may use 26 GB of memory instead of 23" "$t/out" && [ "$(get queue.concurrent)" = 2 ]'
+fresh; rm "$t/mod/meshkiln-gpu.conf"; bios 7; echo "model name : AMD Ryzen 9 7950X" > "$t/cpuinfo"; run --yes --no-weights
+ok "a card with its own memory borrows nothing" '[ "$rc" -eq 0 ] && [ ! -e "$t/mod/meshkiln-gpu.conf" ]'
+fresh; bios 9; run --memory
+ok "--memory shows, and changes nothing" '[ "$rc" -eq 0 ] && grep -q "now       25 GB: 16 set aside" "$t/out" && grep -q "the most  28 GB" "$t/out" && [ ! -e "$t/mod/meshkiln-gpu.conf" ] && ! calls sudo && [ ! -e "$t/kiln/meshkiln.ini" ]'
+run --memory 27; ok "--memory asks first" '[ "$rc" -ne 0 ] && [ ! -e "$t/mod/meshkiln-gpu.conf" ]'
+echo 'GRUB_CMDLINE_LINUX_DEFAULT="quiet ttm.pages_limit=2359296 splash"' > "$t/grub"; echo "ro quiet ttm.pages_limit=2359296 splash" > "$t/cmdline"
+run --yes --memory 27; ok "--memory sets only the memory, out of GRUB's settings, with a copy" '[ "$rc" -eq 0 ] && grep -qx "options ttm pages_limit=2883584" "$t/mod/meshkiln-gpu.conf" && grep -qx "GRUB_CMDLINE_LINUX_DEFAULT=\"quiet splash\"" "$t/grub" && grep -q pages_limit "$t/grub.before-meshkiln" && calls update-grub && calls update-initramfs && grep -q "RESTART THIS" "$t/out" && ! calls make && [ ! -e "$t/kiln/meshkiln.ini" ]'
+run --memory; ok "what waits for a restart is said" 'grep -q "next      27 GB, after a restart" "$t/out"'
+run --yes --memory 20; ok "less than it has, before the restart" '[ "$rc" -eq 0 ] && grep -qx "options ttm pages_limit=1048576" "$t/mod/meshkiln-gpu.conf"'
+run --yes --memory 25; ok "back to what it has: no restart" 'grep -qx "options ttm pages_limit=2359296" "$t/mod/meshkiln-gpu.conf" && ! grep -q "RESTART THIS" "$t/out"'
+run --yes --memory auto; ok "--memory auto" 'grep -qx "options ttm pages_limit=2621440" "$t/mod/meshkiln-gpu.conf"'
+run --yes --memory 20; run --yes --no-weights; ok "a number tried stays on later runs" 'grep -qx "options ttm pages_limit=1048576" "$t/mod/meshkiln-gpu.conf" && grep -q "gets its 20 GB" "$t/out"'
+run --yes --memory 29; ok "too much is refused" '[ "$rc" -ne 0 ] && grep -q "the most is 28" "$t/out" && grep -q "=1048576" "$t/mod/meshkiln-gpu.conf"'
+run --yes --memory 12; ok "less than the BIOS set aside is refused" '[ "$rc" -ne 0 ] && grep -q "BIOS already sets 16" "$t/out"'
+run --yes --memory x; ok "--memory takes a number" '[ "$rc" -ne 0 ] && grep -q "or auto" "$t/out"'
+rm "$t/mod/meshkiln-gpu.conf" "$t/grub"; run --yes --memory 27; ok "a limit from another start menu is left, and named" '[ "$rc" -ne 0 ] && grep -q "change it there" "$t/out" && [ ! -e "$t/mod/meshkiln-gpu.conf" ]'
+rm "$t/cmdline"
 
 fresh; run --yes --no-extras --no-service; ok "--no-extras" '[ "$rc" -eq 0 ] && ! calls d3dv3 && [ ! -e "$t/kiln/models-extra" ] && calls "main/q8/ss_flow.gguf"'
 mv "$t/s/curl" "$t/s/curl.whole"; stub curl 'case "$*" in *sSI*) ;; *) [ -e "'"$t"'/broke" ] && exec "'"$t"'/s/curl.whole" "$@"; : > "'"$t"'/broke"; exit 56 ;; esac'

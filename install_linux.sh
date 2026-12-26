@@ -26,8 +26,9 @@ Usage: ./install_linux.sh [options]
   --force              start again from the default settings; the old meshkiln.ini is kept as a copy
   --together N         models made at the same time, 1 to 8
   --name NAME          reach it as http://NAME.local (default: mesh); --no-name for none
-  --gpu-memory GB      memory a built-in AMD graphics chip may use (default: all but
-                       5, kept for Linux and the server); 0 leaves it alone
+  --gpu-memory GB      memory a built-in AMD graphics chip may use in all, with what the BIOS set
+                       aside (default: all but 5, kept for Linux and the server); 0 leaves it alone
+  --memory [GB|auto]   only that, nothing else: shows it, or with a number sets it, to try another
   --no-power           leave the processor's speed and power settings alone
   --port N             port of the page (default: 8080, or what is set already); with 80 the address
                        needs no number: http://mesh.local/
@@ -52,7 +53,9 @@ USE=""; KINDS="q4 q8 f16"; EXTRAS="direct3d pixal3d"; PAINT="qwen-image qwen-tur
 UPDATE=0; FORCE=0; TOGETHER=""; NAME=mesh; GPU_GB=""; POWER=1; ARGS=("$@")
 UNITS=$(dirname "$UNIT"); LIB=${MESHKILN_LIB_DIR:-/usr/local/lib/meshkiln}; MODCONF=${MESHKILN_MODPROBE_DIR:-/etc/modprobe.d}/meshkiln-gpu.conf
 SYS=${MESHKILN_SYS:-/sys}; CPUINFO=${MESHKILN_CPUINFO:-/proc/cpuinfo}; MEMINFO=${MESHKILN_MEMINFO:-/proc/meminfo}; CMDLINE=${MESHKILN_CMDLINE:-/proc/cmdline}
-KEEP=5   # GB of memory that the graphics chip never gets
+GRUB=${MESHKILN_GRUB:-/etc/default/grub}; MEMORY=0; MEMORY_SHOW=0
+KEEP=5   # GB of memory left to Linux and the server
+LEAST=3  # the same, when a number is asked for
 value() { [ $# -ge 2 ] && [ -n "$2" ] || die "$1 needs a value"; }
 kind()  { case "$2" in q4|q8|f16) KIND=$2 ;; q16) KIND=f16 ;; *) die "$1 takes q4, q8 or f16, not $2" ;; esac; }
 while [ $# -gt 0 ]; do
@@ -68,6 +71,7 @@ while [ $# -gt 0 ]; do
     --name)          value "$@"; NAME=$2; shift ;;
     --no-name)       NAME="" ;;
     --gpu-memory)    value "$@"; GPU_GB=$2; shift ;;
+    --memory)        MEMORY=1; case "${2:-}" in ""|-*) MEMORY_SHOW=1; GPU_GB=auto ;; *) GPU_GB=$2; shift ;; esac ;;
     --no-power)      POWER=0 ;;
     --backend)       value "$@"; BACKEND=$2; shift ;;
     --port)          value "$@"; PORT=$2; shift ;;
@@ -85,7 +89,7 @@ done
 case "$BACKEND" in ""|cuda|vulkan|cpu) ;; *) die "--backend takes cuda, vulkan or cpu, not $BACKEND" ;; esac
 case "$PORT" in *[!0-9]*) die "--port takes a number" ;; esac
 case "$TOGETHER" in ""|[1-8]) ;; *) die "--together takes 1 to 8, not $TOGETHER" ;; esac
-case "$GPU_GB" in *[!0-9]*) die "--gpu-memory takes a number of GB" ;; esac
+case "$GPU_GB" in auto) ;; *[!0-9]*) die "the graphics chip's memory is a number of GB, or auto" ;; esac
 NAME=${NAME%.local}
 case "$NAME" in -*|*-|*[!A-Za-z0-9-]*) die "--name takes letters, digits and dashes, such as mesh" ;; esac
 [ "$(uname -s)" = Linux ] || die "this installer is for Linux. On a Mac see README.md."
@@ -151,22 +155,84 @@ case "$BACKEND" in
   vulkan) FLAGS="-DGGML_VULKAN=ON"; PAINT_FLAGS="-DSD_VULKAN=ON" ;;
 esac
 
-# A built-in AMD chip shares the computer's memory, up to a limit set when the driver starts.
-GPU_DEV=""; GPU_HAS=0; GPU_PAGES=""; GPU_FIXED=0
+# A built-in AMD chip has what the BIOS set aside for it (BIOS), and borrows from the computer's memory
+# up to a limit read when the driver starts (GPU_HAS). GPU_GB is both together.
+GPU_DEV=""; GPU_HAS=0; GPU_PAGES=""; GPU_FIXED=0; BIOS=0; AMD=0; BIG=""
+LIMIT='(ttm\.pages_limit|amdgpu\.gttsize)=[0-9-]*'
 if [ "$BACKEND" = vulkan ]; then
   for d in "$SYS"/class/drm/card[0-9]*/device; do
     [ "$(cat "$d/vendor" 2>/dev/null)" = 0x1002 ] && [ -r "$d/mem_info_gtt_total" ] || continue
-    [ "$(cat "$d/mem_info_vram_total" 2>/dev/null || echo 0)" -lt 4294967296 ] || [ -n "$GPU_GB" ] || continue
-    GPU_DEV=$d; GPU_HAS=$(($(cat "$d/mem_info_gtt_total") / 1073741824)); break
+    AMD=$((AMD + 1))
+    if [ "$(cat "$d/mem_info_vram_total" 2>/dev/null || echo 0)" -lt 4294967296 ]; then GPU_DEV=${GPU_DEV:-$d}; else BIG=${BIG:-$d}; fi
   done
+  # 4 GB or more of its own: a built-in chip with a large share from the BIOS, or a card, which should not borrow.
+  if [ -z "$GPU_DEV" ] && [ -n "$BIG" ] && { [ -n "$GPU_GB" ] || { [ "$AMD" = 1 ] && grep -q '^model name.*Radeon' "$CPUINFO" 2>/dev/null; }; }; then GPU_DEV=$BIG; fi
 fi
-if [ -n "$GPU_DEV" ] && [ "${GPU_GB:-1}" -gt 0 ]; then
-  RAM=$(awk '/^MemTotal/ { print int($2 / 1048576) }' "$MEMINFO"); SLACK=0
-  [ -n "$GPU_GB" ] || { GPU_GB=$((RAM - KEEP)); SLACK=1; }   # no restart for a single GB
-  if [ $((GPU_HAS + SLACK)) -ge "$GPU_GB" ]; then :   # never less than it has
-  elif grep -qE '(^| )(ttm\.pages_limit|amdgpu\.gttsize)=' "$CMDLINE" 2>/dev/null; then GPU_FIXED=1   # that one wins over our file
-  elif [ "$RAM" -lt $((GPU_GB + KEEP)) ]; then warn "this computer has $RAM GB of memory, too little to give the graphics chip $GPU_GB; left at $GPU_HAS"
-  else GPU_PAGES=$((GPU_GB * 262144)); fi
+if [ -n "$GPU_DEV" ]; then
+  GPU_HAS=$(($(cat "$GPU_DEV/mem_info_gtt_total") / 1073741824)); BIOS=$(($(cat "$GPU_DEV/mem_info_vram_total" 2>/dev/null || echo 0) / 1073741824))
+  RAM=$(awk '/^MemTotal/ { print int($2 / 1048576) }' "$MEMINFO"); AUTO=$((RAM > KEEP ? BIOS + RAM - KEEP : BIOS + GPU_HAS)); MOST=$((RAM > LEAST ? BIOS + RAM - LEAST : BIOS + GPU_HAS))
+  GRUBS=$(grep -lE "$LIMIT" "$GRUB" "$GRUB".d/*.cfg 2>/dev/null || true)
+  # In the kernel's start line the limit wins over our file. In GRUB's settings we can move it, when asked for a
+  # number; once it is out of there, only a restart is missing.
+  if grep -qE "(^| )$LIMIT" "$CMDLINE" 2>/dev/null && [ -z "$GRUBS" ] && ! { [ -f "$GRUB" ] && [ -f "$MODCONF" ]; }; then GPU_FIXED=1; fi
+  if [ "$GPU_GB" = 0 ]; then :
+  elif [ -n "$GPU_GB" ]; then   # asked for: also less than it has
+    [ "$GPU_GB" != auto ] || GPU_GB=$AUTO
+    if [ "$GPU_FIXED" = 1 ]; then :
+    elif [ "$GPU_GB" -le "$BIOS" ]; then warn "the BIOS already sets $BIOS GB aside for the graphics chip; ask for more than that, or lower it in the BIOS"
+    elif [ "$GPU_GB" -gt "$MOST" ]; then warn "Linux has $RAM GB of memory, too little to give the graphics chip $GPU_GB; the most is $MOST. Left at $((BIOS + GPU_HAS))"
+    else GPU_PAGES=$(((GPU_GB - BIOS) * 262144)); fi
+  else
+    GPU_GB=$AUTO; SET=$(sed -n 's/^options ttm pages_limit=//p' "$MODCONF" 2>/dev/null || true)
+    if [ -n "$SET" ] && [ -z "$GRUBS" ] && [ "$GPU_FIXED" = 0 ]; then   # a number set before stays; it may still wait for the restart
+      GPU_GB=$((BIOS + SET / 262144)); [ $((SET / 262144)) = "$GPU_HAS" ] || GPU_PAGES=$SET
+    elif [ $((BIOS + GPU_HAS + 1)) -ge "$GPU_GB" ]; then :   # never less than it has, and no restart for a single GB
+    elif [ -n "$GRUBS" ] || [ "$GPU_FIXED" = 1 ]; then GPU_FIXED=1
+    else GPU_PAGES=$(((GPU_GB - BIOS) * 262144)); fi
+  fi
+fi
+# Writes the limit, and takes an older one out of GRUB's settings, where it would win. RESTART=1 if one is needed.
+set_memory() {
+  if [ -n "$GRUBS" ]; then
+    for g in $GRUBS; do
+      [ -e "$GRUB.before-meshkiln" ] || $SUDO cp -p "$GRUB" "$GRUB.before-meshkiln"
+      $SUDO sed -i -E "s/ ?$LIMIT//g" "$g"
+    done
+    note "the limit moved from GRUB's settings to $MODCONF; the old ones are in $GRUB.before-meshkiln"
+    if have update-grub; then $SUDO update-grub
+    elif have grub2-mkconfig; then $SUDO grub2-mkconfig -o /boot/grub2/grub.cfg
+    else warn "GRUB's menu could not be renewed; the old limit may stay"; fi
+  fi
+  LINE="options ttm pages_limit=$GPU_PAGES"
+  if [ "$(cat "$MODCONF" 2>/dev/null || true)" != "$LINE" ]; then
+    printf '%s\n' "$LINE" | $SUDO tee "$MODCONF" > /dev/null
+    boot_image
+  fi
+  [ $((BIOS + GPU_HAS)) = "$GPU_GB" ] || RESTART=1
+}
+if [ "$MEMORY" = 1 ]; then
+  [ -n "$GPU_DEV" ] || die "no built-in AMD graphics chip was found; other cards have their own memory"
+  echo "Memory of the graphics chip"
+  note "now       $((BIOS + GPU_HAS)) GB: $BIOS set aside in the BIOS, and up to $GPU_HAS borrowed from the $RAM GB that Linux has"
+  NEXT=$(sed -n 's/^options ttm pages_limit=//p' "$MODCONF" 2>/dev/null || true)
+  [ -z "$NEXT" ] || [ $((NEXT / 262144)) = "$GPU_HAS" ] || note "next      $((BIOS + NEXT / 262144)) GB, after a restart"
+  if [ -z "$GPU_GB" ] || [ "$MEMORY_SHOW" = 1 ]; then
+    note "automatic $AUTO GB, which keeps $KEEP for Linux:  ./install_linux.sh --memory auto"
+    note "the most  $MOST GB, which keeps $LEAST for Linux:  ./install_linux.sh --memory $MOST"
+    note "Any number from $((BIOS + 1)) to $MOST can be tried. It is a limit, not a reservation: what the chip does not use stays free."
+    exit 0
+  fi
+  [ "$GPU_FIXED" = 0 ] || die "the limit is in the kernel's start line, and not in $GRUB; change it there"
+  [ -n "$GPU_PAGES" ] || exit 1
+  note "new       $GPU_GB GB, which keeps $((BIOS + RAM - GPU_GB)) for Linux. Nothing else is changed."
+  [ $((BIOS + RAM - GPU_GB)) -ge "$KEEP" ] || warn "with less than $KEEP GB for Linux, several models at the same time can run out of memory"
+  if [ "$YES" != 1 ]; then
+    printf '\nGo ahead? [y/N] '; read -r A < /dev/tty 2>/dev/null || A=""
+    case "$A" in y|Y|yes) ;; *) die "stopped; nothing was changed (add --yes to skip this question)" ;; esac
+  fi
+  set_memory
+  if [ "${RESTART:-0}" = 1 ]; then note "RESTART THIS COMPUTER for it: sudo reboot. Then look with: ./install_linux.sh --memory"; else note "it has that already; no restart is needed"; fi
+  exit 0
 fi
 RYZEN=0; ! grep -qE 'Ryzen AI 9 (HX )?3[67][05]' "$CPUINFO" 2>/dev/null || RYZEN=1
 RYZENADJ=$(command -v ryzenadj || true)
@@ -191,8 +257,8 @@ note "turned on ${USE:-f16, unless you chose another before}"
 if [ "$SERVICE" = 1 ]; then
   [ -z "$NAME" ] || [ "$HOST" = 127.0.0.1 ] || note "name      $NAME.local, for the whole network"
   [ "$POWER" = 0 ] || note "power     full speed for the processor$([ "$RYZEN" = 0 ] || echo ", and AMD's highest limit, 54 W")"
-  if [ -n "$GPU_PAGES" ]; then note "GPU       may use $GPU_GB GB of memory instead of $GPU_HAS, after a restart"
-  elif [ -n "$GPU_DEV" ]; then note "GPU       may use $GPU_HAS GB of memory$([ "$GPU_FIXED" = 0 ] && echo " already" || echo ", set in the kernel's start line; change it there")"; fi
+  if [ -n "$GPU_PAGES" ]; then note "GPU       may use $GPU_GB GB of memory$([ $((BIOS + GPU_HAS)) = "$GPU_GB" ] && echo " already" || echo " instead of $((BIOS + GPU_HAS)), after a restart")"
+  elif [ -n "$GPU_DEV" ]; then note "GPU       may use $((BIOS + GPU_HAS)) GB of memory$([ "$GPU_FIXED" = 0 ] && echo " already" || echo ", set in the kernel's start line; change it there")"; fi
 fi
 note "service   $([ "$SERVICE" = 1 ] && echo "yes, running as $OWNER" || echo no)"
 { [ -f "$DIR/meshkiln.ini" ] && [ "$HOST_GIVEN" = 0 ]; } || [ "$HOST" != 0.0.0.0 ] || note "network   open to everyone on it, without a password until you set one"
@@ -329,8 +395,8 @@ if [ "$FORCE" = 1 ] && [ -f meshkiln.ini ]; then
   mv meshkiln.ini "$OLD"; note "the old settings are in $DIR/$OLD"
 fi
 NEW=1; [ ! -f meshkiln.ini ] || NEW=0
-# A built-in chip with 25 GB has room for four models at Detail 512.
-if [ "$NEW" = 1 ] && [ -z "$TOGETHER" ] && [ -n "$GPU_DEV" ] && { [ "$GPU_HAS" -ge 25 ] || { [ -n "$GPU_PAGES" ] && [ "$GPU_GB" -ge 25 ]; }; }; then TOGETHER=4; fi
+# A built-in chip with 25 GB has room for four models at Detail 512; two where the BIOS took that much from Linux.
+if [ "$NEW" = 1 ] && [ -z "$TOGETHER" ] && [ -n "$GPU_DEV" ] && { [ $((BIOS + GPU_HAS)) -ge 25 ] || { [ -n "$GPU_PAGES" ] && [ "$GPU_GB" -ge 25 ]; }; }; then TOGETHER=4; [ "$RAM" -ge 24 ] || TOGETHER=2; fi
 NOW=$(./bin/meshkiln --get engine.models)
 if [ -z "$USE" ]; then
   case "$NOW" in models-q4|models-q8|models-f16|*/models-q4|*/models-q8|*/models-f16) note "kept your choice of weights: $NOW" ;; *) USE=f16 ;; esac
@@ -446,12 +512,7 @@ if [ "$SERVICE" = 1 ]; then
 
   if [ -n "$GPU_PAGES" ]; then
     say "GPU memory: $GPU_GB GB"
-    LINE="options ttm pages_limit=$GPU_PAGES"
-    if [ "$(cat "$MODCONF" 2>/dev/null || true)" != "$LINE" ]; then
-      printf '%s\n' "$LINE" | $SUDO tee "$MODCONF" > /dev/null
-      boot_image
-    fi
-    RESTART=1
+    set_memory
   fi
 fi
 

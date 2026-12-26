@@ -7,6 +7,7 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 
 | Date | Change |
 |---|---|
+| 2026-12-26 | **The chip's memory in the installer, and a way to try others** ("put this memory option in install_linux.sh, also an option to test others"): D29, E26. Chips with 4 GB or more from the BIOS were left out before. |
 | 2026-12-26 | **Virtual supports in the overhang view** ("arrows toward the plate or to where it touches, almost like a support, but only virtual") and **the original picture as a view** beside it (both asked for): `supports()` in `web/viewer.js`. |
 | 2026-12-26 | **Pieces that make sense** ("this pieces does not make any sense", "the cut must make sense for printing separately"): the painter gets a fixed legend of body parts instead of "every separate part", colour leads and shape follows: D26, E23. |
 | 2026-12-26 | **Pins that click and hold** ("a pin with some bulge that when placed inside holds in place"): two prongs, a bulge, a chamber in the hole, and a snap test to print first: D27, E23, P12. |
@@ -67,6 +68,7 @@ change. How it works inside: `docs/ARCHITECTURE.md`.
 | D26 | **The cuts follow a fixed legend of parts**: head, upper body, legs, cape or tail or hair, things held, stand; arms apart with "Many". Asked for "every separate part", the picture model colours knee pads and belts too, and the cuts then chop limbs. Drawing each part as its own picture was considered instead: see E23. |
 | D27 | **A pin clicks by bending, not by force**: two prongs per end, a gentle slope in, a steep side out. The room is the printer's own, so a test block with five gaps comes with every cut model. |
 | D28 | **The cut-out is our own step before the engine**, since the engine skips its own for any picture with clear pixels and keeps side figures. |
+| D29 | **The chip's memory is counted as a total**, what the BIOS set aside plus what it borrows, since that is what a model sees. `--memory` shows or changes only that. By itself the installer never lowers it; a number asked for may be lower, may leave Linux 3 GB instead of 5, and is moved out of GRUB's settings so that there is one place. A card with its own memory borrows nothing. Two models at once, not four, if Linux has less than 24 GB. |
 
 ## 1. Requirements
 
@@ -132,6 +134,7 @@ E1 to E8 on macOS, Apple M2, 16 GB; all 2026-12-24.
 | E23 | The knight (190,772 triangles), the doll of E17 and the dragon of E19 with the legend of D26, `--verify on` | Knight: helmet, upper body with arms, legs, cape, shield, sword, stand; 5 of 7 pinned or the body itself, shield and sword glued (too thin for a pin at 100 mm). Doll: hair, face, jacket with arms, trousers, bag, stand, all pinned. Dragon knight of E19: head, upper body with arms, belt, legs, tail, shield, sword; only the sword glued. 95.7 % of the volume; pieces touch by at most 0.30 mm3 while sliding out. Seated pins press on nothing, and pulled 0.6 mm every clicking pin meets the neck of its hole. |
 | E24 | A whole run live with all of it, from the picture of E22, beside a second model | 853 s: subject 40, model about 500 (two shared the chip), pieces 308. 7 whole parts: helmet, upper body, legs, cape, shield, sword, stand; 3 with pins, cape, shield and sword to be glued. |
 | E25 | Each part drawn apart instead ("use the image generator to create image in a separate and coherent way"): one picture of the knight as a kit of five parts, then one model of it | The picture is coherent, but the arms are in another pose and nothing in it fits together. In 3D the parts run into each other, one body of 153 cm3, and the detail is gone, since five things share the resolution of one. Cutting the finished model stays (D26). |
+| E26 | 25 GB on the machine of E14 (16 from the BIOS, 9 borrowed, `ttm.pages_limit=2359296`), after a restart | The driver reports 16384 and 9216 MB; the service, the page and the picture model came back by themselves. `--memory` there: now 25, automatic 25, most 27. Setting a number is tried with stand-ins only (`test_install`); no model has been timed at other amounts. |
 
 ## 4. Open
 

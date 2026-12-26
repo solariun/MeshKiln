@@ -16,7 +16,8 @@ version and any weights that changed.
 | `--force` | back to the default settings, also the password; the old file stays as `meshkiln.ini.DATE` |
 | `--together 4` | models made at the same time, 1 to 8 |
 | `--name mesh`, `--no-name` | the name on the network, or none |
-| `--gpu-memory 25` | GB a built-in AMD chip may use, instead of all but 5; 0 leaves it alone |
+| `--gpu-memory 25` | GB a built-in AMD chip may use in all, with what the BIOS set aside, instead of all but 5; 0 leaves it alone |
+| `--memory`, `--memory 27`, `--memory auto` | only the chip's memory, nothing else: show it, try another number, go back |
 | `--no-power` | leave the processor's speed and power settings alone |
 | `--only q4` | download one type only, and no other AI models |
 | `--no-extras` | leave out Direct3D-V3 and Pixal3D, 23 GB |
@@ -39,7 +40,7 @@ version and any weights that changed.
    linked into each type's folder. The four picture models go to `models-image`, 42 GB, and their
    program is built like the engine.
 4. Sets `[engine] models = models-f16` unless you chose a type before, and on a new installation
-   `[server] host = 0.0.0.0`, the threads of all processor cores but one, 8 steps if q4 was asked for, and four models at once where a built-in AMD chip may use 25 GB or more.
+   `[server] host = 0.0.0.0`, the threads of all processor cores but one, 8 steps if q4 was asked for, and four models at once where a built-in AMD chip may use 25 GB or more (two if Linux itself has less than 24 GB).
 5. Fills in `deploy/meshkiln.service`, starts it, and waits for the page to answer. For a port below
    1024, such as 80, the service gets that one right (`CAP_NET_BIND_SERVICE`); it never runs as root.
    Changing the port to such a number later? Run the installer with `--port`, not only the page.
@@ -52,7 +53,19 @@ version and any weights that changed.
 8. A built-in AMD chip may use only about half of the memory by itself.
    `/etc/modprobe.d/meshkiln-gpu.conf` raises that to all but 5 GB, kept for Linux and the server, **from the next restart**. It is a limit, not a
    reservation: unused memory stays free for everything else. A higher one is
-   never lowered, and one set in the kernel's start line (`ttm.pages_limit`) is left as it is.
+   not lowered by itself, and one set in the kernel's start line (`ttm.pages_limit`) is left as it is.
+
+## Trying another amount of memory for the graphics chip
+
+```bash
+./install_linux.sh --memory
+```
+
+shows what the chip has, the automatic amount and the most. `--memory 27` sets another, `--memory auto` goes back;
+each asks first, changes nothing else and needs a restart. The number is the total: what the BIOS set aside plus what is
+borrowed from Linux. Linux keeps at least 3 GB; with less than 5 there is a warning. A number set this
+way stays on later runs of the installer. If the limit was in GRUB's settings, where it would win, it is taken out of
+there, and the old file is kept as `/etc/default/grub.before-meshkiln`.
 
 The number of threads is worked out on the first run, with `--force`, and whenever it is 0. Your own stays:
 `bin/meshkiln --set engine.threads=N`; 0 and another run of the installer make it automatic again.
