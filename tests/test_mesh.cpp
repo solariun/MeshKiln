@@ -55,6 +55,47 @@ int main() {
         s = measure(m);
         CHECK(s.watertight && s.pieces == 2 && s.size[2] > 60 && s.size[2] < 63 && s.size[0] >= 26 - 1e-3);
     }
+    {   // a triangle shrunk to a point is not a shell of its own
+        Mesh dot = box(10, 10, 10);
+        const unsigned at = (unsigned)(dot.pos.size() / 3);
+        for (int i = 0; i < 9; ++i) dot.pos.push_back(5);
+        for (unsigned i = 0; i < 3; ++i) dot.tri.push_back(at + i);
+        CHECK(measure(dot).pieces == 1 && measure(dot).watertight);
+    }
+    // Sharpness: a ball with ripples loses them when smoothed and gains when sharpened, keeps its size, and stays closed.
+    {
+        Mesh ball;
+        const int U = 180, V = 90;
+        for (int j = 0; j <= V; ++j) for (int i = 0; i < U; ++i) {
+            const double a = 2 * M_PI * i / U, b = M_PI * j / V, r = 50 + 0.4 * std::sin(36 * a) * std::pow(std::sin(b), 4);
+            ball.pos.push_back((float)(j == 0 || j == V ? 0 : r * std::sin(b) * std::cos(a))); ball.pos.push_back((float)(j == 0 || j == V ? 0 : r * std::sin(b) * std::sin(a))); ball.pos.push_back((float)(-r * std::cos(b)));
+        }
+        for (int j = 0; j < V; ++j) for (int i = 0; i < U; ++i) {
+            const unsigned p = j * U + i, q = j * U + (i + 1) % U, t[] = {p, q, p + U, q, q + U, p + U};
+            if (j) ball.tri.insert(ball.tri.end(), t, t + 3);
+            if (j < V - 1) ball.tri.insert(ball.tri.end(), t + 3, t + 6);
+        }
+        struct Ripple { static double of(const Mesh& m) {   // how far the belt of the ball goes in and out
+            float lo = 1e9f, hi = 0;
+            for (int i = 0; i < U; ++i) { const float *p = &m.pos[3 * (V / 2 * U + i)], r = std::sqrt(p[0] * p[0] + p[1] * p[1]); lo = std::min(lo, r); hi = std::max(hi, r); }
+            return hi - lo;
+        } };
+        Values w;
+        w["print.size"] = "100";
+        const char* levels[] = {"0", "-75", "75", "-100", "100", "-20"};
+        double ripple[6];
+        for (int i = 0; i < 6; ++i) {
+            w["print.sharp"] = levels[i];
+            m = ball;
+            CHECK(place(m, w, err));
+            s = measure(m);
+            CHECK(s.watertight && s.triangles == measure(ball).triangles && near(s.size[2], 100));
+            ripple[i] = Ripple::of(m);
+        }
+        CHECK(ripple[1] < 0.5 * ripple[0] && ripple[2] > 1.2 * ripple[0] && ripple[2] < 3 * ripple[0]);
+        CHECK(ripple[3] < ripple[1] && ripple[1] < ripple[5] && ripple[5] < ripple[0] && ripple[4] > ripple[2]);
+        std::printf("ripple %.3f, smoothed %.3f, sharpened %.3f\n", ripple[0], ripple[1], ripple[2]);
+    }
     Mesh flat = box(10, 10, 0);
     v["print.axis"] = "height";
     CHECK(!place(flat, v, err) && !err.empty());

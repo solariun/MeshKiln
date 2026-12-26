@@ -40,6 +40,9 @@ bool load(const std::string& path, Surface& s) {
     size_t k = 0;
     for (size_t i = 0; i < s.f.size(); i += 3) if (s.f[i] != s.f[i + 1] && s.f[i + 1] != s.f[i + 2] && s.f[i] != s.f[i + 2]) { for (int j = 0; j < 3; ++j) s.f[k + j] = s.f[i + j]; k += 3; }
     s.f.resize(k);
+    double volume = 0;   // some programs write the surface inside out
+    for (size_t i = 0; i < s.faces(); ++i) volume += dot(s.at(i, 0), cross(s.at(i, 1), s.at(i, 2)));
+    if (volume < 0) for (size_t i = 0; i < k; i += 3) std::swap(s.f[i], s.f[i + 1]);
     return k > 0;
 }
 
@@ -204,7 +207,7 @@ int run(int argc, char** argv) {
         for (const Vec& p : s.v) { gl.vertProperties.push_back(p.x); gl.vertProperties.push_back(p.y); gl.vertProperties.push_back(p.z); }
         gl.triVerts.assign(s.f.begin(), s.f.end());
         body = Manifold(gl);
-        if (body.Status() != Manifold::Error::NoError) { std::fprintf(stderr, "[split] The surface is not closed, so it cannot be cut. Turn \"Solid inside\" on.\n"); return 3; }
+        if (body.Status() != Manifold::Error::NoError) { std::fprintf(stderr, "[split] The surface is not closed, so it cannot be cut. For a model made here, turn \"Solid inside\" on.\n"); return 3; }
         std::vector<Manifold> all = body.Decompose(), full;
         for (const Manifold& m : all) if (m.Volume() > 0) full.push_back(m);
         if (full.empty()) { std::fprintf(stderr, "[split] The surface is inside out, so it cannot be cut.\n"); return 3; }

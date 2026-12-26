@@ -14,7 +14,13 @@ public:
     void stop();   // a running picture goes back to the front of the line
     // `from`: pictures to start from, 0 to 4. shape: portrait, square or landscape.
     std::string add(const std::string& prompt, const std::string& owner, const std::string& shape, long long seed,
-                    const std::vector<Picture>& from, std::string& err);
+                    const std::vector<Picture>& from, std::string& err, bool statue = false, const std::string& name = "");
+    // The same picture to start from, drawn anew; `prompt` is then what to change. The first one is no longer waited for.
+    std::string again(const std::string& id, const std::string& owner, const std::string& prompt, std::string& err);
+    std::string start(const std::string& id, const std::string& owner) const;    // the picture it started from, for its owner only
+    std::string statue(const std::string& id, const std::string& owner, std::string& name) const;   // a finished one of theirs: its PNG, or empty
+    void approved(const std::string& id);
+    static std::string statueWords(const std::string& more);   // what is asked for a grey statue of the picture
     // {now, model, state: {...}, models: [...], items: [...]}; the items are those of `owner` only.
     Json list(const std::string& owner);
     bool remove(const std::string& id, const std::string& owner, std::string& err, bool forget = false);   // stops a running one, which stays on the list unless forgotten
@@ -34,12 +40,12 @@ public:
 
 private:
     struct Item {
-        std::string id, prompt, owner, model, shape, state, stage, error;   // state: waiting running done failed cancelled
+        std::string id, name, prompt, owner, model, shape, state, stage, error;   // state: waiting running done failed cancelled
         std::vector<std::string> from;
         long long seed, created, started, finished;
         double progress;
-        bool cancel, forget;
-        Item() : seed(0), created(0), started(0), finished(0), progress(0), cancel(false), forget(false) {}
+        bool cancel, forget, statue, used;   // used: its 3D model was asked for, or another one was drawn instead
+        Item() : seed(0), created(0), started(0), finished(0), progress(0), cancel(false), forget(false), statue(false), used(false) {}
     };
     typedef std::list<Item> Items;
     void load();

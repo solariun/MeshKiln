@@ -222,6 +222,9 @@ int main() {
         CHECK(ann.ask("POST", "/api/weights", "{\"use\":\"f16\"}").status == 200 && s.get("engine.models") == beside && ann.get("/api/weights").get("types").at(2).get("used").asBool());
         j = ann.get("/api/jobs").get("ai");
         CHECK(j.get("online").asBool() && j.get("id").asString() == "f16" && j.get("types").size() == 0);   // in use, though not all ten files are here
+        CHECK(!idOf(ann.send("typed", pic)).empty());   // a model says which type it was made with
+        CHECK(waitFor([&]() { return ann.get("/api/models/typed").has("stats") && ann.get("/api/jobs").get("running").size() == 0; }));
+        CHECK(ann.get("/api/models/typed").get("weights").asString() == "f16" && ann.ask("DELETE", "/api/models/typed").status == 200);
         s.change({{"engine.models", before}}, p);
 
         // The library.
@@ -279,6 +282,25 @@ int main() {
         CHECK(readFile(d + "/work/pictures/" + drawn + "/log.txt", log) && log.find("-p a \"dragon\"; $(rm -r x) -W 832 -H 1216 --steps 8 --cfg-scale 1.0") != std::string::npos && log.find("--sigmas qwen-image-2.1-turbo") != std::string::npos && log.find("-r " + d + "/work/pictures/" + drawn + "/from1.png") != std::string::npos);
         CHECK(ann.ask("GET", "/api/pictures/" + drawn + "/png").status == 200 && ann.ask("GET", "/api/pictures/..%2f/png").status == 404);
         CHECK(bob.get("/api/pictures").get("items").size() == 0 && bob.ask("DELETE", "/api/pictures/" + drawn).status == 404);   // words are private
+        // A grey statue first: no words needed, shown to its owner, drawn again with a wish, and used once approved.
+        const auto form = [&](Client& c, const std::string& path, const std::vector<std::pair<std::string, std::string> >& f) {
+            std::string b;
+            for (size_t i = 0; i < f.size(); ++i) b += "--B\r\nContent-Disposition: form-data; name=\"" + f[i].first + (f[i].first == "picture" ? "\"; filename=\"a.png" : "") + "\"\r\n\r\n" + f[i].second + "\r\n";
+            return c.ask("POST", path, b + "--B--\r\n", "multipart/form-data; boundary=B");
+        };
+        const auto item = [&](const std::string& id) { const Json l = ann.get("/api/pictures").get("items"); for (size_t i = 0; i < l.size(); ++i) if (l.at(i).get("id").asString() == id) return l.at(i); return Json::object(); };
+        CHECK(form(ann, "/api/pictures", {{"statue", "on"}}).status == 422 && form(ann, "/api/pictures", {{"statue", "on"}, {"picture", pic}, {"picture", pic}}).status == 422);
+        const std::string st = idOf(form(ann, "/api/pictures", {{"statue", "on"}, {"name", "Rex"}, {"picture", pic}}));
+        CHECK(item(st).get("statue").asBool() && item(st).get("name").asString() == "Rex" && item(st).get("shape").asString() == "square" && form(ann, "/api/jobs", {{"statue", st}}).status == 404);   // not drawn yet
+        CHECK(waitFor([&]() { return item(st).get("state").asString() == "done"; }) && !item(st).get("used").asBool());
+        CHECK(readFile(d + "/work/pictures/" + st + "/log.txt", log) && log.find("matte light grey clay sculpture") != std::string::npos && log.find("Change this") == std::string::npos);
+        CHECK(ann.ask("GET", "/api/pictures/" + st + "/from").status == 200 && bob.ask("GET", "/api/pictures/" + st + "/from").status == 404 && bob.ask("POST", "/api/pictures/" + st + "/again", "{}").status == 422 && form(bob, "/api/jobs", {{"statue", st}}).status == 404);
+        const std::string st2 = idOf(ann.ask("POST", "/api/pictures/" + st + "/again", "{\"prompt\":\"without the hat\"}"));
+        CHECK(st2 != st && item(st).get("used").asBool() && item(st2).get("name").asString() == "Rex" && item(st2).get("seed").asNumber() != item(st).get("seed").asNumber());
+        CHECK(waitFor([&]() { return item(st2).get("state").asString() == "done"; }) && readFile(d + "/work/pictures/" + st2 + "/log.txt", log) && log.find("Change this: without the hat") != std::string::npos);
+        const std::string rex = idOf(form(ann, "/api/jobs", {{"statue", st2}, {"image.statue", "off"}}));
+        CHECK(!rex.empty() && item(st2).get("used").asBool() && ann.ask("DELETE", "/api/jobs/" + rex + "?forget").status == 200);
+        CHECK(ann.ask("DELETE", "/api/pictures/" + st).status == 200 && ann.ask("DELETE", "/api/pictures/" + st2).status == 200);
         // One click: the other model waits for the 3D model being made, is loaded, tried, and then online.
         CHECK(waitFor([&]() { return ann.get("/api/jobs").get("running").size() == 1; }));
         CHECK(ann.ask("POST", "/api/pictures/model", "{\"use\":\"flux2\"}").status == 200 && s.get("draw.model") == "flux2");
@@ -335,6 +357,11 @@ int main() {
             const std::string job = idOf(ann.send("Cut me", pic, "parts.cut", "few"));
             CHECK(waitFor([&]() { return ann.get("/api/jobs").get("running").size() == 1; }));
             CHECK(ann.ask("GET", "/api/jobs/" + job + "/picture").status == 200 && ann.ask("GET", "/api/jobs/" + job + "/picture").file.find("front.png") != std::string::npos && bob.ask("GET", "/api/jobs/" + job + "/picture").status == 404);
+            {   // everything it is made with, for all who see the queue, and nothing that is not about this model
+                const Json one = bob.get("/api/jobs/" + job);
+                CHECK(one.get("id").asString() == job && !one.get("mine").asBool() && !one.get("params").get("shape.steps").asString().empty() && one.get("params").get("engine.program").asString().empty() && one.get("params").get("access.password").asString().empty());
+                CHECK(bob.ask("GET", "/api/jobs/none").status == 404);
+            }
             CHECK(over(job) && state(job).get("state").asString() == "done");
             CHECK((log = ann.ask("GET", "/api/jobs/" + job + "/log").body).find("--subject ") != std::string::npos && log.find("--subject ") < log.find("--image ") && log.find("front.png.cut.png --") != std::string::npos);
             const std::string m = state(job).get("model").asString(), at = "/api/models/" + m;
@@ -354,6 +381,31 @@ int main() {
             CHECK(!sized.get("cutting").asString().empty() && over(sized.get("cutting").asString()) && ann.get(at).get("parts").get("parts").size() == 2);
             const std::string bad = idOf(ann.send("Whole", pic, "parts.cut", "many"));
             CHECK(over(bad) && state(bad).get("state").asString() == "done" && !ann.get("/api/models/" + state(bad).get("model").asString()).get("parts_error").asString().empty());
+            // Saved as new: another model with the change in its shape, neutral itself; the first stays as it was.
+            std::string first, second; Json fresh, after;
+            CHECK(readFile(d + "/CONVERTED/" + m + ".stl", first) && Json::parse(ann.ask("POST", at + "/copy", "{\"title\":\"Softer\",\"print.sharp\":\"-3\",\"print.size\":\"70\",\"print.base\":\"round\",\"print.rotate_z\":\"90\"}").body, fresh));
+            const std::string n = "/api/models/" + fresh.get("id").asString(), nf = d + "/CONVERTED/" + fresh.get("id").asString() + ".stl";
+            CHECK(fresh.get("title").asString() == "Softer" && n != at && fresh.get("params").get("print.sharp").asString() == "0" && fresh.get("params").get("print.base").asString() == "none" && fresh.get("params").get("print.rotate_z").asString() == "0" && fresh.get("params").get("shape.model").asString() == "trellis");
+            CHECK(readFile(d + "/CONVERTED/" + m + ".stl", second) && first == second && ann.ask("POST", at + "/copy", "{\"mesh.faces\":\"1\"}").status == 422 && !ann.get(n).get("parts").isObject());
+            CHECK(readFile(nf, first) && host.ask("POST", n + "/print", "{\"print.sharp\":\"-2\"}").status == 200 && Json::parse(host.ask("POST", n + "/print", "{\"print.sharp\":\"0\"}").body, after));
+            CHECK(std::fabs(after.get("stats").get("size").at(2).asNumber() - fresh.get("stats").get("size").at(2).asNumber()) < 0.02 && std::fabs(after.get("stats").get("volume").asNumber() / fresh.get("stats").get("volume").asNumber() - 1) < 0.001 && after.get("params").get("shape.model").asString() == "trellis" && host.ask("DELETE", n).status == 200);
+            // An STL from elsewhere: cut as it is, or at another height; with a hole it is closed first, and the file stays.
+            Mesh added; std::string whole, holed, no;
+            CHECK(loadStl(d + "/CONVERTED/" + m + ".stl", added, no) && readFile(d + "/CONVERTED/" + m + ".stl", whole));
+            const std::string sound = idOf(ann.ask("POST", "/api/models?name=Added", whole)), a1 = "/api/models/" + sound;
+            const std::string c1 = idOf(host.ask("POST", a1 + "/cut", "{\"parts.paint\":\"off\",\"print.size\":\"80\"}"));
+            CHECK(over(c1) && state(c1).get("state").asString() == "done" && ann.get(a1).get("parts").get("parts").size() == 2 && std::fabs(ann.get(a1).get("stats").get("size").at(2).asNumber() - 80) < 0.1);
+            CHECK(!ann.get(a1).get("params").has("shape.model") && ann.ask("GET", "/api/jobs/" + c1 + "/log").body.find("[finish") == std::string::npos);
+            added.tri.resize(added.tri.size() - 3);
+            CHECK(writeStl(d + "/holed.stl", added, false) && readFile(d + "/holed.stl", holed));
+            const std::string open = idOf(ann.ask("POST", "/api/models?name=Holed", holed)), a2 = "/api/models/" + open, c2 = idOf(ann.ask("POST", a2 + "/cut", "{\"parts.paint\":\"off\"}"));
+            CHECK(over(c2) && state(c2).get("state").asString() == "done" && ann.get(a2).get("parts").get("parts").size() == 2 && ann.ask("GET", "/api/jobs/" + c2 + "/log").body.find("[finish") != std::string::npos);
+            CHECK(readFile(d + "/CONVERTED/" + open + ".stl", whole) && whole == holed);
+            added.tri.clear();
+            CHECK(loadStl(d + "/CONVERTED/" + m + ".stl", added, no) && writeStl(d + "/words.stl", added, true) && readFile(d + "/words.stl", holed));
+            const std::string a3 = "/api/models/" + idOf(ann.ask("POST", "/api/models?name=Words", holed)), c3 = idOf(ann.ask("POST", a3 + "/cut", "{\"parts.paint\":\"off\"}"));
+            CHECK(over(c3) && state(c3).get("state").asString() == "done" && ann.ask("GET", "/api/jobs/" + c3 + "/log").body.find("[finish") == std::string::npos && host.ask("DELETE", a3).status == 200);
+            CHECK(host.ask("DELETE", a1).status == 200 && !exists(d + "/CONVERTED/.meshkiln/" + sound + ".came.stl") && host.ask("DELETE", a2).status == 200);
             CHECK(host.ask("DELETE", at).status == 200 && !exists(d + "/CONVERTED/.meshkiln/" + m + ".parts"));
         }
         draw.stop();

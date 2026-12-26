@@ -4,9 +4,12 @@ Turns a picture into a solid, printable STL on your own machine. Nothing is sent
 C++11 program serves the page, the API, a shared queue and a graphical settings editor; the
 networks run in a GGML engine (the llama.cpp family) on Metal, CUDA, Vulkan or ROCm.
 
-- **Left**: words that say what to make, or a picture (up to four sides), and every parameter of the model, surface and print.
+- **Left**: a picture, its size and sharpness, and one button. The picture becomes a grey statue first; you say
+  "Looks good" or "Try again", and only then the 3D model is made. Everything else is under Advanced: more sides,
+  quality, who makes the model, pieces, and every parameter.
+- **Pieces**: a page of its own for an STL from anywhere. Drop it, set the height, and it comes apart into pieces with pins, to print and paint one by one.
 - **Images**: a page of its own for drawing pictures only, from words, from up to four pictures, or both.
-- **Middle**: what you chose, in 3D, with solid, triangle, overhang and pieces views, the original picture, size and weight; or, while
+- **Middle**: what you chose, in 3D, with solid, triangle, overhang and pieces views, size, weight and settings, and the original picture in the corner to compare with (click it to see it large); or, while
   it is made, its gauge and time, with Stop and Delete.
 - **Right**: what is on its way, your pictures, and the finished models, plain STL files in `CONVERTED/`. Your own
   STLs can be added. Drag the edges of both panels to make them wider; the slider sets the size of the cards.
@@ -16,12 +19,13 @@ networks run in a GGML engine (the llama.cpp family) on Metal, CUDA, Vulkan or R
   flat for printing, with pins that click in and hold them. Made with the model, or later from a finished one.
 - **Pictures from words**: describe a picture, or say what to change in up to four of yours, and use the
   result for 3D. The picture model stays in memory while no 3D model is made. Four to switch
-  between with one click on the AI model page, while a panel shows the new one loading.
+  between with one click on the AI models page, while a panel shows the new one loading.
 - **Queue**: anyone on the network can send requests, follow the line and see when theirs is due.
-- **Three AI models**: TRELLIS.2, or for each request Direct3D-V3 (finer surface) or Pixal3D (closer to
-  the picture), on the same engine.
-- **AI model page**: one click changes the type; which types of weights there are, what each is for, links to every file, and what is
-  installed.
+- **Three ways to make a model**, picked by one click: Everyday (TRELLIS.2), Look-alike (Pixal3D, closer to
+  the picture) and Sharpest (Direct3D-V3, finer surface, slowest).
+- **Sharpness**: one gauge from smooth to sharp, before or after a model is made. After, it takes seconds, and **Save as new** keeps the first one too. **Duplicate** copies a model as it is.
+- **AI models page**: the same choice, and who draws the pictures. Sizes, downloads, files and licenses are
+  under Advanced.
 - **Settings**: 72 parameters in panels, each with its own graphical control beside an explanation
   of what it does. Backed by a plain `meshkiln.ini`, with review before saving and earlier versions.
 
@@ -54,7 +58,7 @@ git clone --recursive https://github.com/solariun/MeshKiln && cd MeshKiln && ./i
 It installs what is needed, builds for your graphics card, downloads the q4, q8 and f16 weights, the two other AI models and the four that draw pictures, turns
 on **f16**, the most exact, tunes the machine for speed, and starts a service that everyone on your network can open
 at **http://mesh.local:8080** (`--port 80` makes it just http://mesh.local/). Later, `./install_linux.sh --update` gets the newest code and weights,
-and `--force` goes back to the default settings. Switch types with one click on the AI model page, or with `--use q4`. Running it
+and `--force` goes back to the default settings. Switch types under Advanced on the AI models page, or with `--use q4`. Running it
 again downloads any weight file that is missing. Options, uninstalling and trouble:
 [deploy/README.md](deploy/README.md).
 
@@ -64,9 +68,9 @@ One subject, whole, on a plain background, seen slightly from the front. Hidden 
 "More sides" lets you add right, back and left pictures. Thin parts print better after "Change size
 or base", which needs no new run.
 
-A flat drawing makes a much better model when it is turned into a statue first: under "What should it
-show?" open Advanced, add it under "Start from pictures", write "Turn this drawing into a grey resin statue, whole figure, plain white
-background", then press "Use for 3D".
+A photo or a flat drawing is drawn as a grey statue first, which makes a much better model. Look at the face, the
+hands and the number of legs before you say "Looks good"; "Try again" draws it anew, with what you want changed.
+"Skip the statue" uses the picture as it is, for example when it already shows a statue.
 
 ## Pieces to paint apart
 
@@ -117,8 +121,8 @@ There is no encryption and there are no accounts. Keep it on a network you trust
 | `make engine` | the engine and the finishing program; `ENGINE_FLAGS=-DGGML_CUDA=ON` on Linux |
 | `make painter` | the program that draws pictures; `PAINTER_FLAGS=-DSD_VULKAN=ON` or `-DSD_CUDA=ON` on Linux |
 | `make splitter` | the program that cuts a model into pieces |
-| `make models WEIGHTS=q8` | weights; `q4` is smaller, `f16` larger; see the AI model page |
-| `make test` | 250 checks, with a stand-in engine |
+| `make models WEIGHTS=q8` | weights; `q4` is smaller, `f16` larger; see Advanced on the AI models page |
+| `make test` | 293 checks, with a stand-in engine |
 
 Submodules update by themselves; `UPDATE=0` leaves them alone.
 

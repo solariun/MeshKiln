@@ -49,6 +49,7 @@ public:
     std::vector<std::string> subjectCommand(const Job& j, const std::string& dir, const Values& s) const;
     std::vector<std::string> cutCommand(const Job& j, const std::string& stl, const std::string& map, const std::string& out, const Values& now) const;
     Json list(const std::string& owner);
+    Json one(const std::string& id, const std::string& owner);   // with everything it is made with; null when unknown
     // rights: may act on anybody's request
     bool cancel(const std::string& id, const std::string& owner, bool rights, std::string& err, bool forget = false);   // forget: off the list too
     std::string picture(const std::string& id, const std::string& owner, bool rights);   // the front picture of a request not finished yet

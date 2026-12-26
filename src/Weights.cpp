@@ -35,8 +35,8 @@ const File kFiles[] = {
 // Other AI models on the same engine. They stand beside any type above and share its files.
 struct Extra { const char *id, *label, *says, *page; };
 const Extra kExtras[] = {
-    {"direct3d", "Direct3D-V3", "Takes the shape TRELLIS.2 makes and works out its surface anew, for finer detail. Slower than TRELLIS.2 alone at Detail 512.", "https://huggingface.co/ilintar/direct3d-v3-gguf"},
-    {"pixal3d", "Pixal3D", "TRELLIS.2 trained further to keep every part where the picture shows it.", "https://huggingface.co/vegax87/Pixal3D"},
+    {"direct3d", "Sharpest", "Takes the shape TRELLIS.2 makes and works out its surface anew, for finer detail. Slower than TRELLIS.2 alone at Detail 512.", "https://huggingface.co/ilintar/direct3d-v3-gguf"},
+    {"pixal3d", "Look-alike", "TRELLIS.2 trained further to keep every part where the picture shows it.", "https://huggingface.co/vegax87/Pixal3D"},
 };
 // detail: from which Detail it is needed; color: only for color. Sizes as published on 2026-12-26.
 struct ExtraFile { const char *model, *source, *name, *does; int detail; bool color; double bytes; };
@@ -90,8 +90,8 @@ std::string modelFault(const std::string& folder, const std::string& model, cons
     std::string label = model;
     for (size_t i = 0; i < kExtraCount; ++i) if (model == kExtras[i].id) label = kExtras[i].label;
     const int cells = std::atoi(detail.c_str());
-    if (pictures > 1) return label + " uses the front picture only. Turn \"More sides\" off, or choose TRELLIS.2.";
-    if (model == "pixal3d" && color && cells < 1024) return "Pixal3D has no colors at Detail 512. Choose Detail 1024, or turn Color off.";
+    if (pictures > 1) return label + " uses the front picture only. Turn \"More sides\" off, or choose Everyday.";
+    if (model == "pixal3d" && color && cells < 1024) return "Look-alike has no colors at Detail 512. Choose Fine, or turn Color off.";
     for (size_t i = 0; i < kExtraFileCount; ++i) {
         const ExtraFile& f = kExtraFiles[i];
         struct stat st;

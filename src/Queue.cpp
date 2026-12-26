@@ -223,6 +223,12 @@ Json Queue::view(const Job& j, const std::string& owner) const {
     return o;
 }
 
+Json Queue::one(const std::string& id, const std::string& owner) {
+    std::lock_guard<std::mutex> lock(m_);
+    for (Jobs::iterator i = jobs_.begin(); i != jobs_.end(); ++i) if (i->id == id) return view(*i, owner).set("params", printValues(i->v));
+    return Json();
+}
+
 Json Queue::list(const std::string& owner) {
     std::lock_guard<std::mutex> lock(m_);
     const long long t = now();
@@ -492,7 +498,8 @@ std::string Queue::cut(const Job& j, const std::string& model, const std::string
         if (startsWith(l, "[split] ") && l.find("slide") == std::string::npos) why = cleanText(l.substr(8), 300);
         for (size_t i = 0; i < sizeof kCuts / sizeof kCuts[0]; ++i) if (startsWith(l, kCuts[i].tag)) show(from + (1 - from) * kCuts[i].plain, kCuts[i].label);
     };
-    const std::string stl = library_.file(model, "stl"), out = dir + "/parts";
+    std::string stl = library_.file(model, "stl");
+    const std::string out = dir + "/parts";
     const int priority = integer(s, "engine.priority");
     const double limit = real(s, "engine.timeout") * 60;
     std::string fault;
@@ -500,6 +507,37 @@ std::string Queue::cut(const Job& j, const std::string& model, const std::string
     else if (!exists(text(s, "parts.program"))) fault = "The program that cuts is not built. On the server, run: make splitter";
     else if (!removeTree(out) && exists(out)) fault = "The pieces could not be saved.";
     else if (!makeDirs(out)) fault = "The pieces could not be saved.";
+    // An STL from elsewhere may have holes, or be far finer than any printer: a sound copy is cut, the file stays as it is.
+    if (fault.empty()) {
+        Mesh m;
+        std::string err;
+        if (!loadStl(stl, m, err)) fault = err;
+        else {
+            const Stats st = measure(m);
+            const size_t kMost = 1000000;
+            const bool open = !st.watertight, fine = m.triangles() > kMost, words = fileSize(stl) != 84 + 50 * (long long)m.triangles();   // the cutter reads binary STL only
+            if (open || fine || words) {
+                show(0, open ? "Closing the surface" : "Getting it ready");
+                const double big = std::max(st.size[0], std::max(st.size[1], st.size[2])), k = big > 0 ? 1 / big : 1;   // the finisher works in a cube of 1
+                float lo[3] = {1e30f, 1e30f, 1e30f};
+                for (size_t i = 0; i < m.pos.size(); ++i) lo[i % 3] = std::min(lo[i % 3], m.pos[i]);
+                if (open || fine) {
+                    for (size_t i = 0; i < m.pos.size(); ++i) m.pos[i] = (float)((m.pos[i] - lo[i % 3]) * k - st.size[i % 3] * k / 2);
+                    const std::string o[] = {text(s, "engine.finisher"), dir + "/added.obj", dir + "/sound.glb", "--res", "1024", "--faces", std::to_string(std::min(kMost, std::max<size_t>(300000, m.triangles()))), "--remesh", open ? "on" : "off", "--solid", "on", "--drop", "0"};
+                    std::vector<std::string> a(o, o + sizeof o / sizeof o[0]);
+                    if (integer(s, "engine.threads") > 0) { a.push_back("--threads"); a.push_back(text(s, "engine.threads")); }
+                    if (!writeFile(a[1], objText(m))) fault = "The pieces could not be saved.";
+                    else {
+                        const ProcessResult r = runProcess(a, priority, limit, halt, line);
+                        if (!halt && (r.code != 0 || r.signal || !loadGlb(a[2], m, err))) fault = "Its surface has holes that could not be closed, so it cannot be cut.";
+                        for (size_t i = 0; fault.empty() && i < m.pos.size(); ++i) m.pos[i] = (float)((m.pos[i] + st.size[i % 3] * k / 2) / k + lo[i % 3]);
+                    }
+                }
+                stl = dir + "/sound.stl";
+                if (fault.empty() && !halt && !writeStl(stl, m, false)) fault = "The pieces could not be saved.";
+            }
+        }
+    }
     if (fault.empty() && painter_ && on(j.v, "parts.paint")) {
         show(0, "Looking at it from four sides");
         std::vector<std::string> a;
@@ -614,6 +652,9 @@ void Queue::run(const std::string& id) {
             const long long secs = now() - j.started;
             Json extra = Json::object();
             extra.set("by", j.by).set("seconds", secs).set("views", j.pictures.size());
+            const std::string from = text(s, "engine.models");   // models-f16: the size of the files it was made with
+            const size_t type = from.rfind("models-");
+            if (type != std::string::npos) extra.set("weights", from.substr(type + 7));
             model = library_.publish(j.name, dir + "/final.glb", color ? dir + "/raw.glb" : "", color ? dir + "/raw_base.png" : "",
                                      dir + "/" + (j.pictures.empty() ? "" : j.pictures[0].second), j.v, extra, error);
         }

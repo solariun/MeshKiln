@@ -10,17 +10,31 @@
 
 namespace mk {
 
+Json printValues(const Values& v) {
+    Json j = Json::object();
+    const std::deque<inix::Param>& all = schema().params();
+    for (size_t i = 0; i < all.size(); ++i) if (all[i].hasTag("generate")) j.set(all[i].key(), text(v, all[i].key()));
+    return j;
+}
+
 namespace {
 struct Entry { std::string id; long long time; Json j; };
 struct Newest { bool operator()(const Entry& a, const Entry& b) const { return a.time != b.time ? a.time > b.time : a.id < b.id; } };
 struct ByName { bool operator()(const Entry& a, const Entry& b) const { return lower(a.j.get("title").asString()) < lower(b.j.get("title").asString()); } };
 struct Biggest { bool operator()(const Entry& a, const Entry& b) const { return a.j.get("bytes").asNumber() > b.j.get("bytes").asNumber(); } };
 
-Json printValues(const Values& v) {
-    Json j = Json::object();
-    const std::deque<inix::Param>& all = schema().params();
-    for (size_t i = 0; i < all.size(); ++i) if (all[i].hasTag("generate")) j.set(all[i].key(), text(v, all[i].key()));
+// What a model without a shape beside it was made with, if known, and its print settings now.
+Json printed(const Json& was, const Values& v) {
+    Json j = was.isObject() ? was : Json::object();
+    const Json all = printValues(v);
+    for (size_t i = 0; i < all.members().size(); ++i) if (startsWith(all.members()[i].first, "print.") || startsWith(all.members()[i].first, "parts.")) j.set(all.members()[i].first, all.members()[i].second);
     return j;
+}
+// Print settings that leave a shape as it is.
+void neutral(Values& v, const Mesh& m) {
+    const char* plain[][2] = {{"print.sharp", "0"}, {"print.axis", "height"}, {"print.base", "none"}, {"print.rotate_x", "0"}, {"print.rotate_y", "0"}, {"print.rotate_z", "0"}, {"print.mirror", "off"}};
+    for (size_t i = 0; i < sizeof plain / sizeof plain[0]; ++i) v[plain[i][0]] = plain[i][1];
+    v["print.size"] = num(std::max(1.0, measure(m).size[2]));
 }
 }  // namespace
 
@@ -54,7 +68,7 @@ Json Library::info(const std::string& id) {
     if (!j.has("title")) j.set("title", id);
     if (!j.has("created")) j.set("created", t);
     j.set("id", id).set("bytes", fileSize(stl)).set("version", std::to_string(st) + "-" + std::to_string(mt));
-    j.set("color", exists(meta(id, ".color.glb"))).set("shape", exists(meta(id, ".glb")));
+    j.set("color", exists(meta(id, ".color.glb"))).set("shape", true);   // every STL can be sized again
     j.set("source", !file(id, "source").empty());
     std::lock_guard<std::mutex> lock(cacheM_);
     cache_[stl] = std::make_pair(key, j);
@@ -242,12 +256,15 @@ bool Library::partsZip(const std::string& id, std::string& zip) {
     return true;
 }
 
-bool Library::resize(const std::string& id, const Values& changes, std::string& err) {
-    std::lock_guard<std::mutex> lock(m_);
-    Json j = info(id);
-    if (!j.isObject()) { err = "That model is not here any more."; return false; }
-    if (!exists(meta(id, ".glb"))) { err = "This STL was added by hand, so it has no original to size again."; return false; }
-    Values v = settings_.all();
+bool Library::shape(const std::string& id, const Json& j, const Values& changes, Values& v, Mesh& m, std::string& err) {
+    // An STL that was added has no shape beside it: the file as it came is kept, and every change starts from that.
+    const std::string came = exists(meta(id, ".came.stl")) ? meta(id, ".came.stl") : dir() + "/" + id + ".stl";
+    const bool added = !exists(meta(id, ".glb"));
+    v = settings_.all();
+    if (added) {
+        if (!loadStl(came, m, err)) return false;
+        neutral(v, m);
+    }
     const std::vector<Json::Member>& old = j.get("params").members();
     for (size_t i = 0; i < old.size(); ++i) v[old[i].first] = old[i].second.asString();
     for (Values::const_iterator i = changes.begin(); i != changes.end(); ++i) {
@@ -257,13 +274,52 @@ bool Library::resize(const std::string& id, const Values& changes, std::string& 
         if (!p->check(i->second, ok, err)) return false;
         v[i->first] = ok;
     }
+    return (added || loadGlb(meta(id, ".glb"), m, err)) && place(m, v, err);
+}
+
+bool Library::resize(const std::string& id, const Values& changes, std::string& err) {
+    std::lock_guard<std::mutex> lock(m_);
+    Json j = info(id);
+    if (!j.isObject()) { err = "That model is not here any more."; return false; }
+    const std::string stl = dir() + "/" + id + ".stl";
+    std::string data;
     Mesh m;
-    if (!loadGlb(meta(id, ".glb"), m, err) || !place(m, v, err)) return false;
-    if (!writeStl(dir() + "/" + id + ".stl", m, text(v, "print.format") == "ascii")) { err = "The STL could not be written."; return false; }
+    Values v;
+    if (!shape(id, j, changes, v, m, err)) return false;
+    const bool added = !exists(meta(id, ".glb"));
+    if (added && !exists(meta(id, ".came.stl")) && (!readFile(stl, data) || !writeFile(meta(id, ".came.stl"), data))) { err = "The file could not be saved."; return false; }
+    if (!writeStl(stl, m, text(v, "print.format") == "ascii")) { err = "The STL could not be written."; return false; }
     picture(id, m, v);
     removeTree(meta(id, ".parts"));   // cut at the old size
-    j.set("params", printValues(v)).set("stats", statsJson(measure(m))).set("parts", Json()).set("parts_error", "");
+    j.set("params", added ? printed(j.get("params"), v) : printValues(v)).set("stats", statsJson(measure(m))).set("parts", Json()).set("parts_error", "");
     return writeFile(meta(id, ".json"), j.dump());
+}
+
+std::string Library::copy(const std::string& id, const Values& changes, const std::string& title, std::string& err) {
+    std::lock_guard<std::mutex> lock(m_);
+    Json j = info(id);
+    if (!j.isObject()) { err = "That model is not here any more."; return ""; }
+    Mesh m;
+    Values v;
+    if (!shape(id, j, changes, v, m, err)) return "";
+    const std::string name = title.empty() ? j.get("title").asString() : title, to = freeName(name);
+    std::string data;
+    err = "The new model could not be saved in " + dir() + ".";
+    // All of it is in the shape now, so nothing is applied to it a second time.
+    const std::string format = text(v, "print.format");
+    neutral(v, m);
+    v["print.format"] = format;
+    const char* ext[] = {".src.png", ".src.jpg"};
+    for (int i = 0; i < 2; ++i) if (exists(meta(id, ext[i])) && readFile(meta(id, ext[i]), data)) writeFile(meta(to, ext[i]), data);
+    writeThumbnail(meta(to, ".png"), m, NULL, 320);
+    Json n = Json::object();
+    const std::vector<Json::Member>& all = j.members();
+    for (size_t i = 0; i < all.size(); ++i) if (all[i].first == "by" || all[i].first == "views" || all[i].first == "weights" || all[i].first == "seconds") n.set(all[i].first, all[i].second);
+    v["parts.cut"] = "off";
+    n.set("title", name).set("from", j.get("title").asString()).set("created", (long long)std::time(NULL)).set("params", printed(j.get("params"), v)).set("stats", statsJson(measure(m)));
+    if (!writeFile(meta(to, ".json"), n.dump()) || !writeStl(dir() + "/" + to + ".stl", m, format == "ascii")) return "";
+    err.clear();
+    return to;
 }
 
 std::string Library::import(const std::string& name, const std::string& data, std::string& err) {
@@ -301,7 +357,7 @@ bool Library::remove(const std::string& id, std::string& err) {
         err = "The model could not be moved to the trash.";
         return false;
     }
-    const char* ext[] = {".json", ".png", ".glb", ".color.glb", ".tex.png", ".src.png", ".src.jpg", ".parts"};
+    const char* ext[] = {".json", ".png", ".glb", ".color.glb", ".tex.png", ".src.png", ".src.jpg", ".came.stl", ".parts"};
     for (size_t i = 0; i < sizeof ext / sizeof ext[0]; ++i) std::rename(meta(id, ext[i]).c_str(), (trash + "/" + id + ext[i]).c_str());
     return true;
 }

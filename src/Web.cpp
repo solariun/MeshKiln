@@ -117,7 +117,16 @@ Response Web::jobs(const Request& r) {
         if (!r.parts(parts)) return Response::error(400, "Send the request as a form with a picture called front.");
         Values v;
         std::vector<Picture> pics;
-        std::string name, by;
+        std::string name, by, statue;
+        // An approved statue is on the server already: it is named instead of sent, and takes the place of the front.
+        for (size_t i = 0; i < parts.size(); ++i) if (parts[i].name == "statue") statue = parts[i].data;
+        if (!statue.empty()) {
+            Picture p;
+            p.side = "front"; p.ext = "png";
+            const std::string f = draw_.statue(statue, owner, name);
+            if (f.empty() || !readFile(f, p.data)) return Response::error(404, "That statue is not here any more, or it is not ready.");
+            pics.push_back(p);
+        }
         const size_t limit = (size_t)settings_.integer("server.upload_mb") << 20;
         for (size_t k = 0; k < 4; ++k) for (size_t i = 0; i < parts.size(); ++i) {
             if (parts[i].name != kSides[k] || parts[i].data.empty()) continue;
@@ -139,6 +148,7 @@ Response Web::jobs(const Request& r) {
             else if (parts[i].name == "by") by = parts[i].data;
             else if (parts[i].name.find('.') != std::string::npos) v[parts[i].name] = parts[i].data;
         }
+        v["image.statue"] = statue.empty() ? "off" : "on";   // kept with the model: what was done, not what was meant
         name = cleanText(name, 80);
         const std::vector<std::string> faults = engineFaults(settings_.all());
         if (!faults.empty()) return Response::error(503, faults[0]);
@@ -157,6 +167,7 @@ Response Web::jobs(const Request& r) {
         if (!wrong.empty()) return Response::error(wrong.find(".gguf") != std::string::npos ? 503 : 422, wrong);
         id = queue_.add(name.empty() ? "Model" : name, cleanText(by, 40), owner, v, pics, err);
         if (id.empty()) return Response::error(422, err);
+        if (!statue.empty()) draw_.approved(statue);
         Json j = Json::object();
         return Response::json(j.set("id", id), 202);
     }
@@ -164,6 +175,10 @@ Response Web::jobs(const Request& r) {
     if (r.method == "POST" && kind == "first") {
         if (!(settings_.get("access.password").empty() ? r.local() : admin(r))) return Response::error(403, "Only the person running the server can move requests ahead.");
         return queue_.toFront(id, err) ? done() : Response::error(404, err);
+    }
+    if (r.method == "GET" && kind.empty()) {
+        const Json j = queue_.one(id, owner);
+        return j.isObject() ? done(j) : Response::error(404, "That request is not here any more.");
     }
     if (r.method == "GET" && kind == "picture") {
         Response a;
@@ -194,12 +209,16 @@ Response Web::pictures(const Request& r) {
         std::vector<inix::Part> parts;
         if (!r.parts(parts)) return Response::error(400, "Send the request as a form with the words as prompt.");
         std::vector<Picture> from;
-        std::string prompt, shape = "portrait";
+        std::string prompt, shape, name;
+        bool statue = false;
+        double wide = 0;
         long long seed = 0;
         const size_t limit = (size_t)settings_.integer("server.upload_mb") << 20;
         for (size_t i = 0; i < parts.size(); ++i) {
             if (parts[i].name == "prompt") prompt = parts[i].data;
             else if (parts[i].name == "shape") shape = parts[i].data;
+            else if (parts[i].name == "name") name = parts[i].data;
+            else if (parts[i].name == "statue") statue = parts[i].data == "on";
             else if (parts[i].name == "seed") seed = std::atoll(parts[i].data.c_str());
             else if (parts[i].name == "picture" && !parts[i].data.empty()) {
                 Picture p;
@@ -209,12 +228,27 @@ Response Web::pictures(const Request& r) {
                 if (!pictureInfo(p.data, p.ext, w, h)) return Response::error(415, "A picture to start from is not a PNG or JPEG.");
                 if (w < 64 || h < 64 || (double)w * h > 64e6) return Response::error(422, "A picture to start from is too small or too large. Use 64 by 64 up to 64 million pixels.");
                 from.push_back(p);
+                wide = (double)w / h;
             }
         }
+        if (shape.empty()) shape = !statue || wide < 0.85 ? "portrait" : wide > 1.18 ? "landscape" : "square";   // a statue is as wide as its picture
         if (seed < 0 || seed > 2147483647LL) return Response::error(422, "The seed is a number from 0 to 2147483647.");
-        id = draw_.add(prompt, owner, shape, seed, from, err);
+        id = draw_.add(prompt, owner, shape, seed, from, err, statue, name);
         Json j = Json::object();
         return id.empty() ? Response::error(422, err) : Response::json(j.set("id", id), 202);
+    }
+    if (r.method == "POST" && kind == "again") {
+        Json in, j = Json::object();
+        if (!r.body.empty() && (!Json::parse(r.body, in) || !in.isObject())) return Response::error(400, "Expected a JSON object.");
+        const std::string next = draw_.again(id, owner, in.get("prompt").asString(), err);
+        return next.empty() ? Response::error(422, err) : Response::json(j.set("id", next), 202);
+    }
+    if (r.method == "GET" && kind == "from") {
+        Response a;
+        a.file = draw_.start(id, owner);
+        if (a.file.empty()) return Response::error(404, "That picture is not here any more.");
+        a.type = inix::mimeOf(a.file);
+        return a;
     }
     if (r.method == "GET" && kind == "png") {
         Response a;
@@ -283,16 +317,30 @@ Response Web::models(const Request& r) {
     if (r.method == "POST" && kind == "cut") {   // a request in the queue, like a new model
         Json in;
         if (!Json::parse(r.body, in) || !in.isObject()) return Response::error(400, "Expected a JSON object.");
-        Values v;
+        Values v, size;
         for (size_t i = 0; i < in.members().size(); ++i) {
-            if (!startsWith(in.members()[i].first, "parts.")) return Response::error(422, "Only the settings of the pieces can be given here.");
+            if (in.members()[i].first == "print.size") { size["print.size"] = in.members()[i].second.asText(); continue; }
+            if (!startsWith(in.members()[i].first, "parts.")) return Response::error(422, "Only the settings of the pieces and print.size can be given here.");
             v[in.members()[i].first] = in.members()[i].second.asText();
         }
         if (!v.count("parts.cut") || v["parts.cut"] == "off") v["parts.cut"] = "normal";
         if (access(settings_.get("parts.program").c_str(), X_OK) != 0) return Response::error(503, "Cutting into pieces needs its program. On the server, run: make splitter");
+        if (!size.empty()) {   // first, so that the pins have their size at the size it is printed
+            if (!may) return Response::error(403, "Changing finished models is turned off on this server.");
+            if (!library_.resize(id, size, err)) return Response::error(422, err);
+        }
         const std::string job = queue_.add(title, "", cleanText(r.header("x-browser"), 64), v, std::vector<Picture>(), err, id);
         Json j = Json::object();
         return job.empty() ? Response::error(422, err) : Response::json(j.set("id", job), 202);
+    }
+    if (r.method == "POST" && kind == "copy") {   // adds a model and changes none, so it is for everyone, like adding an STL
+        Json in;
+        if (!Json::parse(r.body, in) || !in.isObject()) return Response::error(400, "Expected a JSON object.");
+        Values v;
+        std::string name;
+        for (size_t i = 0; i < in.members().size(); ++i) if (in.members()[i].first == "title") name = cleanText(in.members()[i].second.asString(), 80); else v[in.members()[i].first] = in.members()[i].second.asText();
+        const std::string fresh = library_.copy(id, v, name, err);
+        return fresh.empty() ? Response::error(422, err) : Response::json(library_.info(fresh), 201);
     }
     if (!may) return Response::error(403, "Changing finished models is turned off on this server.");
     if (r.method == "DELETE" && kind.empty()) return library_.remove(id, err) ? done() : Response::error(500, err);

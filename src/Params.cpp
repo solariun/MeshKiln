@@ -25,6 +25,10 @@ inix::Schema build() {
     s.section("view", "Page", "How the page looks and what the print estimate assumes.", "This server");
     s.section("server", "Server", "Network address and limits.", "This server");
 
+    s.toggle("image.statue", true).label("Grey statue first").group("Statue")
+        .effect("The 3D model is made straight from your picture.", "Your picture is drawn as a grey statue first, and you say if it looks good.")
+        .help("Photos and drawings carry color and lines that a model cannot have. As a statue the form is clear, and you see it before the long wait. Skipped with several pictures.")
+        .tag("generate");
     s.choice("image.background", "auto").label("Background removal").group("Cut-out")
         .option("auto", "Automatic", "The neural cut-out, whatever the picture is like.", "M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z")
         .option("birefnet", "Neural cut-out", "A network finds the subject. Works on busy backgrounds.", "M4 4h4M4 4v4M20 4h-4M20 4v4M4 20h4M4 20v-4M20 20h-4M20 20v-4M12 7a2.500 2.500 0 1 0 .01 0M8 17a4 4 0 0 1 8 0")
@@ -44,16 +48,17 @@ inix::Schema build() {
         .tag("generate").advanced();
     s.choice("image.stages", "all").label("Views guide").group("Several pictures")
         .option("all", "Everything")
+        .option("shape,tex", "Surface only")
         .option("ss,shape", "Shape only")
         .option("ss", "Rough form only")
-        .help("Which steps use all the views; the others use the front one.")
+        .help("Which steps use all the views; the others use the front one. Surface only: the pose comes from the front, so a back drawn in another pose cannot add an arm or a leg.")
         .tag("generate").advanced();
 
-    s.choice("shape.model", "trellis").label("AI model").group("Model")
-        .option("trellis", "TRELLIS.2", "The usual one. Works with several sides, and is the fastest.")
-        .option("direct3d", "Direct3D-V3", "Makes the TRELLIS.2 shape first, then works out its surface anew for finer detail. Slower; front picture only.")
-        .option("pixal3d", "Pixal3D", "TRELLIS.2 trained to stay closer to the picture. Front picture only; color needs Detail 1024 or more.")
-        .help("Which networks make the shape. The extra ones need their own files; the AI model page says which are here.")
+    s.choice("shape.model", "trellis").label("Made by").group("Model")
+        .option("trellis", "Everyday", "Most things. Clean faces.")
+        .option("pixal3d", "Look-alike", "Can add odd parts. Check all sides.")
+        .option("direct3d", "Sharpest", "Fur, armor, fine detail. Slowest.")
+        .help("Which AI model makes the shape: TRELLIS.2 (Everyday), Pixal3D (Look-alike) or Direct3D-V3 (Sharpest). The last two use the front picture only.")
         .tag("generate");
     s.choice("shape.resolution", "512").label("Detail").group("Quality")
         .option("512", "512", "One network. A few minutes on a recent graphics chip, about 10 on an M2.")
@@ -109,6 +114,10 @@ inix::Schema build() {
     s.real("print.size", 100).label("Size").group("Scale")
         .effect("A smaller print; thin parts may break.", "A larger print; more time and material.").unit("mm").range(1, 2000).step(1)
         .help("Length of the side chosen below.")
+        .tag("generate");
+    s.integer("print.sharp", 0).label("Sharpness").group("Surface")
+        .effect("Smoother: wrinkles and roughness go.", "Crisper: what is there stands out more.").widget("slider").range(-100, 100).step(1)
+        .help("0 leaves the surface as the AI made it. Up to 75 is safe for most models; more can melt small detail, or roughen it. It cannot add what the AI did not make. A finished model can be changed too, in seconds.")
         .tag("generate");
     s.choice("print.axis", "height").label("Size applies to").group("Scale")
         .option("height", "Height", "From the bed to the top.", "M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4")

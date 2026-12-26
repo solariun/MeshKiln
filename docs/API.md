@@ -16,7 +16,8 @@ curl -H "X-Browser: my-secret-1234" -F front=@cat.png -F name=Cat -F shape.steps
 
 | Request | |
 |---|---|
-| `POST /api/jobs` | Form fields: `front` (PNG or JPEG, required), `right`, `back`, `left`, `name`, `by`, and any `section.name` marked "per request" in `src/Params.cpp`. Answers 202 `{"id"}`. 413 or 415 not a usable picture, 422 a wrong value, a full queue, or several sides for an AI model that uses only the front, 503 the engine or weights are missing |
+| `POST /api/jobs` | Form fields: `front` (PNG or JPEG, required, or `statue` with the ID of your finished statue instead), `right`, `back`, `left`, `name`, `by`, and any `section.name` marked "per request" in `src/Params.cpp`. Answers 202 `{"id"}`. 413 or 415 not a usable picture, 422 a wrong value, a full queue, or several sides for an AI model that uses only the front, 503 the engine or weights are missing |
+| `GET /api/jobs/ID` | One request as in the queue, with `params`: everything it is made with. For anyone who can see the queue |
 | `GET /api/jobs/ID/picture` | The front picture of a request not finished yet, for its sender |
 | `GET /api/jobs` | The whole queue, below |
 | `DELETE /api/jobs/ID` | Cancel, stop or clear. Yours, or with the settings right |
@@ -40,6 +41,9 @@ curl -H "X-Browser: my-secret-1234" -F picture=@cat.png -F "prompt=The same cat 
 |---|---|
 | `POST /api/pictures` | Form fields: `prompt` (required), `shape` (`portrait`, `square`, `landscape`), `seed`, and `picture` up to four times. Answers 202 `{"id"}` |
 | `GET /api/pictures` | `items`: only those sent with your `X-Browser`, with `state, stage, progress, ahead, error`. `models`: the picture models, which are `ready` and `used`. `state`: below |
+| `POST /api/pictures` with `statue=on` | One `picture`, drawn as a grey statue. `prompt` is then optional and says what to change, `name` names the model, `shape` follows the picture. The item has `statue`, `name` and `used` (its model was asked for, or another one was drawn) |
+| `POST /api/pictures/ID/again` | Yours once more from the same picture, with a new seed. For a statue `{"prompt": "without the hat"}` says what to change. Answers 202 `{"id"}` |
+| `GET /api/pictures/ID/from` | The first picture it started from, for its owner only |
 | `GET /api/pictures/ID/png` | The picture. Whoever has the address can see it |
 | `DELETE /api/pictures/ID` | Stop or delete yours. A stopped one stays on the list; `?forget` takes it off too. The same for `DELETE /api/jobs/ID` |
 | `POST /api/pictures/model` | `{"use": "flux2"}` turns another model on (`qwen`, `turbo`, `flux2`, `flux3`), loads it and draws a small test. Needs the settings right |
@@ -53,10 +57,11 @@ curl -H "X-Browser: my-secret-1234" -F picture=@cat.png -F "prompt=The same cat 
 |---|---|
 | `GET /api/models?q=&filter=&sort=&page=&per=` | `filter`: `color`, `plain`, `tight`. `sort`: `new`, `name`, `size`. Answers `items, total, page, pages` |
 | `POST /api/models?name=NAME` | Add an STL; the body is the file |
-| `GET /api/models/ID` | Title, size in mm, volume in cm3, triangles, separate shells, `watertight`, `parts` (its pieces and pins) or `parts_error`, and the settings it was made with |
+| `GET /api/models/ID` | Title, size in mm, volume in cm3, triangles, separate shells, `watertight`, `parts` (its pieces and pins) or `parts_error`, the settings it was made with (`params`) and the type of the AI files (`weights`, from 2026-12-26 on) |
 | `GET /api/models/ID/stl`, `/obj`, `/glb`, `/thumb`, `/source` | Files. `?download` names the file; `?v=VERSION` lets browsers keep it |
 | `POST /api/models/ID/print` | `{"print.size": "50", "print.base": "round"}` writes the STL again without the engine. A model in pieces is cut again; `cutting` is that request |
-| `POST /api/models/ID/cut` | `{"parts.cut": "few"}` (`normal`, `many`), also `parts.paint` and `parts.fit`: cuts it into pieces, as a request in the queue. Answers 202 `{"id"}` |
+| `POST /api/models/ID/copy` | Like `print`, but saved as a new model, `title` naming it; the first stays. The change is in the new shape, so its `print.sharp` is 0 again. Answers 201 with the model |
+| `POST /api/models/ID/cut` | `{"parts.cut": "few"}` (`normal`, `many`), also `parts.paint`, `parts.fit`, and `print.size` to size it first: cuts it into pieces, as a request in the queue. Answers 202 `{"id"}` |
 | `GET /api/models/ID/parts` | The pieces as a ZIP, with the pins and a list of what goes where |
 | `GET /api/models/ID/part?n=2`, `/assembled` | One piece as an STL (`n=0`: the pins, `n=100`: the snap test); all in place, the piece's number in each triangle's attribute |
 | `POST /api/models/ID/rename` | `{"title": "New name"}` |

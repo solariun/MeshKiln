@@ -51,7 +51,7 @@
   });
   function drop(side, big) {
     const p = pics[side], input = h("input", { type: "file", accept: "image/*", "aria-label": "Picture of the " + side, onchange: () => input.files[0] && setPic(side, input.files[0]) });
-    const el = h("div", { class: "drop" + (p ? " full" : "") }, p ? h("img", { src: p.url, alt: "Your picture of the " + side }) : big ? h("p", {}, h("b", {}, "Or add a picture"), "Drop it here, paste it, or click.", h("br"), "One subject, whole, plain background.") : h("p", {}, side[0].toUpperCase() + side.slice(1)),
+    const el = h("div", { class: "drop" + (p ? " full" : "") }, p ? h("img", { src: p.url, alt: "Your picture of the " + side }) : big ? h("p", {}, h("b", {}, "Add a picture"), "A photo or a drawing. Tap, drop or paste it here.", h("br"), "Best with one subject, seen whole.") : h("p", {}, side[0].toUpperCase() + side.slice(1)),
       input, p ? h("button", { type: "button", onclick: e => { e.preventDefault(); setPic(side, null); } }, big ? "Remove" : "\u00d7") : null);
     el.addEventListener("dragover", e => { e.preventDefault(); el.classList.add("over"); });
     el.addEventListener("dragleave", () => el.classList.remove("over"));
@@ -67,36 +67,62 @@
   addEventListener("dragover", e => e.preventDefault());
   addEventListener("drop", e => e.preventDefault());
 
+  // Smooth to sharp: one slider with words at its ends. Everything else uses the settings screen's own controls.
+  const knob = (p, v, put, how) => {
+    if (p.key !== "print.sharp") return control(p, v, put, how);
+    const id = "sharp-" + Math.random().toString(36).slice(2), say = h("b"), name = x => +x === 0 ? "As made" : `${Math.abs(x)} ${x < 0 ? "smoother" : "sharper"}`;
+    const r = h("input", { type: "range", id, min: p.min, max: p.max, step: 1, oninput: () => { show(); put(r.value); } }), show = () => { say.textContent = name(r.value); r.setAttribute("aria-valuetext", name(r.value)); };
+    const set = x => { r.value = x === undefined || x === "" ? p.default : x; show(); };
+    set(v);
+    return { id, set, el: h("div", { class: "gauge" }, r, h("div", {}, h("span", {}, "Smooth"), say, h("span", {}, "Sharp"))) };
+  };
   function field(p) {
     const err = h("p", { class: "err", role: "alert" }), help = h("p", { hidden: true }, p.help || "");
-    const c = control(p, get(p.key), v => { values[p.key] = v; refresh(); }, { narrow: true });
+    const c = knob(p, get(p.key), v => { values[p.key] = v; refresh(); }, { narrow: true });
     controls[p.key] = c;
     const flat = p.type === "switch";
     const el = h("div", { class: "field" + (flat ? " flat" : "") }, h("div", { class: "name" }, h("label", { htmlFor: c.id }, p.label, p.help ? h("button", { type: "button", class: "why", "aria-label": "About " + p.label, onclick: e => { e.preventDefault(); help.hidden = !help.hidden; } }, "?") : null), flat ? c.el : null), flat ? null : c.el, help, err);
-    if (p.key === "shape.model") updates.push(() => { const v = $("many"); if (!v) return; const off = get("shape.model") !== "trellis"; if (v.disabled !== off) { v.disabled = off; v.checked = !off && many; drawPics(); } });
     updates.push(() => { el.hidden = !active(p, get, params) || (/^image\.(blend|yaw|stages)$/.test(p.key) && count() < 2); err.textContent = el.hidden ? "" : fault(p, get(p.key)); });
     return el;
   }
   // The other AI models see the front picture only.
-  const sides = () => many && get("shape.model") === "trellis", aiName = id => ({ direct3d: "Direct3D-V3", pixal3d: "Pixal3D" })[id] || "TRELLIS.2";
+  const sides = () => many && get("shape.model") === "trellis", aiName = id => (params["shape.model"].options.find(o => o.value === id) || {}).label || id, REAL = { trellis: "TRELLIS.2", pixal3d: "Pixal3D", direct3d: "Direct3D-V3" };
+  // The three ways to make the shape: the same cards on the Create page and on the AI models page.
+  const aiHere = id => id === "trellis" || ["512", "1024", "1536"].some(d => !((info.model_faults || {})[id] || {})[d]);
+  // On the AI models page the choice is the server's, so every phone and computer starts with it.
+  async function everyone(o) {
+    const now = schema.values["shape.model"];
+    if (now !== o.value) await api("PUT", "/settings", { changes: { "shape.model": { from: now, to: o.value } } });
+    await getSchema(); if (editor) editor.reload(); toast(`${o.label} makes the models from now on.`);
+  }
+  function makers(live) {
+    return h("div", { class: "presets makers", role: "group", "aria-label": "Made by" }, params["shape.model"].options.map(o => {
+      const b = h("button", { type: "button", disabled: !aiHere(o.value), onclick: tell(async () => { if (!live) await everyone(o); set({ "shape.model": o.value }); if (!live) drawWeights(); }) }, h("span", {}, o.label, h("small", { class: "real" }, REAL[o.value])), h("small", {}, aiHere(o.value) ? o.help : "Not downloaded"));
+      const mark = () => b.setAttribute("aria-pressed", String((live ? get("shape.model") : schema.values["shape.model"]) === o.value));
+      if (live) updates.push(mark); else mark();
+      return b;
+    }));
+  }
   const count = () => SIDES.filter(s => pics[s] && (sides() || s === "front")).length;
+  // The picture becomes a grey statue first, which is looked at before the long wait. Real pictures of more sides stay as they are.
+  const statueFirst = () => get("image.statue") === "on" && count() < 2 && !!art && (art.state.online || art.state.changing);
   // What stands in the way of the chosen AI model, in words.
-  const aiFault = () => get("shape.model") === "pixal3d" && get("texture.enabled") === "on" && get("shape.resolution") === "512" ? "Pixal3D has no colors at Detail 512. Choose Detail 1024, or turn Color off."
+  const aiFault = () => get("shape.model") === "pixal3d" && get("texture.enabled") === "on" && get("shape.resolution") === "512" ? "Look-alike has no colors at this quality. Choose Fine, or turn Color off."
     : ((info.model_faults || {})[get("shape.model")] || {})[get("shape.resolution") + (get("texture.enabled") === "on" ? "-color" : "")] || "";
   const SHORT = {
     image: () => ({ auto: "automatic cut-out", birefnet: "neural cut-out", threshold: "white background" })[get("image.background")],
-    shape: () => `${get("shape.model") === "trellis" ? "" : aiName(get("shape.model")) + ", "}${get("shape.resolution")}, ${get("shape.steps")} steps`, mesh: () => (+get("mesh.faces") ? nice(+get("mesh.faces")) : "all") + " triangles",
+    shape: () => `${get("shape.resolution")}, ${get("shape.steps")} steps`, mesh: () => (+get("mesh.faces") ? nice(+get("mesh.faces")) : "all") + " triangles",
     print: () => `${get("print.size")} mm` + (get("print.base") === "none" ? "" : ", " + get("print.base") + " base"), texture: () => get("texture.enabled") === "on" ? "with a colored copy" : "off" };
 
   function buildCreate() {
     const make = schema.params.filter(p => (p.tags || []).includes("generate"));
     const saved = (() => { try { return JSON.parse(store.get("mk-values") || "{}"); } catch (e) { return {}; } })();
-    for (const p of make) { const v = saved[p.key]; values[p.key] = v !== undefined && !fault(p, v) ? v : schema.values[p.key]; }
+    for (const p of make) { const v = p.key === "shape.model" ? undefined : saved[p.key]; values[p.key] = v !== undefined && !fault(p, v) ? v : schema.values[p.key]; }
     controls = {}; updates = [];
     const sections = schema.sections.filter(s => s.id !== "parts" && make.some(p => p.key.startsWith(s.id + "."))).map(s => {
-      const mine = make.filter(p => p.key.startsWith(s.id + ".")), more = mine.filter(p => p.advanced), short = h("span");
+      const mine = make.filter(p => p.key.startsWith(s.id + ".") && !["shape.model", "print.sharp", "print.size", "image.statue"].includes(p.key)), more = mine.filter(p => p.advanced), short = h("span");
       updates.push(() => { short.textContent = SHORT[s.id] ? SHORT[s.id]() : ""; });
-      return h("details", { class: "sec", open: s.id === "print" }, h("summary", {}, s.title, short), mine.filter(p => !p.advanced).map(field), more.length ? h("details", { class: "more" }, h("summary", {}, "More"), more.map(field)) : null);
+      return h("details", { class: "sec", "data-id": s.id, open: false }, h("summary", {}, s.title, short), mine.filter(p => !p.advanced).map(field), more.length ? h("details", { class: "more" }, h("summary", {}, "More"), more.map(field)) : null);
     });
     const views = h("input", { type: "checkbox", role: "switch", class: "ix-switch", id: "many", onchange: () => { many = views.checked; drawPics(); } });
     const presets = h("div", { class: "presets", role: "group", "aria-label": "Quality" }, PRESETS.map(([n, s, v]) => {
@@ -104,16 +130,21 @@
       updates.push(() => { b.setAttribute("aria-pressed", Object.entries(v).every(([k, x]) => get(k) === x)); b.disabled = v["shape.resolution"] !== "512" && get("shape.model") === "trellis" && !info.high_detail; });
       return b;
     }));
+    controls["shape.model"] = { set: () => {} };
+    updates.push(() => { const off = get("shape.model") !== "trellis"; if (views.disabled !== off) { views.disabled = off; views.checked = !off && many; drawPics(); } });
+    const maker = h("section", { class: "cut", "aria-labelledby": "maker-title" }, h("h3", { id: "maker-title" }, "Made by"), makers(true)), quality = h("h3", { class: "over" }, "Quality");
+    const gauge = field(params["print.sharp"]), tall = field(params["print.size"]), clay = field(params["image.statue"]); gauge.classList.add("main"); tall.classList.add("main");
     const cut = params["parts.cut"], why = h("p", { class: "sub" }), joints = h("details", { class: "more" }, h("summary", {}, "Joints"), make.filter(p => p.key.startsWith("parts.") && p !== cut).map(field));
     controls["parts.cut"] = { set: () => {} };
     updates.push(() => { why.textContent = info.splitter ? cut.options.find(o => o.value === get("parts.cut")).help : "The program that cuts is not built. On the server, run: make splitter"; joints.hidden = get("parts.cut") === "off"; });
     const pieces = h("section", { class: "cut", "aria-labelledby": "cut-title" }, h("h3", { id: "cut-title" }, "Print and paint in pieces"),
       h("div", { class: "presets four", role: "group", "aria-labelledby": "cut-title" }, cut.options.map(o => { const b = h("button", { type: "button", disabled: !info.splitter && o.value !== "off", onclick: () => set({ "parts.cut": o.value }) }, h("i", { class: "bits b-" + o.value, "aria-hidden": "true" }, h("u"), h("u"), h("u"), h("u")), o.label); updates.push(() => b.setAttribute("aria-pressed", String(get("parts.cut") === o.value))); return b; })), why, joints);
     if (!info.splitter) values["parts.cut"] = "off";
-    $("create").replaceChildren(h("div", { class: "fields" }, drawBox, h("div", { id: "pics" }), h("div", { class: "toggle" }, h("label", { htmlFor: "many" }, "More sides (better backs)"), views),
+    $("create").replaceChildren(h("div", { class: "fields" }, bringBox, drawBox, h("div", { id: "pics" }), h("p", { class: "sub nopic" }, "No picture? ", h("a", { href: "#images" }, "Draw one from words"), "."), tall, gauge,
+      h("details", { class: "advanced", open: store.get("mk-more") === "1", ontoggle: e => { if (e.target === e.currentTarget) store.set("mk-more", e.target.open ? "1" : "0"); } }, h("summary", {}, "Advanced"), clay, h("div", { class: "toggle" }, h("label", { htmlFor: "many" }, "More sides (better backs)"), views),
       h("div", { class: "pair" }, h("div", {}, h("label", { htmlFor: "name" }, "Name of the model"), h("input", { id: "name", type: "text", maxLength: 60 })), h("div", {}, h("label", { htmlFor: "by" }, "Your name"), h("input", { id: "by", type: "text", maxLength: 40, value: store.get("mk-by") || "", placeholder: "Shown in the queue", oninput: e => store.set("mk-by", e.target.value) }))),
-      presets, pieces, sections, h("button", { type: "button", class: "link", onclick: () => set(Object.fromEntries(make.map(p => [p.key, schema.values[p.key]]))) }, "Back to the server's defaults")),
-      h("div", { class: "send" }, h("p", { id: "cost" }), h("button", { id: "send", class: "go", type: "submit" }, "Make the model")));
+      quality, presets, maker, pieces, sections, h("button", { type: "button", class: "link", onclick: () => set(Object.fromEntries(make.map(p => [p.key, schema.values[p.key]]))) }, "Back to the server's defaults"))),
+      h("div", { class: "send" }, h("p", { id: "cost" }), h("button", { id: "send", class: "go", type: "submit" }, "Make the model"), h("button", { id: "asis", class: "link", type: "button", onclick: () => send(null, true) }, "Skip the statue, use my picture as it is")));
     $("create").onsubmit = send;
     drawPics();
   }
@@ -124,21 +155,32 @@
     if (!$("cost")) return;
     const bad = schema.params.some(p => p.key in controls && active(p, get, params) && fault(p, get(p.key))), own = expected(), full = queue && (queue.waiting.length || queue.running.length >= queue.concurrent), n = full ? queue.waiting.length + queue.running.length : 0;
     const ai0 = aiFault();
-    const last = queue ? queue.next_in : 0;
+    const last = queue ? queue.next_in : 0, clay = statueFirst(), brush = art && art.models.find(m => m.used), draws = brush && brush.seconds, before = clay ? queue && queue.running.length ? ", after the 3D model being made" : "" : "";
     const wait = !n ? "" : n === 1 ? ", after 1 other" : `, after ${n} others`;
     $("cost").className = bad || ai0 ? "err" : "";
-    $("cost").textContent = bad ? "Fix the marked settings first." : ai0 ? ai0 : !pics.front ? "Add a picture to begin." : own ? `About ${span(own)}${wait}${n && last !== undefined ? `, ready in about ${span(last + own)}` : ""}.` : `No estimate yet: nothing like this has run here${wait}.`;
+    $("cost").textContent = bad ? "Fix the marked settings first." : ai0 ? ai0 : !pics.front ? "Add a picture to begin." : clay ? `First a grey statue${draws ? `, about ${span(draws)}` : ""}${before}. You check it, then the 3D${own ? ` takes about ${span(own)}` : " starts"}.` : own ? `About ${span(own)}${wait}${n && last !== undefined ? `, ready in about ${span(last + own)}` : ""}.` : `No estimate yet: nothing like this has run here${wait}.`;
     $("send").disabled = bad || !!ai0 || !pics.front || sending || info.faults.length > 0;
+    $("send").textContent = clay ? "Make the statue" : "Make the model"; $("asis").hidden = !clay || !pics.front;
+    $("asis").disabled = $("send").disabled;
     store.set("mk-values", JSON.stringify(values));
   }
-  const send = async e => {
-    e.preventDefault();
+  // The settings go with every request for a 3D model, whether the picture or an approved statue is what it starts from.
+  const wishes = f => { for (const [k, v] of Object.entries(values)) if (active(params[k], get, params)) f.append(k, v); };
+  const send = async (e, asIs) => {
+    if (e) e.preventDefault();
     if (sending) return;
     sending = true; refresh();
     const f = new FormData();
+    if (statueFirst() && asIs !== true) {
+      f.append("statue", "on"); f.append("name", $("name").value); f.append("picture", pics.front.file);
+      try { const j = await api("POST", "/pictures", f); await pollArt(); choose("pic:" + j.id); toast("Your statue is on its way. You can close this page; it waits here for your OK."); }
+      catch (x) { toast(x.message); }
+      sending = false; refresh();
+      return;
+    }
     for (const s of SIDES) if (pics[s] && (sides() || s === "front")) f.append(s, pics[s].file);
     f.append("name", $("name").value); f.append("by", $("by").value);
-    for (const [k, v] of Object.entries(values)) if (active(params[k], get, params)) f.append(k, v);
+    wishes(f);
     try { const j = await api("POST", "/jobs", f); await poll(); choose("job:" + j.id); toast("In the queue. You can send another one, or close this page."); }
     catch (x) { toast(x.message); }
     sending = false; refresh();
@@ -170,6 +212,64 @@
   drawBox.addEventListener("drop", tell(async e => { e.preventDefault(); drawBox.classList.remove("over"); for (const f of e.dataTransfer.files) addFrom(await toPng(f)); }));
   // The page for pictures only: the same words, middle and cards, without anything of 3D.
   const images = () => location.hash === "#images";
+  // The page for cutting only: an STL from elsewhere, or a model that is here, comes apart into pieces with pins.
+  const cutting = () => location.hash === "#pieces";
+  const bringFile = h("input", { type: "file", accept: ".stl", "aria-label": "An STL file", onchange: tell(async () => { const f = bringFile.files[0]; bringFile.value = ""; if (f) await bring(f); }) });
+  const bringWords = h("p"), bringDrop = h("div", { class: "drop" }, bringWords, bringFile), bringForm = h("div", { class: "field" });
+  const bringBox = h("section", { class: "bring", "aria-label": "Cut an STL into pieces" }, bringDrop, bringForm);
+  bringBox.addEventListener("dragover", e => { e.preventDefault(); bringDrop.classList.add("over"); });
+  bringBox.addEventListener("dragleave", () => bringDrop.classList.remove("over"));
+  bringBox.addEventListener("drop", tell(async e => { e.preventDefault(); bringDrop.classList.remove("over"); if (e.dataTransfer.files[0]) await bring(e.dataTransfer.files[0]); }));
+  let bringing = "", cutKey = "", cutFor = "";
+  async function addStl(f) {
+    if (!/\.stl$/i.test(f.name)) throw new Error("That is not an STL file.");
+    if (f.size > 300 * 1048576) throw new Error("That file is larger than 300 MB.");
+    const r = await api("POST", "/models?name=" + encodeURIComponent(f.name.replace(/\.stl$/i, "")), f);
+    await models(); await open(r.id);
+  }
+  async function bring(f) { bringing = f.name; drawBring(); try { await addStl(f); } finally { bringing = ""; drawBring(); } }
+  const cutV = {};
+  function drawBring() {
+    if (!schema) return;
+    const m = chosen ? null : model, tall = m && m.stats ? m.stats.size[2] : 0, key = [bringing, m && m.id, m && m.version, info.splitter].join();
+    if (key === cutKey) return;
+    cutKey = key;
+    bringDrop.classList.toggle("small", !!m);
+    bringWords.replaceChildren(h("b", {}, bringing ? `Sending ${bringing}\u2026` : m ? "Add another STL" : "Add an STL"), bringing ? "" : "Drop it here, or click. Or pick a model from the list.");
+    if (!m || bringing) { bringForm.replaceChildren(); return; }
+    for (const p of schema.params) if (p.key.startsWith("parts.") && (p.tags || []).includes("generate")) if (cutFor !== m.id) cutV[p.key] = (m.params || {})[p.key] || schema.values[p.key];
+    cutFor = m.id;
+    if (cutV["parts.cut"] === "off") cutV["parts.cut"] = "normal";
+    const may = info.anyone_deletes || host(), was = Math.round(tall * 10) / 10, size = h("input", { type: "number", id: "cut-tall", min: 1, max: 2000, step: "any", value: was, disabled: !may, oninput: () => check() });
+    const cut = params["parts.cut"], why = h("p", { class: "sub" }), warn = h("p", { class: "err", role: "alert" }), rows = [];
+    const go = h("button", { type: "button", class: "go", onclick: tell(async () => {
+      const v = { ...cutV }, mm = +size.value;
+      // A model made here may be sized along another side, so its own number is scaled.
+      if (Math.abs(mm - was) > 0.04) v["print.size"] = String(+(((m.params || {})["print.size"] ? +m.params["print.size"] : tall) * mm / tall).toFixed(3));
+      go.disabled = true; go.textContent = v["print.size"] ? "Setting the size\u2026" : "Sending\u2026";
+      try { const j = await api("POST", `/models/${encodeURIComponent(m.id)}/cut`, v); await poll(); if (v["print.size"]) models(); choose("job:" + j.id); toast("In the queue. The pieces open here when they are ready."); }
+      finally { go.textContent = "Cut into pieces"; check(); }
+    }) }, "Cut into pieces");
+    const some = cut.options.filter(o => o.value !== "off").map(o => { const b = h("button", { type: "button", onclick: () => { cutV["parts.cut"] = o.value; check(); } }, h("i", { class: "bits b-" + o.value, "aria-hidden": "true" }, h("u"), h("u"), h("u"), h("u")), o.label); rows.push(() => b.setAttribute("aria-pressed", String(cutV["parts.cut"] === o.value))); return b; });
+    const more = schema.params.filter(p => p.key !== "parts.cut" && p.key in cutV).map(p => {
+      const c = control(p, cutV[p.key], x => { cutV[p.key] = x; check(); }), err = h("p", { class: "err" }), flat = p.type === "switch";
+      rows.push(() => { err.textContent = fault(p, cutV[p.key]); });
+      return h("div", { class: "field" + (flat ? " flat" : "") }, h("div", { class: "name" }, h("label", { htmlFor: c.id }, p.label), flat ? c.el : null), flat ? null : c.el, h("p", {}, p.help || ""), err);
+    });
+    function check() {
+      rows.forEach(r => r());
+      const mm = +size.value, times = queue && queue.times || {}, t = times[cutV["parts.paint"] === "on" ? "pieces" : "pieces-shape"];
+      why.textContent = cut.options.find(o => o.value === cutV["parts.cut"]).help + (t ? ` About ${span(t)}.` : "");
+      const big = mm > +info.view.bed_z;
+      warn.textContent = !info.splitter ? "The program that cuts is not built. On the server, run: make splitter" : !(mm >= 1 && mm <= 2000) ? "Give a height from 1 to 2000 mm." : mm < 40 ? "This is small for pins. 80 mm or more holds better." : big ? "Taller than your printer as a whole. The pieces may still fit." : "";
+      go.disabled = !info.splitter || !(mm >= 1 && mm <= 2000) || more.some(r => r.querySelector(".err").textContent);
+    }
+    bringForm.replaceChildren(h("h3", {}, m.title), m.stats && !m.stats.watertight ? h("p", { class: "sub" }, "Its surface has holes. They are closed before cutting; your file stays as it is.") : "",
+      h("div", { class: "field" }, h("div", { class: "name" }, h("label", { htmlFor: "cut-tall" }, "Height to print, mm")), size),
+      h("section", { class: "cut" }, h("h3", { id: "bring-title" }, "How many pieces"), h("div", { class: "presets", role: "group", "aria-labelledby": "bring-title" }, some), why), warn, go,
+      h("details", { class: "advanced" }, h("summary", {}, "Advanced"), more));
+    check();
+  }
   function addFrom(file) { if (from.length >= 4) throw new Error("Four pictures at most. Remove one first."); from.push({ file, url: URL.createObjectURL(file) }); drawArt(); }
   const artFile = async i => new File([await (await fetch(`/api/pictures/${i.id}/png`)).blob()], (i.prompt.slice(0, 40).trim() || "picture") + ".png", { type: "image/png" });
   async function useArt(m) { following = true; art = await api("POST", "/pictures/model", { use: m.id }); drawArt(); drawSwitch(); pollArt(); if (!$("page-model").hidden) drawWeights(); }
@@ -180,7 +280,7 @@
     artNote.textContent = art.state.changing ? `${now.label} is being turned on.` : `Drawn with ${now.label}, ${art.loaded ? "ready in memory" : "loaded when needed"}` + (now.seconds ? `, about ${span(now.seconds)} for a picture.` : ".");
     artShapes.replaceChildren(...["portrait", "square", "landscape"].map(s => h("button", { type: "button", "aria-pressed": String(artShape() === s), onclick: () => { store.set("mk-shape", s); drawArt(); } }, s[0].toUpperCase() + s.slice(1))));
     artFrom.replaceChildren(...from.map((p, n) => h("span", {}, h("img", { src: p.url, alt: "Picture " + (n + 1) + " to start from" }), h("button", { type: "button", "aria-label": "Remove picture " + (n + 1), onclick: () => { URL.revokeObjectURL(p.url); from.splice(n, 1); drawArt(); } }, "\u00d7"))),
-      from.length < 4 ? h("button", { type: "button", title: "Up to four. Then say above what to change, or how to put them together.", onclick: () => fromFile.click() }, from.length ? "Add another" : "Start from pictures") : "", from.length < 4 && !images() && pics.front && !from.some(p => p.file === pics.front.file) ? h("button", { type: "button", onclick: tell(async () => addFrom(pics.front.file)) }, "Use the picture below") : "");
+      from.length < 4 ? h("button", { type: "button", title: "Up to four. Then say above what to change, or how to put them together.", onclick: () => fromFile.click() }, from.length ? "Add another" : "Start from pictures") : "", "");
     artGo.disabled = !words.value.trim() || !(art.state.online || art.state.changing);
     drawShelf();
   }
@@ -198,7 +298,11 @@
   }
   async function pollArt() {
     clearTimeout(artTimer);
-    try { art = await api("GET", "/pictures"); drawArt(); drawSwitch(); } catch (e) { /* the queue's own check says so */ }
+    try {
+      const was = art; art = await api("GET", "/pictures"); drawArt(); drawSwitch(); refresh();
+      const old = was && Object.fromEntries(was.items.map(i => [i.id, i.state]));
+      if (old) for (const i of art.items) if (i.statue && i.state === "done" && old[i.id] && old[i.id] !== "done") { toast("The statue is ready. Does it look good?"); if (!chosen && !images()) choose("pic:" + i.id); }
+    } catch (e) { /* the queue's own check says so */ }
     artTimer = setTimeout(pollArt, art && (art.state.changing || art.items.some(i => i.state === "running" || i.state === "waiting")) ? 1000 : document.hidden ? 20000 : 6000);
   }
 
@@ -219,13 +323,13 @@
         from: j.of ? url(j.of, "thumb") : "", line: j.position === 1 ? "Next in line" : `Number ${j.position} in line`, starts: j.starts_in });
     if (art) for (const i of art.items) {
       const m = art.models.find(m => m.label === i.model) || {}, gone = at - i.started, own = m.seconds ? Math.max(0, m.seconds - gone) : undefined;
-      out.push({ key: "pic:" + i.id, kind: "pic", id: i.id, title: i.prompt, what: "Picture", state: i.state, stage: i.stage, progress: i.progress, elapsed: gone, left: i.progress > 0.3 ? gone * (1 - i.progress) / i.progress : own, error: i.error, may: true, mine: true,
+      out.push({ key: "pic:" + i.id, kind: "pic", id: i.id, title: i.statue ? i.name || "Grey statue" : i.prompt, what: i.statue ? "Step 1 of 2: the grey statue" : "Picture", check: i.statue && i.state === "done" && !i.used, state: i.state, stage: i.stage, progress: i.progress, elapsed: gone, left: i.progress > 0.3 ? gone * (1 - i.progress) / i.progress : own, error: i.error, may: true, mine: true,
         line: i.models ? "After the 3D model being made" : i.ahead ? `After ${i.ahead} other${i.ahead > 1 ? "s" : ""}` : "Starting", item: i, png: i.state === "done" ? `/api/pictures/${i.id}/png` : "" });
     }
     return out;
   }
   const live = t => t.state === "running" || t.state === "waiting";
-  const says = t => t.state === "running" ? t.stage || "Starting" : t.state === "waiting" ? t.line : t.state === "failed" ? "Failed" : t.state === "cancelled" ? "Stopped" : "Ready";
+  const says = t => t.state === "running" ? t.stage || "Starting" : t.state === "waiting" ? t.line : t.state === "failed" ? "Failed" : t.state === "cancelled" ? "Stopped" : t.check ? "Ready. Does it look good?" : "Ready";
   const clock = t => t.state === "running" ? `${span(t.elapsed || 0)} so far` + (t.left !== undefined ? `, about ${span(t.left)} left` : "") : t.state === "waiting" && t.starts !== undefined ? (t.starts < 5 ? "Starts now" : `Starts in about ${span(t.starts)}`) : "";
   const halt = (t, forget) => tell(async () => {
     await api("DELETE", `/${t.kind === "job" ? "jobs" : "pictures"}/${t.id}${forget ? "?forget" : ""}`);
@@ -237,8 +341,9 @@
     const img = h("img", { alt: "" }), title = h("b", {}), state = h("span", { class: "state" }), pct = h("span", { class: "pct" }), fill = h("i"), gauge = h("div", { class: "heat", role: "progressbar", "aria-label": "Progress", "aria-valuemin": 0, "aria-valuemax": 100 }, fill), time = h("small", {}), err = h("p", { class: "bad" });
     const stop = h("button", { type: "button", onclick: halt(t) }, "Stop"), del = h("button", { type: "button", onclick: halt(t, true) }, "Delete");
     shot(img, t);
-    if (!t.from && t.kind === "pic") img.hidden = true;
+    if (!t.from && t.kind === "pic") img.hidden = !t.check;
     return { img, title, state, pct, gauge, time, err, stop, del, put(t) {
+      if (t.check && !img.getAttribute("src")) { img.src = t.png; img.hidden = false; }
       const p = Math.round((t.progress || 0) * 100);
       title.textContent = title.title = t.title; state.textContent = says(t); pct.textContent = t.state === "running" ? p + "%" : "";
       fill.style.width = p + "%"; gauge.setAttribute("aria-valuenow", p); gauge.hidden = !live(t); gauge.classList.toggle("idle", t.state === "waiting");
@@ -248,8 +353,8 @@
   }
   let boxes = {}, standing = null, shelfKey = "", picKey = "";
   function drawShelf() {
-    const all = tasks(), word = find.trim().toLowerCase(), fits = t => !word || t.title.toLowerCase().includes(word), order = { running: 0, waiting: 1, failed: 2, cancelled: 3 };
-    const busy = all.filter(t => t.state !== "done" && fits(t) && (!images() || t.kind === "pic")).sort((a, b) => order[a.state] - order[b.state]), key = busy.map(t => t.key).join();
+    const all = tasks(), word = find.trim().toLowerCase(), fits = t => !word || t.title.toLowerCase().includes(word), order = { done: -1, running: 0, waiting: 1, failed: 2, cancelled: 3 };
+    const busy = all.filter(t => (t.state !== "done" || t.check) && fits(t) && (!images() || t.kind === "pic") && (!cutting() || t.kind !== "pic")).sort((a, b) => order[a.state] - order[b.state]), key = busy.map(t => t.key).join();
     $("busy").hidden = !busy.length;
     if (key !== shelfKey) {
       shelfKey = key;
@@ -260,9 +365,10 @@
         return b.card;
       })));
     }
-    for (const t of busy) boxes[t.key].put(t);
+    for (const t of busy) { boxes[t.key].put(t); boxes[t.key].card.classList.toggle("check", !!t.check); }
+    if (busy.length) $("busy").firstChild.textContent = busy.some(t => t.check) ? "Waiting for you" : "On the way";
     // Pictures that are ready: the newest ones among everything, or all of them on their own.
-    const ready = all.filter(t => t.png && fits(t)).reverse(), only = images() ? "pictures" : filter, few = only === "" ? ready.slice(0, 6) : ready, pk = few.map(t => t.key).join() + ready.length + only;
+    const ready = all.filter(t => t.png && !t.check && fits(t)).reverse(), only = images() ? "pictures" : cutting() ? "models" : filter, few = only === "" ? ready.slice(0, 6) : ready, pk = few.map(t => t.key).join() + ready.length + only;
     $("drawn").hidden = !(only === "" || only === "pictures") || (!ready.length && only === ""); $("made").hidden = $("pages").hidden = only === "pictures";
     if (pk !== picKey) {
       picKey = pk;
@@ -291,18 +397,55 @@
     }
     standing.put(t);
   }
+  // A statue is shown beside the picture it came from, with one question: is it good?
+  function aboutStatue(t) {
+    const i = t.item, was = h("img", { alt: "Your picture" }), wish = h("input", { type: "text", maxLength: 300, "aria-label": "What to change", placeholder: "Something to change? For example: smiling, no hat" });
+    fetch(`/api/pictures/${i.id}/from`, { headers: headers() }).then(async r => { if (r.ok) was.src = URL.createObjectURL(await r.blob()); else was.hidden = true; }).catch(() => { was.hidden = true; });
+    let busy = false;
+    const once = (b, f) => tell(async () => { if (busy) return; busy = b.disabled = true; try { await f(); } finally { busy = b.disabled = false; } });
+    const good = h("button", { type: "button", class: "go" }, i.used ? "Make it 3D again" : "Looks good, make it 3D"), more = h("button", { type: "button" }, "Try again");
+    good.onclick = once(good, async () => {
+      const f = new FormData();
+      f.append("statue", i.id); f.append("by", $("by").value); wishes(f);
+      const j = await api("POST", "/jobs", f); await poll(); await pollArt(); location.hash = "create"; choose("job:" + j.id); toast("The 3D model is on its way. You can close this page.");
+    });
+    more.onclick = once(more, async () => { const j = await api("POST", `/pictures/${i.id}/again`, { prompt: wish.value }); await pollArt(); choose("pic:" + j.id); });
+    wish.onkeydown = e => { if (e.key === "Enter") more.click(); };
+    $("about").replaceChildren(h("div", { class: "statue" }, h("figure", {}, was, h("figcaption", {}, "Your picture")), h("div", {}, h("h2", {}, i.used ? t.title : "Does it look good?"), h("p", { class: "sub" }, i.used ? "The grey statue of this picture." : "The 3D model will look like this statue. Check the face, the hands, and that nothing is missing."), h("div", { class: "answer" }, good, more), wish)),
+      h("div", { class: "under" }, h("button", { type: "button", class: "link", onclick: () => h("a", { href: t.png, download: (t.title.slice(0, 40).trim() || "statue") + ".png" }).click() }, "Download"), h("button", { type: "button", class: "link", onclick: halt(t, true) }, "Delete"), h("span", { class: "sub" }, `${i.model}, ${span(i.finished - i.started)}`)));
+  }
+  // While it is being made: what it is made with, and what can be done with it later, not to be pressed yet.
+  async function aboutTask(t) {
+    const as = t.key, later = (...names) => names.map(n => h("button", { type: "button", class: "link", disabled: true }, n)), src = h("img", { class: "src", alt: "The picture it is made from" });
+    if (t.kind === "job") shot(src, t); else src.hidden = true;
+    const box = (m, extra) => $("about").replaceChildren(h("div", { class: "top" }, src, h(t.kind === "job" || t.item.statue ? "h2" : "p", { class: t.kind === "job" || t.item.statue ? "" : "prompt" }, t.title), t.kind === "job" ? [h("button", { type: "button", disabled: true }, "OBJ"), h("button", { type: "button", class: "go", disabled: true }, "Download STL")] : t.item.statue ? h("button", { type: "button", class: "go", disabled: true }, "Looks good, make it 3D") : h("button", { type: "button", class: "go", disabled: true }, "Use for 3D")),
+      h("div", { class: "under" }, t.kind === "job" ? later("Cut into pieces", "Sharpness and size", "Duplicate", "Rename") : later("Download"), extra || "", h("span", { class: "sub" }, live(t) ? "Ready to use when it is done." : "It was not finished.")), m);
+    if (t.kind === "pic") {
+      const i = t.item, row = (a, b) => h("div", {}, h("dt", {}, a), h("dd", {}, b));
+      if (i.statue) fetch(`/api/pictures/${i.id}/from`, { headers: headers() }).then(async r => { if (r.ok) { src.src = URL.createObjectURL(await r.blob()); src.hidden = false; } }).catch(() => {});
+      return box(h("div", { class: "made" }, h("h3", {}, "Made with"), h("section", {}, h("dl", {}, row("Drawn by", i.model), i.statue && i.prompt ? row("Change", i.prompt) : ""))));
+    }
+    box("");
+    let m;
+    try { m = await api("GET", "/jobs/" + t.id); } catch (e) { return; }   // it just ended: the next look at the queue says so
+    if (chosen !== as) return;
+    if (m.of) m.params = Object.fromEntries(Object.entries(m.params).filter(([k]) => k.startsWith("parts.")));
+    box(made(m), m.of ? "" : h("button", { type: "button", class: "link", onclick: () => { set(m.params); toast("Its settings are on the left now, seed included."); } }, "Use its settings"));
+  }
   function aboutPic() {
     const t = tasks().find(t => t.key === chosen);
-    if (!t || !t.png) { $("about").replaceChildren(); return; }
+    if (!t) { $("about").replaceChildren(); return; }
+    if (!t.png) return aboutTask(t);
     const i = t.item;
-    $("about").replaceChildren(h("div", { class: "top" }, h("p", { class: "prompt" }, t.title), h("button", { type: "button", onclick: () => h("a", { href: t.png, download: (t.title.slice(0, 40).trim() || "picture") + ".png" }).click() }, "Download"), h("button", { type: "button", onclick: tell(async () => { addFrom(await artFile(i)); words.focus(); }) }, "Change it"),
+    if (i.statue) return aboutStatue(t);
+    $("about").replaceChildren(h("div", { class: "top" }, h("p", { class: "prompt" }, t.title), h("button", { type: "button", onclick: () => h("a", { href: t.png, download: (t.title.slice(0, 40).trim() || "picture") + ".png" }).click() }, "Download"), h("button", { type: "button", onclick: tell(async () => { addFrom(await artFile(i)); location.hash = "images"; words.focus(); }) }, "Change it"),
       h("button", { type: "button", class: "go", onclick: tell(async () => { const f = await artFile(i); if (images()) location.hash = "create"; await setPic("front", f); $("pics").scrollIntoView({ block: "center" }); toast("It is the picture for the next 3D model."); }) }, "Use for 3D")),
-      h("div", { class: "under" }, h("span", { class: "sub" }, `${i.model}, ${span(i.finished - i.started)}`), h("button", { type: "button", class: "link", onclick: () => { words.value = i.prompt; store.set("mk-words", i.prompt); drawArt(); words.focus(); } }, "Use its words"), h("button", { type: "button", class: "link", onclick: halt(t, true) }, "Delete")));
+      h("div", { class: "under" }, h("span", { class: "sub" }, `${i.model}, ${span(i.finished - i.started)}`), h("button", { type: "button", class: "link", onclick: () => { words.value = i.prompt; store.set("mk-words", i.prompt); location.hash = "images"; drawArt(); words.focus(); } }, "Use its words"), h("button", { type: "button", class: "link", onclick: halt(t, true) }, "Delete")));
   }
 
   // --- the model in the middle ---------------------------------------------------------------
   let viewer = null, mode = 0, load = 0;
-  const note = h("div", { class: "note" }), welcome = h("div", { class: "welcome" }, h("h2", {}, "Turn a picture into something you can hold"), h("p", {}, "Say what it should show, or add a picture, on the left. What you send appears here and on the right while it is made."));
+  const note = h("div", { class: "note" }), welcome = h("div", { class: "welcome" }, h("h2", {}, "Turn a picture into something you can hold"), h("p", {}, "Add a picture. It becomes a grey statue; if you like it, it becomes a 3D model to print."));
   const MODES = [["Solid", 0], ["Triangles", 1], ["Overhangs", 2], ["Color", 3], ["Pieces", 4]];
   const modeButtons = MODES.map(([t, m]) => h("button", { type: "button", title: m === 2 ? "Marks undersides steeper than 45\u00b0, which usually need supports" : "", onclick: () => { const was = mode; seen2D(false); mode = m; if ((was > 2 || m > 2) && was !== m) open(model.id, true); else if (viewer) { viewer.mode = m; viewer.draw(); } marks(); hint(); } }, t));
   // The picture the model was made from, in the same place, one click away.
@@ -336,7 +479,18 @@
   const looks = ["home", "front", "right", "back", "top", "under"].map(l => h("button", { type: "button", onclick: () => viewer && viewer.look(l) }, l === "home" ? "Reset" : l[0].toUpperCase() + l.slice(1)));
   const tools = [h("div", { class: "tools" }, modeButtons, flatButton), h("div", { class: "tools look" }, looks)];
   const apart = h("input", { type: "range", min: 0, max: 100, value: 40, "aria-label": "How far the pieces are pulled apart", oninput: () => { if (viewer) { viewer.apart = apart.value / 100; viewer.draw(); } } }), pull = h("label", { class: "pull", hidden: true }, "Together", apart, "Apart"), stand = h("div", { class: "stand", hidden: true }), empty = h("div", { class: "stand", hidden: true }, h("div", { class: "nothing" }, h("h2", {}, "Say it, and it is drawn"), h("p", {}, "Or start from your own pictures and say what to change. Every picture stays on the right, ready to use for 3D.")));
-  function marks() { modeButtons.forEach((b, i) => { b.setAttribute("aria-pressed", MODES[i][1] === mode && !flat); b.hidden = (MODES[i][1] === 3 && !(model && model.color)) || (MODES[i][1] === 4 && !cutUp(model)); }); tools.forEach(t => { t.hidden = !model || !!chosen || images(); }); flatButton.hidden = !model || !model.source; flatButton.setAttribute("aria-pressed", flat); flatBox.hidden = !flat || !model || !!chosen || images(); if (flat) tools[1].hidden = true; pull.hidden = !model || !!chosen || images() || flat || mode !== 4; note.hidden = !!chosen || images() || flat; empty.hidden = !images() || !!chosen; welcome.hidden = !!model || !!chosen || images(); }
+  // The original stays in the corner while a model is looked at; pressed, it fills the view.
+  const refImg = h("img", { alt: "The picture this model was made from" }), ref = h("button", { type: "button", class: "ref", title: "The original picture. Click to see it large.", hidden: true, onclick: () => seen2D(true) }, refImg);
+  refImg.onerror = () => { ref.hidden = true; };
+  function marks() {
+    const making = chosen.startsWith("job:") && !images();   // the view buttons stay in sight, for later
+    modeButtons.forEach((b, i) => { b.disabled = making; b.setAttribute("aria-pressed", MODES[i][1] === mode && !flat && !making); b.hidden = (MODES[i][1] === 3 && (making || !(model && model.color))) || (MODES[i][1] === 4 && (making || !cutUp(model))); });
+    looks.forEach(b => { b.disabled = making; }); stand.classList.toggle("making", making);
+    tools.forEach(t => { t.hidden = making ? false : !model || !!chosen || images(); }); flatButton.disabled = making; flatButton.hidden = !making && (!model || !model.source); flatButton.setAttribute("aria-pressed", flat && !making);
+    ref.hidden = !model || !model.source || !!chosen || images() || flat;
+    if (!ref.hidden) { const u = url(model.id, "source", model.version); if (refImg.getAttribute("src") !== u) refImg.src = u; }
+    flatBox.hidden = !flat || !model || !!chosen || images(); if (flat && !making) tools[1].hidden = true; pull.hidden = !model || !!chosen || images() || flat || mode !== 4; note.hidden = !!chosen || images() || flat; empty.hidden = !images() || !!chosen; welcome.hidden = !!model || !!chosen || images();
+  }
   const cutUp = m => m && m.parts && m.parts.parts;
 
   // Opening something shows at once, with how much has arrived: a slow phone or link must not look stuck.
@@ -389,7 +543,10 @@
     try { m = await api("GET", "/models/" + encodeURIComponent(id)); } catch (e) { opening.end(mine); toast(e.message); return; }
     if (turn !== load || mine.signal.aborted) return;
     chosen = ""; flat = false; drawStand();
-    if (cutUp(m) && !keep) mode = 4;
+    // The same view stays only for the same thing: another size needs another distance, and new pieces are shown.
+    const same = model && model.id === m.id, bits = x => JSON.stringify(cutUp(x) ? x.parts : 0);
+    if (cutUp(m) && (!keep || !same || bits(model) !== bits(m))) mode = 4;
+    if (!same || !m.stats || !model.stats || Math.abs(m.stats.size[2] / model.stats.size[2] - 1) > 0.02) keep = false;
     if ((!m.color && mode === 3) || (!cutUp(m) && mode === 4)) mode = 0;
     model = m; marks(); about(); markModels();
     if (!viewer) { note.textContent = "Models cannot be shown in this browser."; opening.end(mine); return; }
@@ -430,7 +587,17 @@
     dialog("Cut into pieces", body, "Cut it", async () => { const j = await api("POST", `/models/${encodeURIComponent(id)}/cut`, v); await poll(); choose("job:" + j.id); });
   }
 
+  // Everything a model was made with: written below it, those without effect left out.
+  function made(m) {
+    if (!m.params) return "";
+    const get = k => k in m.params ? m.params[k] : (schema.values[k] || ""), used = schema.params.filter(p => p.key in m.params && active(p, get, params) && !(/^image\.(blend|yaw|stages)$/.test(p.key) && !(m.views > 1)));
+    const say = p => { const v = m.params[p.key], o = (p.options || []).find(o => o.value === v); return p.key === "shape.model" ? `${aiName(v)} (${REAL[v] || v})` : o ? o.label : p.type === "switch" ? (v === "on" ? "On" : "Off") : p.key === "shape.seed" ? v : (isNaN(+v) || v === "" ? v : (+v).toLocaleString("en", { maximumFractionDigits: 4 })) + (p.unit ? " " + p.unit : ""); };
+    const row = (t, v) => h("div", {}, h("dt", {}, t), h("dd", {}, v));
+    return h("div", { class: "made" }, h("h3", {}, "Made with"), schema.sections.map(s => { const mine = used.filter(p => p.key.startsWith(s.id + ".")); return mine.length ? h("section", {}, h("h4", {}, s.title), h("dl", {}, s.id === "image" && m.views ? row("Pictures", m.views) : "", mine.map(p => row(p.label, say(p))), s.id === "shape" && m.weights ? row("Files", m.weights) : "")) : ""; }));
+  }
+
   function about() {
+    drawBring();
     if (chosen || images()) return aboutPic();
     const m = model, s = m && m.stats;
     if (!m) { $("about").replaceChildren(); return; }
@@ -449,26 +616,56 @@
     const may = info.anyone_deletes || host();
     $("about").replaceChildren(h("div", { class: "top" }, m.source ? h("img", { class: "src", src: url(m.id, "source", m.version), alt: "The picture it was made from" }) : "", h("h2", {}, m.title), m.color ? get2("glb", "GLB with color") : "", get2("obj", "OBJ"), cutUp(m) ? h("button", { type: "button", onclick: () => get2("stl").click() }, "Whole STL") : get2("stl", "Download STL"), cutUp(m) ? h("button", { type: "button", class: "go", onclick: () => h("a", { href: url(m.id, "parts"), download: "" }).click() }, "Download pieces") : ""), parted(m),
       h("dl", { class: "facts" }, facts),
-      h("div", { class: "under" }, info.splitter ? h("button", { type: "button", class: "link", onclick: cutNow }, cutUp(m) ? "Cut it again" : "Cut into pieces") : "", m.shape && may ? h("button", { type: "button", class: "link", onclick: resize }, "Change size or base") : "", m.params ? h("button", { type: "button", class: "link", onclick: () => { set(m.params); toast("Its settings are on the left now, seed included."); } }, "Use its settings") : "",
-        may ? h("button", { type: "button", class: "link", onclick: rename }, "Rename") : "", may ? h("button", { type: "button", class: "link", onclick: () => remove(model) }, "Delete") : ""));
+      h("div", { class: "under" }, info.splitter ? h("button", { type: "button", class: "link", onclick: cutNow }, cutUp(m) ? "Cut it again" : "Cut into pieces") : "", m.shape && may ? h("button", { type: "button", class: "link", onclick: resize }, "Sharpness and size") : "", m.params && m.params["shape.model"] ? h("button", { type: "button", class: "link", onclick: () => { set(m.params); toast("Its settings are on the left now, seed included."); } }, "Use its settings") : "",
+        h("button", { type: "button", class: "link", title: "Another one just like it, whose sharpness starts at \u201cAs made\u201d", onclick: duplicate }, "Duplicate"), may ? h("button", { type: "button", class: "link", onclick: rename }, "Rename") : "", may ? h("button", { type: "button", class: "link", onclick: () => remove(model) }, "Delete") : ""), made(m));
   }
-  function dialog(title, body, action, run, wide) {
+  function dialog(title, body, action, run, wide, also, says) {
     const d = h("dialog", { class: wide ? "wide" : "" }), err = h("p", { class: "bad" });
-    const go = async e => { if (e) e.preventDefault(); try { await run(); d.close(); } catch (x) { err.textContent = x.message; } };
-    d.append(h("form", { onsubmit: go }, h("h2", {}, title), body, err, h("div", { class: "end" }, h("button", { type: "button", onclick: () => d.close() }, action ? "Cancel" : "Close"), action ? h("button", { class: "go" }, action) : null)));
+    // While it works, the window says so and takes no second click; quick things finish before anything shows.
+    const doing = h("span"), since = h("span"), bar = h("div", { class: "doing", role: "status", hidden: true }, h("div", {}, doing, since), h("div", { class: "heat idle" }, h("i"))), inside = h("div", {}, body), end = h("div", { class: "end" });
+    const rest = on => { bar.hidden = !on; end.hidden = inside.inert = on; };
+    let busy = false;
+    const act = (what, says) => async e => {
+      if (e) e.preventDefault();
+      if (busy) return;
+      busy = true; err.textContent = "";
+      const start = Date.now();
+      const show = setTimeout(() => { doing.textContent = says || "Working\u2026"; rest(true); bar.scrollIntoView({ block: "nearest" }); }, 250), tick = setInterval(() => { since.textContent = Math.floor((Date.now() - start) / 1000) + " s"; }, 250);
+      try { await what(); d.close(); } catch (x) { err.textContent = x.message; }
+      clearTimeout(show); clearInterval(tick); rest(false); since.textContent = ""; busy = false;
+    }, go = act(run, says);
+    end.append(h("button", { type: "button", onclick: () => d.close() }, action ? "Cancel" : "Close"), also ? h("button", { type: "button", onclick: act(also.run, also.says) }, also.name) : "", action ? h("button", { class: "go" }, action) : "");
+    d.append(h("form", { onsubmit: go }, h("h2", {}, title), inside, err, bar, end));
+    d.addEventListener("cancel", e => { if (busy) e.preventDefault(); });   // Escape
     d.addEventListener("close", () => d.remove()); document.body.append(d); d.showModal();
   }
+  let copying = false;
+  const duplicate = tell(async () => {
+    if (copying) return;
+    copying = true;
+    const mine = opening.start(model.title);
+    opening.set("Making a copy", null);
+    try { const r = await api("POST", `/models/${encodeURIComponent(model.id)}/copy`, { title: model.title.slice(0, 74) + " copy" }); await models(); await open(r.id); toast(`Saved as ${r.title}.`); } finally { copying = false; opening.end(mine); }
+  });
   function rename() { const f = h("input", { type: "text", value: model.title, maxLength: 80, "aria-label": "New name" }); dialog("Rename the model", f, "Rename", async () => { model = await api("POST", `/models/${encodeURIComponent(model.id)}/rename`, { title: f.value }); about(); models(); }); }
   function remove(m) { dialog(`Delete ${m.title}?`, h("p", {}, "It moves to the .trash folder on the server, where it can be brought back by hand."), "Delete", async () => { await api("DELETE", "/models/" + encodeURIComponent(m.id)); if (model && model.id === m.id) { model = null; load++; if (viewer) viewer.clear(); note.textContent = ""; } about(); marks(); models(); }); }
   function resize() {
-    const v = { ...model.params }, ps = schema.params.filter(p => p.key.startsWith("print.")), rows = [], show = () => rows.forEach(r => r());
-    const body = h("div", { class: "ix-kit" }, h("p", { class: "sub" }, "The shape stays the same and the STL is written again, in a few seconds."), ps.map(p => {
-      const c = control(p, v[p.key], x => { v[p.key] = x; show(); }), err = h("p", { class: "err" }), el = h("div", { class: "field" }, h("div", { class: "name" }, h("label", { htmlFor: c.id }, p.label)), c.el, err);
+    const v = { ...model.params };
+    if (!("print.size" in v) && model.stats) Object.assign(v, { "print.size": String(Math.round(model.stats.size[2] * 100) / 100), "print.axis": "height", "print.base": "none" });   // an STL that was added: as it came
+    const ps = schema.params.filter(p => p.key.startsWith("print.")).sort((a, b) => (b.key === "print.sharp") - (a.key === "print.sharp")), rows = [], show = () => rows.forEach(r => r());
+    for (const p of ps) if (v[p.key] === undefined) v[p.key] = p.key === "print.sharp" ? "0" : schema.values[p.key];   // made before this setting existed
+    const body = h("div", { class: "ix-kit" }, h("p", { class: "sub" }, "Write it again changes this model, and you can always change it back. Save as new keeps this one and adds another, whose sharpness starts at \u201cAs made\u201d."), ps.map(p => {
+      const c = knob(p, v[p.key], x => { v[p.key] = x; show(); }), err = h("p", { class: "err" }), el = h("div", { class: "field" }, h("div", { class: "name" }, h("label", { htmlFor: c.id }, p.label)), c.el, err);
       rows.push(() => { el.hidden = !active(p, k => v[k] || "", params); err.textContent = el.hidden ? "" : fault(p, v[p.key]); });
       return el;
     }));
     show();
-    dialog("Change size or base", body, "Write the STL again", async () => { const r = await api("POST", `/models/${encodeURIComponent(model.id)}/print`, Object.fromEntries(ps.map(p => [p.key, v[p.key]]))); await open(model.id); models(); if (r.cutting) { await poll(); toast("The pieces are cut again at the new size."); } });
+    const now = () => Object.fromEntries(ps.map(p => [p.key, v[p.key]])), id = model.id, name = model.title;
+    const also = { name: "Save as new", says: "Making the new model\u2026", run: async () => {
+      const s = +v["print.sharp"], r = await api("POST", `/models/${encodeURIComponent(id)}/copy`, { ...now(), title: (name.slice(0, 68) + (s < 0 ? ` smooth ${-s}` : s > 0 ? ` sharp ${s}` : " new")) });
+      await models(); await open(r.id); toast(`Saved as ${r.title}.`);
+    } };
+    dialog("Sharpness, size and base", body, "Write it again", async () => { const r = await api("POST", `/models/${encodeURIComponent(id)}/print`, now()); await open(model.id); models(); if (r.cutting) { await poll(); toast("The pieces are cut again at the new size."); } }, false, also, "Writing the model again\u2026");
   }
 
   // --- finished models -----------------------------------------------------------------------
@@ -492,7 +689,7 @@
   let findTimer;
   $("find").oninput = () => { clearTimeout(findTimer); findTimer = setTimeout(() => { find = $("find").value; page = 1; drawShelf(); models(); }, 200); };
   $("add").onclick = () => $("add-file").click();
-  $("add-file").onchange = tell(async () => { const f = $("add-file").files[0]; $("add-file").value = ""; if (!f) return; const r = await api("POST", "/models?name=" + encodeURIComponent(f.name.replace(/\.stl$/i, "")), f); await models(); open(r.id); });
+  $("add-file").onchange = tell(async () => { const f = $("add-file").files[0]; $("add-file").value = ""; if (f) await addStl(f); });
 
   // --- queue ---------------------------------------------------------------------------------
   let seen = null;
@@ -535,7 +732,8 @@
     ai = now;
     $("ai").hidden = false;
     $("ai").classList.toggle("on", now.online);
-    $("ai").replaceChildren(h("i", {}), h("span", {}, now.label), h("small", {}, now.online ? "online" : "not ready"));
+    $("ai").replaceChildren(h("i", {}), h("span", {}, now.online ? "AI ready" : "AI not ready"));
+    $("ai").title = now.label;
     if (!was) return;
     if ((now.id !== was.id || now.types.length !== was.types.length) && !$("page-model").hidden) drawWeights();
     if (now.online && (now.id !== was.id || !was.online)) return news(`${now.label} is online`, "New models are made with it from now on. Ones already being made finish with the type they started with.");
@@ -548,7 +746,7 @@
     queue = q; drawAi(q.ai);
     const doneNow = q.recent.filter(j => j.state === "done"), ended = q.recent.filter(j => j.mine);
     if (seen) {
-      for (const j of ended) if (!seen.has(j.id)) { if (j.state === "done") { toast(`${j.name} is ready.`); if (!images() && (!chosen || chosen === "job:" + j.id)) open(j.model); } else if (j.state === "failed") toast(`${j.name} failed. ${j.error}`); }
+      for (const j of ended) if (!seen.has(j.id)) { if (j.state === "done") { toast(`${j.name} is ready.`); if (!images() && (!chosen || chosen === "job:" + j.id)) { chosen = ""; open(j.model); } } else if (j.state === "failed") toast(`${j.name} failed. ${j.error}`); }
       if (doneNow.some(j => !seen.has(j.id))) models();
     }
     seen = new Set(q.recent.map(j => j.id));
@@ -560,30 +758,31 @@
   // --- the AI model's files --------------------------------------------------------------------
   const gb = n => n >= 1e9 ? (n / 1e9).toFixed(1) + " GB" : Math.round(n / 1e6) + " MB";
   const out = (href, ...kids) => h("a", { href, target: "_blank", rel: "noopener noreferrer" }, ...kids);
+  const PLAIN = { turbo: ["Faithful", "Keeps people as they are."], qwen: ["Faithful, slow", "The same, four times slower."], flux2: ["Quick", "The fastest."], flux3: ["Newer", "Larger than Quick."] };
+  const opened = new Set();   // topics stay open when the page is drawn again
+  const topic = (id, title, few, ...kids) => h("details", { class: "sec", open: opened.has(id), ontoggle: e => { if (e.target.open) opened.add(id); else opened.delete(id); } }, h("summary", {}, title, h("span", {}, few)), kids);
   const drawWeights = tell(async () => {
     const w = await api("GET", "/weights"), name = id => (w.types.find(t => t.id === id) || {}).label, missing = w.files.filter(f => !f.have);
     const state = !w.installed && missing.length === w.files.length ? "No files are installed yet." : (name(w.installed) ? `${name(w.installed)} is installed` : w.installed === "mixed" ? "Files of different types are installed; that works" : "Files are installed") + (missing.length ? `, without ${missing.map(f => f.name).join(", ")}.` : ", complete.");
     $("page-model").replaceChildren(h("div", {},
-      h("h2", {}, "The AI model"), h("p", {}, "MeshKiln uses ", out(w.model, "TRELLIS.2-4B"), " by Microsoft, a set of networks that work one after another. The files come from ", out(w.source, "Hugging Face"), ", ready for the ", out(w.engine, "engine"), ". All types hold the same networks, stored more or less exactly. Click one to use it."),
-      h("p", { class: "have" }, h("b", {}, state), h("small", {}, "Folder on the server: " + w.folder)),
-      h("div", { class: "kinds" }, w.types.map(t => h("section", { class: t.used ? "on" : "" }, h("h3", {}, t.label), h("p", { class: "big" }, gb(t.bytes)), h("p", {}, t.says),
-        h("button", { type: "button", class: t.ready && !t.used ? "go" : "", disabled: !t.ready || t.used, "aria-pressed": String(t.used), onclick: tell(() => use(t)) }, t.used ? "In use" : t.ready ? "Use this" : "Not downloaded"),
-        h("small", {}, t.ready && t.have < w.files.length ? `${w.files.length - t.have} files for color, cut-out or high detail are missing. ` : "", out(t.page, "See the files"))))),
-      h("h3", {}, "Other AI models"), h("p", {}, "They work beside the type in use. Choose one for each request, under Shape."),
-      h("div", { class: "kinds" }, w.extras.map(x => h("section", { class: x.ready ? "on" : "" }, h("h3", {}, x.label), h("p", { class: "big" }, gb(x.bytes)), h("p", {}, x.says),
-        h("p", { class: x.ready ? "good" : "" }, x.ready ? "Complete on this server" : x.have ? `${x.have} of ${x.files.length} files are here` : "Not downloaded"),
-        x.files.map(f => h("small", {}, out(f.link, f.name), `, ${gb(f.bytes)}. ${f.does}${f.have ? "" : " Not here."}`)), h("small", {}, out(x.page, "See the files"))))),
-      h("h3", {}, "Picture models"), h("p", {}, "They draw a picture from words, or change yours, before it becomes 3D. One is on at a time; click another to turn it on."),
-      h("div", { class: "kinds" }, (art ? art.models : []).map(m => h("section", { class: m.used ? "on" : "" }, h("h3", {}, m.label), h("p", { class: "big" }, gb(m.bytes)), h("p", {}, m.says),
-        h("button", { type: "button", class: m.ready && !m.used ? "go" : "", disabled: !m.ready || m.used, "aria-pressed": String(m.used), onclick: tell(() => useArt(m)) }, m.used ? "In use" : m.ready ? "Use this" : "Not downloaded"),
-        h("small", {}, m.license + ". ", out(m.page, "About it"))))),
-      h("h3", {}, "Download on the server"), h("p", {}, "In MeshKiln's folder, run the line for the type you want. It checks every file and continues where it stopped."),
-      h("dl", { class: "cmds" }, [...w.types, ...w.extras, ...(art ? art.models : [])].map(t => [h("dt", {}, t.label), h("dd", {}, h("code", {}, t.command), h("button", { type: "button", onclick: tell(async () => { if (!navigator.clipboard) throw new Error("Copying needs localhost or https. Select the line instead."); await navigator.clipboard.writeText(t.command); toast("Copied."); }) }, "Copy"))])),
-      h("p", {}, "Then click the type above. Run install_linux.sh again to get every type and model at once."),
-      h("h3", {}, "Or download single files"), h("p", {}, "Click a size to download. Put the files, with their names unchanged, into one folder on the server."),
-      h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["File", "Needed for", ...w.types.map(t => t.id), "Installed"].map(x => h("th", {}, x)))),
-        h("tbody", {}, w.files.map(f => h("tr", {}, h("td", {}, h("b", {}, f.name), h("small", {}, f.does)), h("td", {}, f.need), w.types.map(t => h("td", {}, out(f.links[t.id], gb(f.sizes[t.id])))), h("td", { class: f.have ? "good" : "sub" }, !f.have ? "no" : f.have === "same" ? "yes" : f.have === "other" ? "yes, other size" : f.have)))))),
-      h("p", { class: "sub" }, "The files include DINOv3 by Meta, which has its own license; read it before commercial use.")));
+      h("h2", {}, "AI models"),
+      h("h3", {}, "3D models are made by"), h("p", { class: "sub" }, "For everyone, until changed."), makers(false),
+      h("h3", {}, "Pictures are drawn by"),
+      h("div", { class: "presets makers" }, (art ? art.models : []).map(m => h("button", { type: "button", disabled: !m.ready, "aria-pressed": String(m.used), onclick: tell(async () => { if (!m.used) await useArt(m); }) }, h("span", {}, (PLAIN[m.id] || [m.label])[0], h("small", { class: "real" }, m.label)), h("small", {}, m.ready ? (PLAIN[m.id] || ["", m.says])[1] : "Not downloaded")))),
+      missing.length ? h("p", { class: "err" }, state) : "",
+      h("details", { class: "files", open: opened.has("all"), ontoggle: e => { if (e.target.open) opened.add("all"); else opened.delete("all"); } }, h("summary", {}, "Advanced"),
+        topic("size", "Memory", "Smaller or more exact", h("p", {}, "The same model, stored smaller or more exact."),
+          h("div", { class: "presets makers" }, w.types.map(t => h("button", { type: "button", disabled: !t.ready, "aria-pressed": String(t.used), title: t.says, onclick: tell(async () => { if (!t.used) await use(t); }) }, t.label, h("small", {}, t.ready ? gb(t.bytes) : "Not downloaded"))))),
+        topic("get", "Download more", "One line to copy", h("p", {}, "Run a line on the server, in MeshKiln's folder. install_linux.sh gets everything."),
+          h("dl", { class: "cmds" }, [...w.types, ...w.extras, ...(art ? art.models : [])].map(t => [h("dt", {}, (PLAIN[t.id] || [t.label])[0]), h("dd", {}, h("code", {}, t.command), h("button", { type: "button", onclick: tell(async () => { if (!navigator.clipboard) throw new Error("Copying needs localhost or https. Select the line instead."); await navigator.clipboard.writeText(t.command); toast("Copied."); }) }, "Copy"))]))),
+        topic("files", "Files", missing.length ? `${missing.length} missing` : "All here", h("p", {}, "Click a size to download. Keep the name. Folder: " + w.folder),
+          h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["File", "Needed for", ...w.types.map(t => t.id), "Here"].map(x => h("th", {}, x)))),
+            h("tbody", {}, w.files.map(f => h("tr", {}, h("td", {}, h("b", {}, f.name), h("small", {}, f.does)), h("td", {}, f.need), w.types.map(t => h("td", {}, out(f.links[t.id], gb(f.sizes[t.id])))), h("td", { class: f.have ? "good" : "sub" }, !f.have ? "no" : f.have === "same" ? "yes" : f.have === "other" ? "yes, other size" : f.have))),
+              w.extras.map(x => x.files.map(f => h("tr", {}, h("td", {}, h("b", {}, f.name), h("small", {}, f.does)), h("td", {}, x.label), h("td", { colSpan: w.types.length }, out(f.link, gb(f.bytes))), h("td", { class: f.have ? "good" : "sub" }, f.have ? "yes" : "no")))))))),
+        topic("about", "Licenses", "Who made them", h("ul", { class: "plain" },
+          h("li", {}, h("b", {}, aiName("trellis")), " ", out(w.model, REAL.trellis), ", MIT"), w.extras.map(x => h("li", {}, h("b", {}, x.label), " ", out(x.page, REAL[x.id]), ", MIT")),
+          (art ? art.models : []).map(m => h("li", {}, h("b", {}, (PLAIN[m.id] || [m.label])[0]), " ", out(m.page, m.label), ". " + m.license)),
+          h("li", {}, "They also use DINOv3 by Meta, which has its own license."))))));
   });
 
   // --- settings, pages, start ----------------------------------------------------------------
@@ -614,25 +813,36 @@
       g.addEventListener("keydown", e => { const d = { ArrowLeft: -20, ArrowRight: 20 }[e.key]; if (d) { e.preventDefault(); put(side, now() + sign * d, true); } });
     }
     addEventListener("resize", () => { put("left", +store.get("mk-left") || wide.left); put("right", +store.get("mk-right") || wide.right); });
+    // The model above, its details below: a share of the height, so it fits every window.
+    const g = $("grip-low"), stage = g.parentElement, normal = 70;
+    let share = normal;
+    const split = (s, keep) => { share = Math.max(20, Math.min(88, s)); stage.style.setProperty("--low", 100 - share + "%"); g.setAttribute("aria-valuenow", Math.round(share)); if (keep) store.set("mk-share", share); };
+    split(+store.get("mk-share") || normal);
+    g.addEventListener("pointerdown", e => { e.preventDefault(); g.setPointerCapture(e.pointerId); const y = e.clientY, from = share; g.classList.add("on"); g.onpointermove = m => split(from + (m.clientY - y) / stage.offsetHeight * 100, true); });
+    for (const t of ["pointerup", "pointercancel"]) g.addEventListener(t, () => { g.onpointermove = null; g.classList.remove("on"); });
+    g.addEventListener("dblclick", () => split(normal, true));
+    g.addEventListener("keydown", e => { const d = { ArrowUp: -4, ArrowDown: 4 }[e.key]; if (d) { e.preventDefault(); split(share + d, true); } });
     const zoom = $("zoom"), size = () => { $("cards").style.setProperty("--card", zoom.value + "px"); store.set("mk-card", zoom.value); };
     zoom.value = store.get("mk-card") || 150; zoom.oninput = size; size();
   }
   function route() {
-    const at = ["images", "queue", "model", "settings"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "create";
-    for (const p of ["create", "queue", "model", "settings"]) $("page-" + p).hidden = p !== (at === "images" ? "create" : at);
+    const at = ["images", "pieces", "queue", "model", "settings"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "create";
+    for (const p of ["create", "queue", "model", "settings"]) $("page-" + p).hidden = p !== (at === "images" || at === "pieces" ? "create" : at);
     $("page-create").classList.toggle("images", at === "images");
+    $("page-create").classList.toggle("cutting", at === "pieces");
+    if (at === "pieces" && chosen.startsWith("pic:")) { chosen = ""; standing = null; }
     if (at === "images" && !chosen.startsWith("pic:")) { chosen = newest(); standing = null; }
-    if (at === "create" && !chosen && model && viewer && !viewer.count) open(model.id, true);
-    if (at === "images" || at === "create") { drawArt(); about(); marks(); }
+    if ((at === "create" || at === "pieces") && !chosen && model && viewer && !viewer.count) open(model.id, true);
+    if (at === "images" || at === "pieces" || at === "create") { drawArt(); about(); marks(); }
     document.querySelectorAll("header nav a").forEach(a => { if (a.hash === "#" + at) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
     if (at === "settings") { lockBar(); if (!editor) editor = InixEditor.mount($("editor"), { base: "/api/settings", headers, onSaved: async () => { await getInfo(); await getSchema(); lockBar(); shown = ""; models(); if (viewer && model) open(model.id, true); } }); }
     if (at === "queue" && queue) drawQueue();
     if (at === "model") drawWeights();
-    if (at === "create" && viewer) viewer.draw();
+    if ((at === "create" || at === "pieces") && viewer) viewer.draw();
   }
   addEventListener("hashchange", route);
   (async () => {
-    $("view").append(welcome, empty, flatBox, stand, opening.el, ...tools, pull, note);
+    $("view").append(welcome, empty, flatBox, stand, h("div", { class: "bars" }, tools), ref, opening.el, pull, note);
     panels();
     $("filters").replaceChildren(...filterButtons);
     try { viewer = new MeshView.Viewer($("view")); } catch (e) { note.textContent = e.message; }
@@ -644,6 +854,8 @@
     await poll();
     const r = await api("GET", "/models?per=1").catch(() => null);
     await models();
-    if (r && r.items.length && !model && !chosen && !images()) open(r.items[0].id);
+    const ready = tasks().filter(t => t.check).pop();   // a statue that waits for an answer comes first
+    if (ready && !chosen && !images() && !cutting()) choose(ready.key);
+    else if (r && r.items.length && !model && !chosen && !images()) open(r.items[0].id);
   })();
 })();

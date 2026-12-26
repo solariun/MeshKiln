@@ -11,7 +11,7 @@
 <body>
 <header>
   <a class="brand" href="#create"><img src="/icon.svg" alt="" width="26" height="26"><b id="title">MeshKiln</b></a>
-  <nav aria-label="Pages"><a href="#create">Create</a><a href="#images">Images</a><a href="#queue">Queue <span id="queue-count" class="count" hidden></span></a><a href="#model">AI model</a><a href="#settings">Settings</a></nav>
+  <nav aria-label="Pages"><a href="#create">Create</a><a href="#images">Images</a><a href="#pieces">Pieces</a><a href="#queue">Queue <span id="queue-count" class="count" hidden></span></a><a href="#model">AI models</a><a href="#settings">Settings</a></nav>
   <a id="ai" class="ai" href="#model" hidden></a>
   <div id="mini" class="mini" role="status"></div>
 </header>
@@ -21,6 +21,7 @@
   <div class="grip" id="grip-left" role="separator" aria-orientation="vertical" aria-label="Width of the left panel" tabindex="0" title="Drag to resize, double-click to reset"></div>
   <section class="stage" aria-label="Model">
     <div id="view" class="view"></div>
+    <div class="grip low" id="grip-low" role="separator" aria-orientation="horizontal" aria-label="Height of the model" aria-valuemin="20" aria-valuemax="88" tabindex="0" title="Drag up or down, double-click to reset"></div>
     <div id="about" class="about"></div>
   </section>
   <div class="grip" id="grip-right" role="separator" aria-orientation="vertical" aria-label="Width of the right panel" tabindex="0" title="Drag to resize, double-click to reset"></div>

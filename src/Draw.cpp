@@ -74,6 +74,7 @@ void Draw::save(const Item& i) const {
     for (size_t k = 0; k < i.from.size(); ++k) f.push(i.from[k]);
     o.set("prompt", i.prompt).set("owner", i.owner).set("model", i.model).set("shape", i.shape).set("state", i.state).set("error", i.error);
     o.set("seed", i.seed).set("created", i.created).set("started", i.started).set("finished", i.finished).set("from", f);
+    if (i.statue) o.set("statue", true).set("used", i.used).set("name", i.name);
     writeFile(dirOf(i.id) + "/picture.json", o.dump());
 }
 
@@ -93,6 +94,7 @@ void Draw::load() {
         i.shape = o.get("shape").asString(); i.state = o.get("state").asString(); i.error = o.get("error").asString();
         i.seed = (long long)o.get("seed").asNumber(); i.created = (long long)o.get("created").asNumber();
         i.started = (long long)o.get("started").asNumber(); i.finished = (long long)o.get("finished").asNumber();
+        i.statue = o.get("statue").asBool(); i.used = o.get("used").asBool(); i.name = o.get("name").asString();
         const Json f = o.get("from");
         for (size_t n = 0; n < f.size(); ++n) i.from.push_back(f.at(n).asString());
         if (i.state == "running") i.state = "waiting";
@@ -101,18 +103,20 @@ void Draw::load() {
 }
 
 std::string Draw::add(const std::string& prompt, const std::string& owner, const std::string& shape, long long seed,
-                      const std::vector<Picture>& from, std::string& err) {
+                      const std::vector<Picture>& from, std::string& err, bool statue, const std::string& name) {
     const Values s = settings_.all();
     Item i;
     i.prompt = cleanText(prompt, 2000);
     i.model = text(s, "draw.model");
     const Painter* p = painter(i.model);
-    if (i.prompt.empty()) { err = "Say in words what the picture should show."; return ""; }
+    if (statue && from.size() != 1) { err = "A statue is made from one picture."; return ""; }
+    if (i.prompt.empty() && !statue) { err = "Say in words what the picture should show."; return ""; }
     if (shape != "portrait" && shape != "square" && shape != "landscape") { err = "The shape is portrait, square or landscape."; return ""; }
     if (from.size() > 4) { err = "Start from four pictures at most."; return ""; }
     if (!p || !missing(*p, text(s, "draw.models")).empty()) { err = "The files of the picture model are not on the server yet. See the AI model page."; return ""; }
     if (access(text(s, "draw.program").c_str(), X_OK) != 0) { err = "The program that draws is not built. On the server, run: make painter"; return ""; }
     if (freeBytes(text(s, "folders.work")) < (2LL << 30)) { err = "The server's disk is almost full (under 2 GB free)."; return ""; }
+    i.statue = statue; i.name = cleanText(name, 80);
     i.owner = owner; i.shape = shape; i.state = "waiting"; i.created = now();
     i.seed = seed > 0 ? seed : 1 + (long long)(std::strtoul(randomId(4).c_str(), NULL, 16) % 2147483646UL);
     i.id = stamp(i.created) + "-" + randomId(8);   // long: whoever has the address may see the picture
@@ -181,6 +185,7 @@ Json Draw::list(const std::string& owner) {
             o.set("id", i->id).set("prompt", i->prompt).set("model", p ? p->label : i->model).set("shape", i->shape).set("state", i->state).set("stage", i->stage);
             o.set("progress", i->progress).set("error", i->error).set("seed", i->seed).set("from", i->from.size());
             o.set("created", i->created).set("started", i->started).set("finished", i->finished);
+            if (i->statue) o.set("statue", true).set("used", i->used).set("name", i->name);
             if (i->state == "waiting") o.set("ahead", ahead).set("models", making);
             items.push(o);
         }
@@ -199,6 +204,52 @@ bool Draw::remove(const std::string& id, const std::string& owner, std::string& 
     }
     err = "That picture is not here, or somebody else asked for it.";
     return false;
+}
+
+// Said for every picture, so that a person who only adds one needs no words. Printing needs form, not color:
+// what is drawn or printed on a surface has to become relief or go.
+std::string Draw::statueWords(const std::string& more) {
+    return "Turn the main subject of this picture into a matte light grey clay sculpture. Keep who or what it is, the same number of figures, the same pose, the same proportions, "
+        "the same expression, the same hair or fur, the same clothes and the same things held, seen from the same camera. Give it real sculpted depth: a face gets round cheeks, clear eyelids, "
+        "nose and lips; hair and fur get strands; cloth gets folds; a thing without a face gets none. One even grey colour everywhere, no printed patterns, no writing, no drawn outlines. "
+        "If the picture shows only the upper part of a person or animal, make it a bust that ends in a clean flat bottom. Soft studio light from the upper left with clear shadows. "
+        "Plain white background with nothing else in it, the whole sculpture visible with some space around it." + (more.empty() ? "" : " Change this: " + more);
+}
+
+std::string Draw::again(const std::string& id, const std::string& owner, const std::string& prompt, std::string& err) {
+    Item was;
+    std::vector<Picture> from;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        for (Items::const_iterator i = items_.begin(); i != items_.end(); ++i) if (i->id == id && !owner.empty() && i->owner == owner) was = *i;
+    }
+    if (was.id.empty()) { err = "That picture is not here, or somebody else asked for it."; return ""; }
+    for (size_t k = 0; k < was.from.size(); ++k) {
+        Picture p;
+        p.ext = was.from[k].substr(was.from[k].rfind('.') + 1);
+        if (!readFile(dirOf(id) + "/" + was.from[k], p.data)) { err = "The picture it started from is not here any more."; return ""; }
+        from.push_back(p);
+    }
+    const std::string next = add(was.statue ? prompt : was.prompt, owner, was.shape, 0, from, err, was.statue, was.name);
+    if (!next.empty() && was.statue) approved(id);
+    return next;
+}
+
+std::string Draw::start(const std::string& id, const std::string& owner) const {
+    std::lock_guard<std::mutex> lock(m_);
+    for (Items::const_iterator i = items_.begin(); i != items_.end(); ++i) if (i->id == id && !owner.empty() && i->owner == owner && !i->from.empty()) return dirOf(id) + "/" + i->from[0];
+    return "";
+}
+
+std::string Draw::statue(const std::string& id, const std::string& owner, std::string& name) const {
+    std::lock_guard<std::mutex> lock(m_);
+    for (Items::const_iterator i = items_.begin(); i != items_.end(); ++i) if (i->id == id && !owner.empty() && i->owner == owner && i->statue && i->state == "done") { name = i->name; return file(id); }
+    return "";
+}
+
+void Draw::approved(const std::string& id) {
+    std::lock_guard<std::mutex> lock(m_);
+    for (Items::iterator i = items_.begin(); i != items_.end(); ++i) if (i->id == id) { i->used = true; save(*i); }
 }
 
 std::string Draw::file(const std::string& id) const {
@@ -403,7 +454,7 @@ void Draw::paint(Item i) {
     std::vector<std::string> from;
     for (size_t k = 0; k < i.from.size(); ++k) from.push_back(dir + "/" + i.from[k]);
     std::remove((dir + "/out.png").c_str());
-    std::string fault = make(i.model, i.prompt, w, h, 0, i.seed, from, dir + "/out.png", dir + "/log.txt", gone, [&](int step, double part) {
+    std::string fault = make(i.model, i.statue ? statueWords(i.prompt) : i.prompt, w, h, 0, i.seed, from, dir + "/out.png", dir + "/log.txt", gone, [&](int step, double part) {
         show(step < 4 ? "Loading the model" : part >= 1 ? "Finishing" : "Drawing", step == 2 ? 0.1 * part : step == 3 ? 0.1 + 0.05 * part : 0.15 + 0.8 * part, false);
     });
     queue_.freeChip();

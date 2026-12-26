@@ -185,6 +185,108 @@ bool loadStl(const std::string& path, Mesh& m, std::string& err) {
     return sane(m, err);
 }
 
+namespace {
+// The surface softened or made crisper, without changing its size: -100 to 100, 0 leaves it alone.
+// Smoothing is Taubin's: a step in, a slightly larger step out, so fine relief goes and the volume stays.
+// Sharpening raises and lowers each point along the surface by what a much smoother copy lacks, never
+// sideways, and never far: that keeps folds from turning over.
+class Surface {
+public:
+    explicit Surface(Mesh& m) : m_(m), at_(m.pos.size() / 3) {
+        std::unordered_map<Key, unsigned, KeyHash> seen;   // color seams split vertices; they must move together
+        seen.reserve(at_.size());
+        for (size_t i = 0; i < at_.size(); ++i) {
+            const Key k = {m.pos[3 * i] + 0.0f, m.pos[3 * i + 1] + 0.0f, m.pos[3 * i + 2] + 0.0f};
+            const unsigned id = (unsigned)seen.size();
+            at_[i] = seen.insert(std::make_pair(k, id)).first->second;
+            if (at_[i] == id) p_.insert(p_.end(), &m.pos[3 * i], &m.pos[3 * i] + 3);
+        }
+        const size_t n = p_.size() / 3;
+        std::vector<std::pair<unsigned, unsigned> > e;
+        e.reserve(m.tri.size() * 2);
+        for (size_t t = 0; t < m.tri.size(); t += 3) for (int k = 0; k < 3; ++k) {
+            const unsigned a = at_[m.tri[t + k]], b = at_[m.tri[t + (k + 1) % 3]];
+            if (a != b) { e.push_back(std::make_pair(a, b)); e.push_back(std::make_pair(b, a)); }
+        }
+        std::sort(e.begin(), e.end());
+        e.erase(std::unique(e.begin(), e.end()), e.end());
+        first_.assign(n + 1, 0);
+        next_.reserve(e.size());
+        edge_ = 0;
+        for (size_t i = 0; i < e.size(); ++i) {
+            ++first_[e[i].first + 1]; next_.push_back(e[i].second);
+            double d = 0;
+            for (int c = 0; c < 3; ++c) { const double q = p_[3 * e[i].first + c] - p_[3 * e[i].second + c]; d += q * q; }
+            edge_ += std::sqrt(d) / e.size();
+        }
+        for (size_t i = 0; i < n; ++i) first_[i + 1] += first_[i];
+    }
+    void work(int level, double height) {
+        // Tuned on meshes with edges of 0.3 % of the height; coarser ones need fewer passes for the same look.
+        const double fine = edge_ > 0 ? std::max(0.15, std::min(3.0, std::pow(0.0032 * height / edge_, 2))) : 1;
+        if (level < 0) {
+            // What still passes, and how often: between these points it changes evenly, so that every step shows a little more.
+            static const double at[] = {0, 10, 25, 45, 60, 75, 100}, pass[] = {0.113, 0.113, 0.113, 0.113, 0.039, 0.02, 0.01}, turn[] = {1, 4, 14, 40, 60, 150, 400};
+            int k = 1;
+            while (k < 6 && -level > at[k]) ++k;
+            const double t = (-level - at[k - 1]) / (at[k] - at[k - 1]), band = pass[k - 1] * std::pow(pass[k] / pass[k - 1], t);
+            smooth(p_, -1 / (2 - band), turns(turn[k - 1] * std::pow(turn[k] / turn[k - 1], t) * fine));
+        }
+        else {
+            std::vector<float> plain(p_), base(p_);
+            smooth(plain, -0.53, turns(6 * fine));       // the steps of the voxels are not detail
+            smooth(base, -0.503, turns(150 * fine));
+            std::vector<float> n(base.size(), 0), h(p_.size() / 3), was;
+            for (size_t t = 0; t < m_.tri.size(); t += 3) {
+                const unsigned q[3] = {at_[m_.tri[t]], at_[m_.tri[t + 1]], at_[m_.tri[t + 2]]};
+                float f[3];
+                normalOf(&base[3 * q[0]], &base[3 * q[1]], &base[3 * q[2]], f);
+                for (int k = 0; k < 3; ++k) for (int c = 0; c < 3; ++c) n[3 * q[k] + c] += f[c];
+            }
+            for (size_t i = 0; i < h.size(); ++i) {
+                const double l = std::max(1e-12, std::sqrt((double)n[3 * i] * n[3 * i] + (double)n[3 * i + 1] * n[3 * i + 1] + (double)n[3 * i + 2] * n[3 * i + 2]));
+                double d = 0;
+                for (int c = 0; c < 3; ++c) { n[3 * i + c] = (float)(n[3 * i + c] / l); d += (plain[3 * i + c] - base[3 * i + c]) * (double)n[3 * i + c]; }
+                h[i] = (float)d;
+            }
+            for (int r = 0; r < 3; ++r) {
+                was = h;
+                for (size_t i = 0; i < h.size(); ++i) {
+                    if (first_[i] == first_[i + 1]) continue;
+                    double s = 0;
+                    for (unsigned k = first_[i]; k < first_[i + 1]; ++k) s += was[next_[k]];
+                    h[i] = (float)(0.5 * was[i] + 0.5 * s / (first_[i + 1] - first_[i]));
+                }
+            }
+            const double most = 0.0035 * height, much = 0.02 * level;
+            for (size_t i = 0; i < h.size(); ++i) {
+                const double d = most * std::tanh(much * h[i] / most);
+                for (int c = 0; c < 3; ++c) p_[3 * i + c] = (float)(plain[3 * i + c] + d * n[3 * i + c]);
+            }
+        }
+        for (size_t i = 0; i < at_.size(); ++i) for (int c = 0; c < 3; ++c) m_.pos[3 * i + c] = p_[3 * at_[i] + c];
+    }
+
+private:
+    static int turns(double n) { return std::max(1, (int)(n + 0.5)); }
+    void step(std::vector<float>& p, double by) {
+        old_ = p;
+        for (size_t i = 0; i + 1 < first_.size(); ++i) {
+            const unsigned a = first_[i], b = first_[i + 1];
+            if (a == b) continue;
+            double s[3] = {0, 0, 0};
+            for (unsigned k = a; k < b; ++k) for (int c = 0; c < 3; ++c) s[c] += old_[3 * next_[k] + c];
+            for (int c = 0; c < 3; ++c) p[3 * i + c] = (float)(old_[3 * i + c] + by * (s[c] / (b - a) - old_[3 * i + c]));
+        }
+    }
+    void smooth(std::vector<float>& p, double back, int n) { for (int i = 0; i < n; ++i) { step(p, 0.5); step(p, back); } }
+    Mesh& m_;
+    std::vector<unsigned> at_, first_, next_;
+    std::vector<float> p_, old_;
+    double edge_;
+};
+}  // namespace
+
 bool place(Mesh& m, const Values& v, std::string& err) {
     if (!sane(m, err)) return false;
     const double rx = real(v, "print.rotate_x") * M_PI / 180, ry = real(v, "print.rotate_y") * M_PI / 180,
@@ -201,6 +303,11 @@ bool place(Mesh& m, const Values& v, std::string& err) {
     }
     if (mirror) for (size_t i = 0; i < m.tri.size(); i += 3) std::swap(m.tri[i + 1], m.tri[i + 2]);
     float lo[3], hi[3];
+    const int sharp = integer(v, "print.sharp");
+    if (sharp) {   // before the size is set, so the size stays the one asked for
+        bounds(m, lo, hi);
+        Surface(m).work(std::max(-100, std::min(100, sharp)), std::max(hi[0] - lo[0], std::max(hi[1] - lo[1], hi[2] - lo[2])));
+    }
     bounds(m, lo, hi);
     const double d[3] = {hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]};
     const std::string axis = text(v, "print.axis");
@@ -274,7 +381,10 @@ Stats measure(const Mesh& m) {
         else if (i->second.dir != 0) ++s.badEdges;
     }
     std::vector<char> used(root.size(), 0);
-    for (size_t i = 0; i < m.tri.size(); ++i) used[Find::of(root, id[m.tri[i]])] = 1;
+    for (size_t i = 0; i < m.tri.size(); i += 3) {   // a triangle without area is no shell
+        const unsigned a = id[m.tri[i]], b = id[m.tri[i + 1]], c = id[m.tri[i + 2]];
+        if (a != b && b != c && a != c) used[Find::of(root, a)] = 1;
+    }
     s.pieces = (int)std::count(used.begin(), used.end(), 1);
     s.watertight = s.triangles > 0 && s.openEdges == 0 && s.badEdges == 0;
     s.volume = std::fabs(vol) / 1000;

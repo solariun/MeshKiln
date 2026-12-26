@@ -69,9 +69,13 @@ main { flex: 1; min-height: 0; }
 .stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .view { flex: 1; position: relative; min-height: 220px; background: var(--floor); overflow: hidden; }
 .view canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; } .view canvas:active { cursor: grabbing; }
-.view .tools { position: absolute; left: 14px; top: 14px; display: flex; flex-wrap: wrap; gap: 6px; } .view .tools button { padding: 5px 10px; font-size: 13px; background: var(--panel); }
+.bars { position: absolute; z-index: 1; left: 14px; top: 14px; right: 166px; display: flex; flex-direction: column; gap: 6px; pointer-events: none; } .bars button { pointer-events: auto; }
+.view .tools { display: flex; flex-wrap: wrap; gap: 6px; } .view .tools button { padding: 5px 10px; font-size: 13px; background: var(--panel); }
 .view .tools button[aria-pressed="true"] { border-color: var(--ember); color: var(--ember); }
-.view .tools.look { left: auto; right: 14px; }
+/* The original picture, always there to compare with: three times the one below the model. */
+.ref { position: absolute; z-index: 1; right: 14px; top: 14px; width: 138px; height: 138px; padding: 4px; border-radius: 12px; background: var(--panel); overflow: hidden; } .ref img { display: block; width: 100%; height: 100%; object-fit: contain; border-radius: 8px; }
+.stand.making { padding: 92px 20px 20px; grid-template: minmax(0, 1fr) / minmax(0, 1fr); } .making .work { max-height: 100%; } .making .work > * { flex: none; } .making .work > img { flex: 0 1 auto; min-height: 0; }
+.making ~ .bars { right: 14px; }
 .view .note { position: absolute; left: 14px; bottom: 12px; right: 14px; color: var(--dim); pointer-events: none; font-size: 13px; }
 .welcome { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; text-align: center; padding: 30px; gap: 6px; pointer-events: none; } .welcome h2 { font-size: 24px; } .welcome p { margin: 0; color: var(--dim); max-width: 46ch; }
 .about { flex: none; border-top: 1px solid var(--line); background: var(--panel); padding: 14px 20px; } .about:empty { display: none; }
@@ -123,7 +127,7 @@ dialog input[type=text] { width: 100%; background: var(--field); border: 1px sol
   .view { flex: none; height: 62vh; } .cards { overflow: visible; } .grip { display: none; } .shelf { border-top: 1px solid var(--line); }
   .settings { height: calc(100dvh - 54px); flex: none; } .line li { grid-template-columns: 26px minmax(0, 1fr) auto; } .line .acts { grid-column: 2 / -1; }
 }
-@media (max-width: 560px) { header { height: auto; flex-wrap: wrap; column-gap: 16px; row-gap: 0; padding: 0 14px; } header nav { height: 50px; gap: 16px; white-space: nowrap; } .brand b { display: none; } .ai { order: 3; margin: 0 0 10px; } .view .tools { right: 14px; gap: 4px; } .view .tools.look { left: 14px; top: auto; bottom: 10px; } .view .tools button { padding: 5px 8px; } .view .note { bottom: 46px; } }
+@media (max-width: 560px) { header { height: auto; flex-wrap: wrap; column-gap: 16px; row-gap: 0; padding: 0 14px; } header nav { height: 50px; gap: 6px; flex: 1 1 100%; justify-content: space-between; font-size: 14px; overflow-x: auto; scrollbar-width: none; white-space: nowrap; } .brand b { display: none; } .ai { order: 3; margin: 0 0 10px; } .bars { position: static; } .view .tools { position: absolute; z-index: 1; left: 14px; top: 14px; right: 134px; gap: 4px; } .view .tools.look { right: 14px; top: auto; bottom: 10px; } .ref { width: 112px; height: 112px; } .stand.making { padding: 88px 14px 52px; } .view .tools button { padding: 5px 8px; } .view .note { bottom: 46px; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 @media (max-width: 560px) { .news { right: 16px; top: 104px; } }
 
@@ -157,11 +161,11 @@ dialog input[type=text] { width: 100%; background: var(--field); border: 1px sol
 .work { width: min(440px, 100%); display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px; } .work img { width: 100%; max-height: 38vh; object-fit: contain; margin-bottom: 14px; border-radius: 9px; } .work b { font-size: 19px; line-height: 1.3; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; } .work .row { display: flex; justify-content: space-between; margin-top: 12px; } .work .pct { font-weight: 700; font-variant-numeric: tabular-nums; } .work .heat { margin: 8px 0; } .work small { color: var(--dim); font-size: 13px; } .work p { margin: 8px 0 0; } .work .acts { display: flex; gap: 10px; margin-top: 16px; }
 .about .prompt { flex: 1 1 220px; margin: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 @media (max-width: 900px) { .stand { position: absolute; } .shelf-end label { display: none; } .pull { bottom: 84px; } .pull input { width: 120px; } }
-.view { container-type: inline-size; } @container (max-width: 780px) and (min-width: 480px) { .view .tools.look { left: 14px; right: 14px; top: 52px; } }
+.view { container-type: inline-size; }
 .models .card > img + b { margin-top: 7px; }
 .say .from { margin-top: 10px; } .say.over { border-color: var(--ember); background: var(--glow); }
 /* The page for pictures only. */
-.images .fields > :not(.say), .images .create .send, .images .filters, .images #add { display: none !important; } .images .say .adv { display: block !important; } .images .say .adv-go { display: none; } .images .say { margin: 0; } .images .say .bar { justify-content: stretch; } .images .say .bar .go { flex: 1; padding: 11px; font-size: 15px; } .images .say textarea { min-height: 220px; } .images .from img { width: 78px; height: 78px; }
+.images .fields > :not(.say), .images .create .send, .images .filters, .images #add { display: none !important; } .images .say .adv { display: block !important; } .images .say .adv-go { display: none; } .studio:not(.images) .say { display: none; } .images .say { margin: 0; } .images .say .bar { justify-content: stretch; } .images .say .bar .go { flex: 1; padding: 11px; font-size: 15px; } .images .say textarea { min-height: 220px; } .images .from img { width: 78px; height: 78px; }
 .nothing { text-align: center; max-width: 46ch; } .nothing h2 { font-size: 24px; } .nothing p { color: var(--dim); }
 /* Opening a picture or a model. It waits a moment before it shows, so quick ones do not flash. */
 .opening { position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; padding: 20px; background: color-mix(in srgb, var(--floor) 72%, transparent); animation: come 0.15s 0.12s both; } .opening[hidden] { display: none; } @keyframes come { from { opacity: 0; } }
@@ -171,3 +175,34 @@ dialog input[type=text] { width: 100%; background: var(--field); border: 1px sol
 .note .key { display: inline-flex; align-items: center; gap: 6px; margin-right: 14px; } .note .key::before { content: ""; width: 10px; height: 10px; border-radius: 3px; background: #ff8a2b; } .note .key.own::before { background: #3f8cf5; }
 .note .key { background: var(--panel); padding: 2px 8px; border-radius: 7px; margin: 0 8px 4px 0; }
 .note .key.pin::before { background: #fff; border: 1px solid var(--dim); }
+
+/* The three ways to make a model: a name and a few words each. */
+.makers { grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)); margin-bottom: 0; } .makers button { padding: 10px 8px; font-weight: 650; } .makers small { font-weight: 400; margin-top: 3px; } h3.over { margin: 0 0 8px; font-size: 14px; font-weight: 650; }
+.create .makers { grid-template-columns: 1fr; } .create .makers button { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 10px 12px; } .create .makers small { margin: 0; text-align: right; }
+.makers .real { color: var(--ember); margin: 1px 0 0; } .create .makers .real { text-align: left; } .create .makers button { align-items: center; }
+.weights .makers { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); max-width: 760px; } .weights .makers button { padding: 14px 12px; } .files { margin-top: 32px; border-top: 1px solid var(--line); } .files > summary, .advanced > summary { cursor: pointer; padding: 14px 0; font-weight: 650; } .advanced { border-top: 1px solid var(--line); } .files .sec { border-top: 1px solid var(--line); padding-bottom: 4px; } .files .sec > summary { cursor: pointer; padding: 12px 0; font-weight: 650; } .files .sec > summary span { margin-left: 10px; color: var(--dim); font-weight: 400; font-size: 13px; } .plain { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
+
+/* What a model was made with. */
+.made section { margin-top: 10px; } .made h4 { margin: 0 0 4px; font-size: 13px; }
+.made section dl { margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 3px 26px; font-size: 13px; } .made section dl div { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); padding: 3px 0; } .made section dt { color: var(--dim); } .made section dd { margin: 0; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.made { margin-top: 16px; border-top: 1px solid var(--line); } .made h3 { margin: 12px 0 0; font-size: 14px; }
+@media (min-width: 901px) {   /* the model gets 70 %, its details 30 % and scroll; the handle between them moves that */
+  .about { max-height: 30%; overflow: auto; } .studio:not(.images) .about { flex: 0 1 var(--low, 30%); min-height: 0; max-height: none; border-top: 0; }
+}
+.grip.low { flex: none; height: 11px; cursor: row-resize; } .grip.low::after { inset: 4px calc(50% - 26px); background: var(--dim); } .grip.low:hover::after, .grip.low.on::after, .grip.low:focus-visible::after { inset: 4px 0; }
+.grip.low:has(+ .about:empty), .images .grip.low { display: none; }
+@media (max-width: 900px) { .grip.low { display: none; } }
+.gauge input { width: 100%; margin: 4px 0; accent-color: var(--ember); } .gauge div { display: flex; justify-content: space-between; font-size: 13px; color: var(--dim); } .gauge b { color: var(--text); font-weight: 600; }
+.field.main { margin-top: 4px; } .field.main label { font-size: 14px; font-weight: 650; color: var(--text); }
+/* The page for cutting an STL. */
+.bring { display: none; } .cutting .bring { display: block; } .cutting .create .fields > :not(.bring), .cutting .create .send, .cutting .filters { display: none !important; }
+.bring .drop { min-height: 200px; } .bring .drop.small { min-height: 84px; } .bring > .field { margin-top: 18px; } .bring h3 { margin: 0 0 8px; font-size: 16px; overflow-wrap: anywhere; } .bring .cut h3 { font-size: 14px; } .bring input[type=number] { width: 100%; } .bring .go { width: 100%; padding: 11px; font-size: 15px; margin: 10px 0 18px; } .bring .err:empty { display: none; }
+.doing { margin-top: 14px; } .doing[hidden] { display: none; } .doing > div:first-child { display: flex; justify-content: space-between; margin-bottom: 7px; font-weight: 600; font-variant-numeric: tabular-nums; } .doing .heat.idle i { display: block; width: 35%; animation: slide 1.1s infinite ease-in-out alternate; }
+dialog [inert] { opacity: .45; } dialog .end[hidden] { display: none; }
+/* The simple way: a picture, a statue, an answer. */
+.task.check .pic img { opacity: 1; } .task.check .card { border-color: var(--ember); }
+.nopic { margin: 9px 0 16px; } .nopic a { color: var(--ember); } .fields .field.main { margin-bottom: 18px; }
+.send .link { display: block; margin: 9px auto 0; } .send .link[hidden] { display: none; }
+.statue { display: flex; gap: 16px; align-items: flex-start; } .statue > div { flex: 1; min-width: 0; } .statue figure { margin: 0; flex: 0 0 84px; text-align: center; font-size: 12px; color: var(--dim); } .statue figure img { display: block; width: 84px; height: 110px; object-fit: cover; border-radius: 9px; margin-bottom: 4px; }
+.statue p { margin: 4px 0 11px; } .statue .answer { display: flex; gap: 9px; flex-wrap: wrap; margin-bottom: 10px; } .statue .answer button { padding: 10px 18px; font-size: 15px; } .statue input { width: 100%; background: var(--field); color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; font: inherit; }
+@media (max-width: 900px) { .statue .answer .go { flex: 1 1 100%; } .statue .answer button { flex: 1; } }

@@ -12,6 +12,9 @@
 
 namespace mk {
 
+// The settings of one request, as they are kept with its model.
+Json printValues(const Values& v);
+
 class Library {
 public:
     explicit Library(Settings& s) : settings_(s) {}
@@ -29,11 +32,15 @@ public:
     std::string part(const std::string& id, int n);              // the STL of piece n, 0 the pins, -1 all in place; "" when missing
     bool partsZip(const std::string& id, std::string& zip);
     bool resize(const std::string& id, const Values& v, std::string& err);  // same shape, new print settings
+    // The same change as a new model, which is as made by itself: its sharpness starts at 0 again. The first one stays.
+    std::string copy(const std::string& id, const Values& v, const std::string& title, std::string& err);
     std::string import(const std::string& name, const std::string& data, std::string& err);
     bool rename(const std::string& id, const std::string& title, std::string& err);
     bool remove(const std::string& id, std::string& err);  // to .trash
 
 private:
+    // The shape of a model with its print settings changed: v is every value, m the placed shape.
+    bool shape(const std::string& id, const Json& j, const Values& changes, Values& v, Mesh& m, std::string& err);
     void picture(const std::string& id, const Mesh& m, const Values& v);
     std::string meta(const std::string& id, const std::string& ext) const { return dir() + "/.meshkiln/" + id + ext; }
     bool has(const std::string& id) const;

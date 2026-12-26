@@ -44,7 +44,8 @@ mesh, so the two are separate files with the same outline.
 
 ## Other AI models
 
-`shape.model` picks the networks per request. `src/Weights.cpp` lists their files once; `modelFault`
+`shape.model` picks the networks per request; the page calls them Everyday (`trellis`), Look-alike
+(`pixal3d`) and Sharpest (`direct3d`). `src/Weights.cpp` lists their files once; `modelFault`
 refuses a request whose files are missing or that asks for what the model cannot do. The files lie in
 `models-extra` and are hard links in every `models-TYPE`, because the engine reads one folder.
 
@@ -73,6 +74,10 @@ that a setting was saved. The steps on the panel come from what the program repo
 
 ## The subject first
 
+On the Create page a picture is first drawn again as a grey statue (`Draw::add` with `statue`, the fixed words in
+`Draw::statueWords`). It waits in `work/pictures/ID/` until the person says it is good; `POST /api/jobs` with `statue=ID`
+then uses it as the front picture.
+
 Before the engine runs, `meshkiln-finish --subject` (`engine/subject.h`) cuts the main subject out of every picture with the
 engine's own BiRefNet: also from pictures that arrive partly clear, where the engine would skip that step. With
 "Only the main subject" on, the largest thing stays and what lies more than 3 % of the picture away from it goes.
@@ -80,6 +85,10 @@ The result is `NAME.cut.png` beside the picture; the page shows it as the reques
 own way decides (after `settleAlpha`).
 
 ## Pieces
+
+An STL that was added is cut from a sound copy, `sound.stl` in the request's folder, when it needs one: holes are closed by
+`meshkiln-finish`, more than a million triangles are reduced, a text STL is written as binary. The added file stays as it is. When
+it is sized again, the file as it came is kept as `.meshkiln/NAME.came.stl`, and every later change starts from that.
 
 `splitter/` is a program of its own (C++17, with Manifold for the cutting). `Queue::cut` runs it on the finished
 STL, after the model is in the library, so a failure never costs the model.
