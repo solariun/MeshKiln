@@ -72,6 +72,8 @@ or base", which needs no new run.
 
 A photo or a flat drawing is drawn as a grey statue first, which makes a much better model. Look at the face, the
 hands and the number of legs before you say "Looks good"; "Try again" draws it anew, with what you want changed.
+A statue that was already made 3D keeps "Make it 3D again", and "Use for new 3D" puts it on the Create page as the
+picture for a new model, so that other sides, a base or other settings can be chosen first.
 
 **Other sides** draws what your picture does not show: only the back, or right, back and left. You see them all before the
 3D starts. They are made up, and each one takes as long as the front. With two people close together choose Back.

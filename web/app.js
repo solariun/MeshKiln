@@ -449,7 +449,9 @@
     fetch(`/api/pictures/${i.id}/from`, { headers: headers() }).then(async r => { if (r.ok) was.src = URL.createObjectURL(await r.blob()); else was.hidden = true; }).catch(() => { was.hidden = true; });
     let busy = false;
     const once = (b, f) => tell(async () => { if (busy) return; busy = b.disabled = true; try { await f(); } finally { busy = b.disabled = false; } });
-    const good = h("button", { type: "button", class: "go" }, i.used ? "Make it 3D again" : "Looks good, make it 3D"), more = h("button", { type: "button" }, "Try again");
+    const good = h("button", { type: "button", class: "go" }, i.used ? "Make it 3D again" : "Looks good, make it 3D"), more = h("button", { type: "button" }, "Try again"), fresh = h("button", { type: "button" }, "Use for new 3D");
+    // Nothing starts: the statue becomes the picture on the Create page, where other settings can be chosen first.
+    fresh.onclick = once(fresh, async () => { const f = await artFile(i); if (images()) location.hash = "create"; await setPic("front", f); $("pics").scrollIntoView({ block: "center" }); toast("It is the picture for the next 3D model. Choose its settings, then make it."); });
     good.onclick = once(good, async () => {
       const f = new FormData();
       f.append("statue", i.id); f.append("by", $("by").value); wishes(f, !!i.sides);
@@ -457,7 +459,7 @@
     });
     more.onclick = once(more, async () => { const j = await api("POST", `/pictures/${i.id}/again`, { prompt: wish.value }); await pollArt(); choose("pic:" + j.id); });
     wish.onkeydown = e => { if (e.key === "Enter") more.click(); };
-    $("about").replaceChildren(h("div", { class: "statue" }, h("figure", {}, was, h("figcaption", {}, "Your picture")), h("div", {}, h("h2", {}, i.used ? t.title : "Does it look good?"), h("p", { class: "sub" }, i.used ? "The grey statue of this picture." : i.sides ? "The 3D model will look like this, seen from " + (i.sides === "front,back" ? "the front and back" : "all sides") + ". Check that every view shows the same figure." + (i.turn !== "off" ? " What your picture does not show is made up." : "") : "The 3D model will look like this statue. Check the face, the hands, and that nothing is missing."), h("div", { class: "answer" }, good, more), wish)),
+    $("about").replaceChildren(h("div", { class: "statue" }, h("figure", {}, was, h("figcaption", {}, "Your picture")), h("div", {}, h("h2", {}, i.used ? t.title : "Does it look good?"), h("p", { class: "sub" }, i.used ? "The grey statue of this picture." : i.sides ? "The 3D model will look like this, seen from " + (i.sides === "front,back" ? "the front and back" : "all sides") + ". Check that every view shows the same figure." + (i.turn !== "off" ? " What your picture does not show is made up." : "") : "The 3D model will look like this statue. Check the face, the hands, and that nothing is missing."), h("div", { class: "answer" }, good, more, i.used ? fresh : ""), wish)),
       h("div", { class: "under" }, h("button", { type: "button", class: "link", onclick: () => h("a", { href: t.png, download: (t.title.slice(0, 40).trim() || "statue") + ".png" }).click() }, "Download"), h("button", { type: "button", class: "link", onclick: halt(t, true) }, "Delete"), h("span", { class: "sub" }, `${i.model}, ${span(i.finished - i.started)}`)), i.used ? "" : will(i));
   }
   // While it is being made: what it is made with, and what can be done with it later, not to be pressed yet.
