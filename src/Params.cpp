@@ -29,6 +29,16 @@ inix::Schema build() {
         .effect("The 3D model is made straight from your picture.", "Your picture is drawn as a grey statue first, and you say if it looks good.")
         .help("Photos and drawings carry color and lines that a model cannot have. As a statue the form is clear, and you see it before the long wait. Skipped with several pictures.")
         .tag("generate");
+    s.choice("image.turn", "off").label("Other sides").group("Statue")
+        .option("off", "None", "The 3D step makes up the back by itself.")
+        .option("back", "Back", "The back is drawn too. A cleaner back for twice the drawing time.")
+        .option("all", "All sides", "Right, back and left are drawn too. Four times the drawing time.")
+        .help("Draws the sides your picture does not show, and uses them for the 3D model. They are made up; you check them before the long wait. With two people close together, Back is safer: their sides often come out wrong. Only for Everyday.")
+        .when("image.statue=on").when("shape.model=trellis").tag("generate");
+    s.toggle("image.base", false).label("Stand on a base").group("Statue")
+        .effect("The statue stands by itself.", "A flat round base is drawn under the statue.")
+        .help("A base holds separate feet together and keeps a figure from tipping over. It is part of the statue; for a plate of exact size see Plate under the model.")
+        .when("image.statue=on").tag("generate");
     s.choice("image.background", "auto").label("Background removal").group("Cut-out")
         .option("auto", "Automatic", "The neural cut-out, whatever the picture is like.", "M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z")
         .option("birefnet", "Neural cut-out", "A network finds the subject. Works on busy backgrounds.", "M4 4h4M4 4v4M20 4h-4M20 4v4M4 20h4M4 20v-4M20 20h-4M20 20v-4M12 7a2.500 2.500 0 1 0 .01 0M8 17a4 4 0 0 1 8 0")
@@ -51,7 +61,7 @@ inix::Schema build() {
         .option("shape,tex", "Surface only")
         .option("ss,shape", "Shape only")
         .option("ss", "Rough form only")
-        .help("Which steps use all the views; the others use the front one. Surface only: the pose comes from the front, so a back drawn in another pose cannot add an arm or a leg.")
+        .help("Which steps use all the views; the others use the front one. Surface only: the pose comes from the front, so a back drawn in another pose adds an arm or a leg less often. Not never: look at the views first.")
         .tag("generate").advanced();
 
     s.choice("shape.model", "trellis").label("Made by").group("Model")

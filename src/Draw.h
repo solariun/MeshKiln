@@ -15,7 +15,8 @@ public:
     // `from`: pictures to start from, 0 to 4. shape: portrait, square or landscape.
     std::string add(const std::string& prompt, const std::string& owner, const std::string& shape, long long seed,
                     const std::vector<Picture>& from, std::string& err, bool statue = false, const std::string& name = "",
-                    const std::string& sides = "", int cols = 0);
+                    const std::string& sides = "", int cols = 0, const std::string& turn = "off", bool base = false);
+    // turn: "back" or "all", the other sides that are drawn from the one picture. base: with a flat round base under it.
     // A statue of several views: the picture is a sheet of equal cells, read like a page, `cols` in a row. sides: "front,right,back,left".
     // The finished sheet cut along its cells, each called by its side; empty when the statue has one view.
     std::vector<Picture> views(const std::string& id, const std::string& owner, std::string& err) const;
@@ -24,7 +25,9 @@ public:
     std::string start(const std::string& id, const std::string& owner) const;    // the picture it started from, for its owner only
     std::string statue(const std::string& id, const std::string& owner, std::string& name) const;   // a finished one of theirs: its PNG, or empty
     void approved(const std::string& id);
-    static std::string statueWords(const std::string& more, const std::string& sides = "", int cols = 0);   // what is asked for a grey statue of the picture
+    void how(const std::string& id, std::string& turn, bool& base) const;   // what was asked for a statue
+    static std::string statueWords(const std::string& more, const std::string& sides = "", int cols = 0, bool base = false);   // what is asked for a grey statue of the picture
+    static std::string turnWords(const std::string& side, const std::string& more, bool base);   // and for another side of it: right, back or left
     // {now, model, state: {...}, models: [...], items: [...]}; the items are those of `owner` only.
     Json list(const std::string& owner);
     Json line(const std::string& owner);   // everybody's pictures being drawn or waiting, in order; name and id for the owner only
@@ -50,8 +53,8 @@ private:
         int cols, fell;   // fell: how often the server died while drawing it
         long long seed, created, started, finished;
         double progress;
-        bool cancel, forget, statue, used;   // used: its 3D model was asked for, or another one was drawn instead
-        Item() : cols(0), fell(0), seed(0), created(0), started(0), finished(0), progress(0), cancel(false), forget(false), statue(false), used(false) {}
+        bool cancel, forget, statue, used, turn, base;   // used: its 3D model was asked for, or another one was drawn instead
+        Item() : cols(0), fell(0), seed(0), created(0), started(0), finished(0), progress(0), cancel(false), forget(false), statue(false), used(false), turn(false), base(false) {}
     };
     typedef std::list<Item> Items;
     void load();
@@ -67,7 +70,9 @@ private:
     std::string run(const std::vector<std::string>& argv, const std::string& log, const std::function<bool()>& halted,
                     const std::function<void(int, double)>& tell) const;   // the fault in words, or empty
     void prune();
-    double takes(const Item& i) const;   // seconds, 0 when unknown
+    double takes(const Item& i) const;
+    static std::string turned(const Item& i) { return !i.turn ? "off" : i.sides == "front,back" ? "back" : "all"; }
+    double takes(const std::string& model, bool sheet, int turned) const;   // seconds, 0 when unknown
     std::string dirOf(const std::string& id) const { return work_ + "/" + id; }
 
     Settings& settings_;

@@ -70,6 +70,10 @@ or base", which needs no new run.
 
 A photo or a flat drawing is drawn as a grey statue first, which makes a much better model. Look at the face, the
 hands and the number of legs before you say "Looks good"; "Try again" draws it anew, with what you want changed.
+
+**Other sides** draws what your picture does not show: only the back, or right, back and left. You see them all before the
+3D starts. They are made up, and each one takes as long as the front. With two people close together choose Back.
+**Stand on a base** puts a flat round base under the statue.
 "Skip the statue" uses the picture as it is, for example when it already shows a statue.
 
 One picture may hold several views of the same thing, side by side: front, side, back. The page finds them, names them
@@ -126,7 +130,7 @@ There is no encryption and there are no accounts. Keep it on a network you trust
 | `make painter` | the program that draws pictures; `PAINTER_FLAGS=-DSD_VULKAN=ON` or `-DSD_CUDA=ON` on Linux |
 | `make splitter` | the program that cuts a model into pieces |
 | `make models WEIGHTS=q8` | weights; `q4` is smaller, `f16` larger; see Advanced on the AI models page |
-| `make test` | 316 checks, with a stand-in engine |
+| `make test` | 334 checks, with a stand-in engine |
 
 Submodules update by themselves; `UPDATE=0` leaves them alone.
 

@@ -306,9 +306,44 @@ int main() {
         const std::string st2 = idOf(ann.ask("POST", "/api/pictures/" + st + "/again", "{\"prompt\":\"without the hat\"}"));
         CHECK(st2 != st && item(st).get("used").asBool() && item(st2).get("name").asString() == "Rex" && item(st2).get("seed").asNumber() != item(st).get("seed").asNumber());
         CHECK(waitFor([&]() { return item(st2).get("state").asString() == "done"; }) && readFile(d + "/work/pictures/" + st2 + "/log.txt", log) && log.find("Change this: without the hat") != std::string::npos);
+        {   // a statue full of colors is the rubbish of a chip that hung: drawn once more, then given up
+            std::vector<unsigned char> loud(64 * 64 * 4, 255);
+            for (size_t i = 0; i < loud.size(); i += 4) loud[i] = loud[i + 1] = 0;
+            CHECK(pictureWritePng((d + "/loud.png").c_str(), 64, 64, loud.data()));
+            setenv("MESHKILN_FAKE_LOUD", (d + "/loud.png").c_str(), 1);
+            const std::string once = idOf(form(ann, "/api/pictures", {{"statue", "on"}, {"prompt", "hang once"}, {"picture", pic}})), always = idOf(form(ann, "/api/pictures", {{"statue", "on"}, {"prompt", "hang always"}, {"picture", pic}}));
+            CHECK(waitFor([&]() { return item(always).get("state").asString() == "failed"; }) && item(always).get("error").asString().find("broken twice") != std::string::npos);
+            CHECK(item(once).get("state").asString() == "done" && exists(d + "/work/pictures/" + once + "/out.png.hung"));
+            CHECK(ann.ask("DELETE", "/api/pictures/" + once).status == 200 && ann.ask("DELETE", "/api/pictures/" + always).status == 200);
+        }
         const std::string rex = idOf(form(ann, "/api/jobs", {{"statue", st2}, {"image.statue", "off"}}));
         CHECK(!rex.empty() && item(st2).get("used").asBool() && ann.ask("DELETE", "/api/jobs/" + rex + "?forget").status == 200);
         CHECK(ann.ask("DELETE", "/api/pictures/" + st).status == 200 && ann.ask("DELETE", "/api/pictures/" + st2).status == 200);
+        {   // one picture drawn from all four sides, on a base; another try keeps both, and the 3D model gets four views
+            const std::string all = idOf(form(ann, "/api/pictures", {{"statue", "on"}, {"picture", pic}, {"turn", "all"}, {"base", "on"}}));
+            CHECK(item(all).get("turn").asString() == "all" && item(all).get("base").asBool() && item(all).get("sides").asString() == "front,right,back,left");
+            CHECK(waitFor([&]() { return item(all).get("state").asString() == "done"; }) && readFile(d + "/work/pictures/" + all + "/log.txt", log));
+            CHECK(log.find("to the left. What looked") != std::string::npos && log.find("low flat round base") != std::string::npos && log.find("-W 1024 -H 1024") != std::string::npos && readFile(d + "/work/pictures/times.json", times) && times.find("turbo-turn") != std::string::npos);
+            {   // every side is a picture of its own; what is shown holds all four
+                int w1 = 0, h1 = 0, w2 = 0, h2 = 0;
+                std::string one, sheet;
+                CHECK(exists(d + "/work/pictures/" + all + "/one-back.png") && readFile(d + "/work/pictures/" + all + "/one-right.png", one) && readFile(d + "/work/pictures/" + all + "/out.png", sheet));
+                CHECK(pictureSize((const unsigned char*)one.data(), (int)one.size(), w1, h1) && pictureSize((const unsigned char*)sheet.data(), (int)sheet.size(), w2, h2) && w2 == 2 * w1 && h2 == 2 * h1);
+            }
+            const std::string next = idOf(ann.ask("POST", "/api/pictures/" + all + "/again", "{}")), job = idOf(form(ann, "/api/jobs", {{"statue", all}, {"image.base", "off"}}));
+            CHECK(item(next).get("turn").asString() == "all" && item(next).get("base").asBool() && item(next).get("sides").asString() == "front,right,back,left");
+            const Json made = ann.get("/api/jobs/" + job);
+            {   // only the back beside the front, and a wrong word is refused
+                const std::string two = idOf(form(ann, "/api/pictures", {{"statue", "on"}, {"picture", pic}, {"turn", "back"}}));
+                CHECK(!two.empty() && waitFor([&]() { return item(two).get("state").asString() == "done"; }));
+                CHECK(item(two).get("turn").asString() == "back" && item(two).get("sides").asString() == "front,back" && exists(d + "/work/pictures/" + two + "/one-back.png") && !exists(d + "/work/pictures/" + two + "/one-left.png"));
+                CHECK(form(ann, "/api/pictures", {{"statue", "on"}, {"picture", pic}, {"turn", "up"}}).status == 422 && ann.ask("DELETE", "/api/pictures/" + two).status == 200);
+            }
+            CHECK(made.get("views").asNumber() == 4 && made.get("params").get("image.turn").asString() == "all" && made.get("params").get("image.base").asString() == "on" && made.get("params").get("image.stages").asString() == "shape,tex");
+            const std::string plain = idOf(form(ann, "/api/pictures", {{"statue", "on"}, {"picture", pic}, {"base", "on"}}));
+            CHECK(item(plain).get("sides").asString().empty() && waitFor([&]() { return item(plain).get("state").asString() == "done"; }) && readFile(d + "/work/pictures/" + plain + "/log.txt", log) && log.find("wider than the feet.") != std::string::npos && log.find("same camera") != std::string::npos);
+            for (const std::string& x : {all, next, plain}) CHECK(ann.ask("DELETE", "/api/pictures/" + x).status == 200);
+        }
         // A sheet of several views: drawn as one statue, then cut along its cells; the front gives the pose. Other models get the front.
         CHECK(form(ann, "/api/pictures", {{"statue", "on"}, {"picture", pic}, {"sides", "back,front"}, {"cols", "2"}}).status == 422 && form(ann, "/api/pictures", {{"statue", "on"}, {"picture", pic}, {"sides", "front,back,back"}, {"cols", "3"}}).status == 422);
         CHECK(form(ann, "/api/pictures", {{"statue", "on"}, {"picture", pic}, {"sides", "front,back"}}).status == 422 && form(ann, "/api/pictures", {{"prompt", "a cat"}, {"picture", pic}, {"sides", "front,back"}, {"cols", "2"}}).status == 422);
@@ -330,7 +365,7 @@ int main() {
         }
         // Several views take longer, and are timed apart from one; a number of views not measured yet counts each in full.
         CHECK(waitFor([&]() { return ann.get("/api/jobs/" + many).get("state").asString() == "done"; }) && readFile(d + "/work/times.json", times) && times.find("\"512-3v\"") != std::string::npos);
-        { const Json t = ann.get("/api/jobs").get("times"); CHECK(t.get("512-3v").asNumber() > 0 && std::fabs(t.get("512-4v").asNumber() - 4 * t.get("512").asNumber()) < 1e-3); }
+        { const Json t = ann.get("/api/jobs").get("times"); CHECK(t.get("512-3v").asNumber() > 0 && std::fabs(t.get("512-color-4v").asNumber() - 4 * t.get("512-color").asNumber()) < 1e-3); }
         const std::string sh2 = idOf(ann.ask("POST", "/api/pictures/" + sh + "/again", "{}"));
         CHECK(ann.ask("GET", "/api/pictures/" + sh2 + "/from").file.find("original.png") != std::string::npos);
         {   // the line tells everybody what is being drawn, and only its owner whose it is

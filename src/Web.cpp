@@ -168,6 +168,11 @@ Response Web::jobs(const Request& r) {
             else if (parts[i].name.find('.') != std::string::npos) v[parts[i].name] = parts[i].data;
         }
         v["image.statue"] = statue.empty() ? "off" : "on";   // kept with the model: what was done, not what was meant
+        std::string turned = "off";
+        bool based = false;
+        if (!statue.empty()) draw_.how(statue, turned, based);
+        v["image.turn"] = turned;
+        v["image.base"] = based ? "on" : "off";
         if (!statue.empty()) v["texture.enabled"] = "off";   // grey clay has no colors to find
         name = cleanText(name, 80);
         const std::vector<std::string> faults = engineFaults(settings_.all());
@@ -232,7 +237,8 @@ Response Web::pictures(const Request& r) {
         std::vector<Picture> from;
         std::string prompt, shape, name, sides;
         int cols = 0;
-        bool statue = false;
+        bool statue = false, base = false;
+        std::string turn = "off";
         double wide = 0;
         long long seed = 0;
         const size_t limit = (size_t)settings_.integer("server.upload_mb") << 20;
@@ -241,6 +247,8 @@ Response Web::pictures(const Request& r) {
             else if (parts[i].name == "shape") shape = parts[i].data;
             else if (parts[i].name == "name") name = parts[i].data;
             else if (parts[i].name == "statue") statue = parts[i].data == "on";
+            else if (parts[i].name == "turn") turn = parts[i].data;
+            else if (parts[i].name == "base") base = parts[i].data == "on";
             else if (parts[i].name == "sides") sides = parts[i].data;
             else if (parts[i].name == "cols") cols = std::atoi(parts[i].data.c_str());
             else if (parts[i].name == "seed") seed = std::atoll(parts[i].data.c_str());
@@ -258,7 +266,7 @@ Response Web::pictures(const Request& r) {
         }
         if (shape.empty()) shape = !statue || wide < 0.85 ? "portrait" : wide > 1.18 ? "landscape" : "square";   // a statue is as wide as its picture
         if (seed < 0 || seed > 2147483647LL) return Response::error(422, "The seed is a number from 0 to 2147483647.");
-        id = draw_.add(prompt, owner, shape, seed, from, err, statue, name, sides, cols);
+        id = draw_.add(prompt, owner, shape, seed, from, err, statue, name, sides, cols, turn, base);
         Json j = Json::object();
         return id.empty() ? Response::error(422, err) : Response::json(j.set("id", id), 202);
     }

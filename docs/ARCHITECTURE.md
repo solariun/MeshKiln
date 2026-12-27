@@ -67,6 +67,8 @@ A picture and a 3D model never use the graphics chip together: `Queue::takeChip`
 being made are done and keeps new ones from starting until `freeChip`. So a picture waits for one model at
 most, not for the whole line.
 
+A chip that hung leaves rubbish and still reports success, so a statue with colors in it is drawn again once, with the program started anew.
+
 `src/Keeper.cpp` keeps the model in memory: it starts `sd-server` as a child, on a socket file in
 `work/pictures/` instead of a port, and asks it for each picture. It is stopped before a 3D model is made
 (`Queue::clearing`) and started again with a tiny picture when nothing has wanted the chip for five seconds. If it
@@ -85,6 +87,10 @@ sheet of equal cells with `sides` and `cols`. `Draw::statueWords` then asks for 
 drawn sheet along the cells into front, right, back and left for the engine. What the person sent is kept beside it as
 `original.png` or `.jpg`, only to be shown. `Draw::load` counts how often the server died while drawing an item (`fell`) and
 gives up at two.
+
+With `turn` the other sides are drawn from the one picture (spec.md, D41): the front first, then each side from that front
+with `Draw::turnWords`, all kept as `one-SIDE.png`. `join` puts them on one sheet, which goes the same way as a sheet the
+person sent.
 
 Before the engine runs, `meshkiln-finish --subject` (`engine/subject.h`) cuts the main subject out of every picture with the
 engine's own BiRefNet: also from pictures that arrive partly clear, where the engine would skip that step. With

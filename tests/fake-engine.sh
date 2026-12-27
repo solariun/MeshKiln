@@ -36,6 +36,8 @@ case "$1" in
     echo "[INFO ] sampling started: method=euler, steps=$steps"
     echo "  |####| 5/10 - 2.00GB/s"
     i=1; while [ $i -le "$steps" ]; do echo "  |===>  | $i/$steps - 1.00s/it"; sleep "$s"; i=$((i+1)); done
+    # A chip that hung leaves colors where a grey statue should be: once, or every time.
+    case "${prompt:-}" in *"hang once"*) [ -e "$out.hung" ] || { : > "$out.hung"; cp "$MESHKILN_FAKE_LOUD" "$out"; exit 0; } ;; *"hang always"*) cp "$MESHKILN_FAKE_LOUD" "$out"; exit 0 ;; esac
     cp "$MESHKILN_FAKE_PNG" "$out" ;;
   *) echo "[finish 1/4]"; cp "$MESHKILN_FAKE_GLB" "$2" ;;
 esac
