@@ -63,7 +63,7 @@ std::string reason(const std::string& log) {
 }
 }  // namespace
 
-Queue::Queue(Settings& s, Library& l) : settings_(s), library_(l), work_(root()), guests_(0), guest_(false), stopping_(false) {}
+Queue::Queue(Settings& s, Library& l) : settings_(s), library_(l), work_(root()), guests_(0), in_(0), alone_(false), stopping_(false) {}
 Queue::~Queue() { stop(); }
 
 void Queue::start() {
@@ -188,6 +188,12 @@ int Queue::running() const {
     return n;
 }
 
+int Queue::chip() const {
+    int n = 0;
+    for (Jobs::const_iterator i = jobs_.begin(); i != jobs_.end(); ++i) if (i->state == "running" && !i->tail) ++n;
+    return n;
+}
+
 // times.json: "512" is a run alone, "512@2" one that shared the machine with another.
 // Without a measurement for n, models side by side are taken to share the speed evenly.
 double Queue::per12(const std::string& kind, int n) const {
@@ -229,7 +235,7 @@ Json Queue::view(const Job& j, const std::string& owner) const {
     o.set("id", j.id).set("name", j.name).set("by", j.by).set("mine", !owner.empty() && j.owner == owner).set("state", j.state);
     o.set("created", j.created).set("started", j.started).set("finished", j.finished).set("stage", j.stage).set("progress", j.progress);
     o.set("error", j.error).set("model", j.model).set("views", j.pictures.size());
-    o.set("of", j.of).set("cut", cuts(j.v) ? text(j.v, "parts.cut") : "");
+    o.set("of", j.of).set("cut", cuts(j.v) ? text(j.v, "parts.cut") : "").set("tail", j.tail);
     o.set("detail", text(j.v, "shape.resolution")).set("ai", text(j.v, "shape.model")).set("steps", real(j.v, "shape.steps")).set("color", on(j.v, "texture.enabled"));
     return o;
 }
@@ -249,7 +255,7 @@ Json Queue::list(const std::string& owner) {
     const long long t = now();
     Json out = Json::object(), run = Json::array(), waiting = Json::array(), recent = Json::array(), times = Json::object();
     const std::vector<Jobs::iterator> w = line();
-    const int limit = integer(settings_.all(), "queue.concurrent"), active = running();
+    const int limit = integer(settings_.all(), "queue.concurrent"), active = chip();
     const int n = std::max(1, std::max(active, std::min(limit, active + (int)w.size())));   // how many will share the machine
     std::vector<double> free;   // seconds until each place is free
     bool known = true;
@@ -263,7 +269,8 @@ Json Queue::list(const std::string& owner) {
             left = left < 0 ? byRun : left * (1 - i->progress) + byRun * i->progress;
         }
         o.set("elapsed", spent);
-        if (left >= 0) { o.set("left", left); free.push_back(left); } else known = false;
+        // One that is only being finished holds no place: the next has started, or may.
+        if (left >= 0) { o.set("left", left); if (!i->tail) free.push_back(left); } else if (!i->tail) known = false;
         run.push(o);
     }
     std::sort(free.begin(), free.end());
@@ -367,19 +374,19 @@ void Queue::progress(const std::string& id, double p, const std::string& stage) 
     }
 }
 
-bool Queue::takeChip(const std::function<bool()>& giveUp) {
+bool Queue::takeChip(const std::function<bool()>& giveUp, bool shared) {
     { std::lock_guard<std::mutex> lock(m_); ++guests_; }
     for (;;) {
         const bool enough = giveUp();   // not with the lock: it may ask for one of its own
         std::unique_lock<std::mutex> lock(m_);
         if (enough || stopping_) { --guests_; cv_.notify_all(); return false; }
-        if (!guest_ && !running()) { guest_ = true; return true; }
+        if (!chip() && (shared ? !alone_ : in_ == 0)) { ++in_; alone_ = !shared; return true; }
         cv_.wait_for(lock, std::chrono::milliseconds(200));
     }
 }
 
 void Queue::freeChip() {
-    { std::lock_guard<std::mutex> lock(m_); guest_ = false; --guests_; }
+    { std::lock_guard<std::mutex> lock(m_); --in_; alone_ = false; --guests_; }
     cv_.notify_all();
 }
 
@@ -387,10 +394,10 @@ bool Queue::wanted() { std::lock_guard<std::mutex> lock(m_); return !line().empt
 
 bool Queue::idle() {
     std::lock_guard<std::mutex> lock(m_);
-    return !running() && !guests_ && (line().empty() || settings_.on("queue.paused"));
+    return !chip() && !guests_ && (line().empty() || settings_.on("queue.paused"));
 }
 
-int Queue::busy() { std::lock_guard<std::mutex> lock(m_); return running(); }
+int Queue::busy() { std::lock_guard<std::mutex> lock(m_); return chip(); }
 
 void Queue::loop() {
     for (;;) {
@@ -399,14 +406,14 @@ void Queue::loop() {
             std::unique_lock<std::mutex> lock(m_);
             while (!stopping_) {
                 const std::vector<Jobs::iterator> w = line();
-                if (!w.empty() && !guests_ && !settings_.on("queue.paused") && running() < settings_.integer("queue.concurrent")) {
+                if (!w.empty() && !guests_ && !settings_.on("queue.paused") && chip() < settings_.integer("queue.concurrent")) {
                     Job& j = *w[0];
                     id = j.id;
                     j.state = "running"; j.started = now(); j.progress = 0; j.stage = "Starting";
                     lastOwner_ = j.owner;
                     *j.cancel = false;
-                    const int n = running();
-                    for (Jobs::iterator i = jobs_.begin(); i != jobs_.end(); ++i) if (i->state == "running") i->together = i == w[0] ? n : std::max(i->together, n);
+                    const int n = chip();
+                    for (Jobs::iterator i = jobs_.begin(); i != jobs_.end(); ++i) if (i->state == "running" && !i->tail) i->together = i == w[0] ? n : std::max(i->together, n);
                     saveJob(j);
                     break;
                 }
@@ -424,6 +431,13 @@ std::vector<std::string> Queue::engineCommand(const Job& j, const std::string& d
         std::vector<std::string>& a;
         void operator()(const std::string& k, const std::string& v) { a.push_back(k); a.push_back(v); }
     } add = {a};
+    // Steps of its own for the rough form: the engine takes them from its surroundings (engine/speed.patch),
+    // and one built without the patch does as before.
+    const int rough = integer(j.v, "shape.rough_steps");
+    if (rough > 0 && rough < integer(j.v, "shape.steps")) a.push_back("MESHKILN_ROUGH_STEPS=" + num(rough));
+    // Four views in turns: front and back, then the sides, which is the order they are kept in.
+    if (j.pictures.size() == 4 && on(j.v, "image.turns")) a.push_back("MESHKILN_VIEW_TURNS=1");
+    if (!a.empty()) a.insert(a.begin(), "/usr/bin/env");
     a.push_back(text(s, "engine.program"));
     for (size_t i = 0; i < j.pictures.size(); ++i) {
         std::string f = dir + "/" + j.pictures[i].second;
@@ -652,8 +666,14 @@ void Queue::run(const std::string& id) {
             if (r.code != 0 || r.signal) for (size_t i = 0; i < j.pictures.size(); ++i) std::remove((dir + "/" + j.pictures[i].second + ".cut.png").c_str());
         }
         r = runProcess(engineCommand(j, dir, s), integer(s, "engine.priority"), limit, halt, line);
-        if (r.code == 0 && !r.signal && !r.timedOut && !halt)
+        if (r.code == 0 && !r.signal && !r.timedOut && !halt) {
+            // The rest is the processor's work, so the chip can start on the next one. Not before pieces: they are painted on the chip.
+            if (!pieces && on(s, "queue.overlap")) {
+                { std::lock_guard<std::mutex> lock(m_); for (Jobs::iterator i = jobs_.begin(); i != jobs_.end(); ++i) if (i->id == id) i->tail = true; }
+                cv_.notify_all();
+            }
             r = runProcess(finishCommand(j, dir, s), integer(s, "engine.priority"), limit, halt, line);
+        }
     }
     if (lf) std::fclose(lf);
 
@@ -694,6 +714,7 @@ void Queue::run(const std::string& id) {
     watch.join();
     std::lock_guard<std::mutex> lock(m_);
     for (Jobs::iterator i = jobs_.begin(); i != jobs_.end(); ++i) if (i->id == id) {
+        i->tail = false;
         if (halted && stopping_ && !*j.cancel) { i->state = "waiting"; i->started = 0; saveJob(*i); break; }
         i->finished = now();
         i->model = model;

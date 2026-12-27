@@ -22,6 +22,7 @@ version and any weights that changed.
 | `--only q4` | download one type only, and no other AI models |
 | `--no-extras` | leave out Direct3D-V3 and Pixal3D, 23 GB |
 | `--no-pictures` | leave out drawing pictures from words: its program and four models, 42 GB |
+| `--full-pictures`, `--standard-pictures` | Qwen-Image and its Turbo at full precision too, 37 GB more, and turned on: cleaner faces, about 18 GB in memory instead of 12. By itself where the graphics chip has 48 GB or more; the second leaves it out there |
 | `--backend cuda`, `vulkan`, `cpu` | instead of what was found |
 | `--port 80`, `--this-computer` | another port; not open to the network. With 80 the address is just http://mesh.local/ |
 | `--no-service`, `--no-weights`, `--no-packages` | leave that part out |
@@ -38,9 +39,10 @@ version and any weights that changed.
    is missing; `--update` also replaces what was published anew.
    Direct3D-V3 (Detail 512, 1024 and 1536) and Pixal3D go to `models-extra`, 23 GB more, and are
    linked into each type's folder. The four picture models go to `models-image`, 42 GB, and their
-   program is built like the engine.
+   program is built like the engine. Where the graphics chip has 48 GB or more, Qwen-Image and its Turbo
+   are also stored at full precision, 37 GB more.
 4. Sets `[engine] models = models-f16` unless you chose a type before, and on a new installation
-   `[server] host = 0.0.0.0`, the threads of all processor cores but one, 8 steps if q4 was asked for, and four models at once where a built-in AMD chip may use 25 GB or more (two if Linux itself has less than 24 GB).
+   `[server] host = 0.0.0.0`, the threads of all processor cores but one, 8 steps if q4 was asked for, and four models at once where a built-in AMD chip may use 25 GB or more (two if Linux itself has less than 24 GB). Where the chip has 48 GB or more, pictures are drawn at full precision and the picture model stays in memory while 3D models are made (`[draw] precision = full`, `beside = on`); a choice made later on the page stays.
 5. Fills in `deploy/meshkiln.service`, starts it, and waits for the page to answer. For a port below
    1024, such as 80, the service gets that one right (`CAP_NET_BIND_SERVICE`); it never runs as root.
    Changing the port to such a number later? Run the installer with `--port`, not only the page.

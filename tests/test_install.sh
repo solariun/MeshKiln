@@ -82,9 +82,9 @@ run --yes --no-weights --no-service; ok "NVIDIA without the toolkit: Vulkan, and
 stub nvcc ''; run --yes --only q8 --no-service; ok "NVIDIA with the toolkit: CUDA for this very card, only q8" 'calls "GGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89" && [ "$(get engine.models)" = models-q8 ] && ! calls "main/q4/" && ! calls d3dv3'
 unset FAKE_NVIDIA; rm "$t/s/nvcc"; : > "$t/dri/renderD128"
 fresh; mkdir -p "$t/mod"; amd 64 58; run --yes --no-weights
-ok "a chip that may use enough already is left alone; four at once" '[ "$rc" -eq 0 ] && [ ! -e "$t/mod/meshkiln-gpu.conf" ] && ! calls update-initramfs && [ "$(get queue.concurrent)" = 4 ]'
+ok "a chip that may use enough already is left alone; four at once, and the picture model stays beside them" '[ "$rc" -eq 0 ] && [ ! -e "$t/mod/meshkiln-gpu.conf" ] && ! calls update-initramfs && [ "$(get queue.concurrent)" = 4 ] && [ "$(get draw.beside)" = on ]'
 fresh; amd 48 23; run --yes --no-weights
-ok "all memory but 5 GB for the graphics chip, after a restart" 'grep -qx "options ttm pages_limit=11272192" "$t/mod/meshkiln-gpu.conf" && calls update-initramfs && grep -q "RESTART THIS COMPUTER" "$t/out" && [ "$(get queue.concurrent)" = 4 ]'
+ok "all memory but 5 GB for the graphics chip, after a restart" 'grep -qx "options ttm pages_limit=11272192" "$t/mod/meshkiln-gpu.conf" && calls update-initramfs && grep -q "RESTART THIS COMPUTER" "$t/out" && [ "$(get queue.concurrent)" = 4 ] && [ "$(get draw.beside)" = off ]'
 ok "mesh.local is announced" 'grep -q "name.sh mesh\$" "$t/units/meshkiln-name.service" && calls "enable avahi-daemon meshkiln-name" && calls avahi-utils && grep -q "http://mesh.local:8080/" "$t/out"'
 ok "full speed, by a copy that is not in the service user's folder" 'cmp -s "$t/lib/power.sh" "$repo/deploy/power.sh" && grep -qx "ExecStart=/bin/sh $t/lib/power.sh $t/s/ryzenadj" "$t/units/meshkiln-power.service" && calls "enable --now meshkiln-power.timer"'
 (PATH="$t/s:$PATH" MESHKILN_SYS="$t/sys" MESHKILN_CPUINFO="$t/cpuinfo" sh "$repo/deploy/power.sh" "$t/s/ryzenadj")
@@ -95,6 +95,10 @@ run --yes --no-weights --no-name --no-power --together 2; ok "--no-name, --no-po
 run --uninstall; ok "--uninstall takes the GPU setting along" '[ "$rc" -eq 0 ] && [ ! -e "$t/mod/meshkiln-gpu.conf" ] && [ -z "$(ls "$t/units")" ]'
 fresh; amd 48 23; echo "ro ttm.pages_limit=6029312" > "$t/cmdline"; run --yes --no-weights; rm "$t/cmdline"
 ok "a limit in the kernel's start line is kept, and said" '[ "$rc" -eq 0 ] && [ ! -e "$t/mod/meshkiln-gpu.conf" ] && grep -q "23 GB of memory, set in the kernel" "$t/out"'
+fresh; amd 64 58; run --yes --no-extras --no-service; ok "from 48 GB the picture models also come at full precision, turned on" '[ "$rc" -eq 0 ] && calls "unsloth/Qwen-Image-2.1-GGUF/resolve/main/qwen-image-2.1-F16.gguf" && calls "Qwen-Image-2.1-Turbo-GGUF/resolve/main/qwen-image-2.1-turbo-F16.gguf" && calls "Qwen3VL-8B-Instruct-Q8_0.gguf" && [ "$(ls "$t/kiln/models-image" | wc -l)" -eq 13 ] && [ "$(get draw.precision)" = full ] && [ "$(get draw.beside)" = on ]'
+(cd "$t/kiln" && ./bin/meshkiln --set draw.precision=standard); run --yes --no-extras --no-service; ok "a later choice of precision stays" '[ "$(get draw.precision)" = standard ]'
+fresh; amd 64 58; run --yes --no-extras --no-service --standard-pictures; ok "--standard-pictures leaves them out" '[ "$rc" -eq 0 ] && ! calls "turbo-F16" && [ "$(ls "$t/kiln/models-image" | wc -l)" -eq 10 ] && [ "$(get draw.precision)" = standard ]'
+fresh; amd 48 23; run --yes --no-extras --no-service --full-pictures; ok "--full-pictures gets them on a smaller chip too" 'calls "turbo-F16" && [ "$(get draw.precision)" = full ] && [ "$(get draw.beside)" = off ]'
 fresh; amd 48 23; run --yes --no-weights --gpu-memory 30; ok "--gpu-memory wins" 'grep -qx "options ttm pages_limit=7864320" "$t/mod/meshkiln-gpu.conf"'
 fresh; rm "$t/mod/meshkiln-gpu.conf"; amd 16 7; run --yes --no-weights; ok "16 GB: 11 for the graphics chip, one at a time" 'grep -qx "options ttm pages_limit=2883584" "$t/mod/meshkiln-gpu.conf" && [ "$(get queue.concurrent)" = 1 ]'
 rm "$t/mod/meshkiln-gpu.conf"; fresh; amd 16 7; FAKE_CORES=1; export FAKE_CORES; run --yes --no-weights --gpu-memory 14; unset FAKE_CORES; ok "never fewer than one thread" '[ "$(get engine.threads)" = 1 ]'

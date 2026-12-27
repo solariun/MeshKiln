@@ -17,6 +17,7 @@
 namespace mk {
 
 namespace {
+const char* const kNoRoom = "There is no room for that many copies of the picture model.";
 long long now() { return (long long)std::time(NULL); }
 
 struct File { const char* option; const char* name; double bytes; };
@@ -48,12 +49,31 @@ const Painter* painter(const std::string& id) {
     return NULL;
 }
 std::string command(const Painter& p) { return std::string("sh tools/get-models.sh ") + p.get + " models-image"; }
+// Qwen-Image at full precision: its two large files as F16 instead of Q8, and Q8 instead of Q4. Twice the memory,
+// for a graphics chip that has it; there it is also the quicker one, since nothing is unpacked while it draws.
+struct Full { const char* id; const char* get; File files[2]; };
+const Full kFull[] = {
+    {"turbo", "qwen-turbo-full", {{"--diffusion-model", "qwen-image-2.1-turbo-F16.gguf", 14.23e9}, {"--llm", "Qwen3VL-8B-Instruct-Q8_0.gguf", 8.71e9}}},
+    {"qwen", "qwen-image-full", {{"--diffusion-model", "qwen-image-2.1-F16.gguf", 14.23e9}, {"--llm", "Qwen3VL-8B-Instruct-Q8_0.gguf", 8.71e9}}},
+};
+const Full* fullOf(const Painter& p) {
+    for (size_t i = 0; i < sizeof kFull / sizeof kFull[0]; ++i) if (std::string(p.id) == kFull[i].id) return &kFull[i];
+    return NULL;
+}
+File fileOf(const Painter& p, int i, bool full) {
+    const Full* const f = full ? fullOf(p) : NULL;
+    return f && i < 2 ? f->files[i] : p.files[i];
+}
 // Files that are not there, in words; empty when the model is complete.
-std::string missing(const Painter& p, const std::string& dir) {
+std::string missing(const Painter& p, const std::string& dir, bool full = false) {
     std::string m;
-    for (int i = 0; i < 4 && p.files[i].name; ++i) if (fileSize(dir + "/" + p.files[i].name) <= 0) m += (m.empty() ? "" : ", ") + std::string(p.files[i].name);
+    for (int i = 0; i < 4 && p.files[i].name; ++i) if (fileSize(dir + "/" + fileOf(p, i, full).name) <= 0) m += (m.empty() ? "" : ", ") + std::string(fileOf(p, i, full).name);
     return m;
 }
+// Full precision is used when it is asked for and all of it is here; a model without such files is as it is.
+bool precise(const Painter& p, const Values& s) { return text(s, "draw.precision") == "full" && fullOf(p) && missing(p, text(s, "draw.models"), true).empty(); }
+// What keeps this model from drawing, with the files it would use.
+std::string lacks(const Painter& p, const Values& s) { return precise(p, s) ? std::string() : missing(p, text(s, "draw.models")); }
 // On Linux the drawing program times two ways to turn its result into a picture and takes the faster one. They are
 // nearly equal, so it is a toss-up, but one needs three times the memory: with the model kept beside it that is more
 // than the graphics chip has, which then hangs and leaves rubbish. So the small one is fixed.
@@ -121,16 +141,61 @@ bool goodSides(const std::string& list, int cols) {
 }
 }  // namespace
 
-Draw::Draw(Settings& s, Queue& q) : settings_(s), queue_(q), work_(s.get("folders.work") + "/pictures"), step_(0), progress_(0), since_(0), ended_(0), stopping_(false) {}
+Draw::Draw(Settings& s, Queue& q) : settings_(s), queue_(q), work_(s.get("folders.work") + "/pictures"), room_(kCopies), step_(0), progress_(0), since_(0), ended_(0), stopping_(false) {
+    for (int k = 0; k < kCopies; ++k) busy_[k] = false;
+}
 Draw::~Draw() { stop(); }
 
-void Draw::start() { load(); thread_ = std::thread(&Draw::loop, this); }
+void Draw::start() {
+    load();
+    for (int k = 0; k < kCopies; ++k) threads_[k] = std::thread(&Draw::loop, this, k);
+}
 
 void Draw::stop() {
     { std::lock_guard<std::mutex> lock(m_); stopping_ = true; }
     cv_.notify_all();
-    if (thread_.joinable()) thread_.join();
-    keeper_.stop();
+    for (int k = 0; k < kCopies; ++k) if (threads_[k].joinable()) threads_[k].join();
+    for (int k = 0; k < kCopies; ++k) keepers_[k].stop();
+}
+
+void Draw::clear() {
+    for (int k = 1; k < kCopies; ++k) keepers_[k].stop();
+    if (!settings_.on("draw.beside")) keepers_[0].stop();
+}
+
+// What the graphics chip may use, in bytes, where the system says so: an AMD chip on Linux. 0: not known.
+// At that limit Linux does not refuse: it moves what is idle aside, and trouble comes later, for everything.
+static double chipBytes() {
+    if (const char* e = std::getenv("MESHKILN_CHIP_GB")) return std::atof(e) * 1073741824.0;   // for the tests
+    static const double found = []() {
+        double most = 0;
+        for (int i = 0; i < 16; ++i) {
+            std::string t;
+            if (readFile("/sys/class/drm/card" + num(i) + "/device/mem_info_gtt_total", t, 64)) most = std::max(most, std::atof(t.c_str()));
+        }
+        return most;
+    }();
+    return found;
+}
+
+int Draw::fit() const {
+    const Values s = settings_.all();
+    const Painter* p = painter(text(s, "draw.model"));
+    const double chip = chipBytes();
+    if (!p || chip <= 0) return 0;
+    // While it draws a copy holds its files and about 7 GB of work: 20.5 GB measured for Turbo, 29.6 GB at full precision (spec.md, E56).
+    double need = 7.5 * 1073741824.0;
+    for (int i = 0; i < 4 && p->files[i].name; ++i) need += fileOf(*p, i, precise(*p, s)).bytes;
+    return std::max(1, (int)(chip / need));
+}
+
+int Draw::together() const {
+    const Values s = settings_.all();
+    const std::string key = text(s, "draw.model") + "/" + text(s, "draw.precision") + "/" + text(s, "draw.concurrent");
+    const int fits = fit();
+    std::lock_guard<std::mutex> lock(unfit_);
+    if (key != roomFor_) { roomFor_ = key; room_ = kCopies; }   // something changed: what fits is found out anew
+    return std::max(1, std::min(std::min(std::min(integer(s, "draw.concurrent"), (int)kCopies), room_), fits ? fits : (int)kCopies));
 }
 
 void Draw::save(const Item& i) const {
@@ -196,7 +261,7 @@ std::string Draw::add(const std::string& prompt, const std::string& owner, const
     if (i.prompt.empty() && !statue) { err = "Say in words what the picture should show."; return ""; }
     if (shape != "portrait" && shape != "square" && shape != "landscape") { err = "The shape is portrait, square or landscape."; return ""; }
     if (given > 4) { err = "Start from four pictures at most."; return ""; }
-    if (!p || !missing(*p, text(s, "draw.models")).empty()) { err = "The files of the picture model are not on the server yet. See the AI model page."; return ""; }
+    if (!p || !lacks(*p, s).empty()) { err = "The files of the picture model are not on the server yet. See the AI model page."; return ""; }
     if (access(text(s, "draw.program").c_str(), X_OK) != 0) { err = "The program that draws is not built. On the server, run: make painter"; return ""; }
     if (freeBytes(text(s, "folders.work")) < (2LL << 30)) { err = "The server's disk is almost full (under 2 GB free)."; return ""; }
     i.statue = statue; i.name = cleanText(name, 80); i.sides = sides; i.cols = sides.empty() ? 0 : cols; i.turn = turn; i.base = base && statue;
@@ -238,9 +303,15 @@ Json Draw::list(const std::string& owner) {
             files.push(f.set("name", p.files[k].name).set("bytes", p.files[k].bytes).set("have", fileSize(dir + "/" + p.files[k].name) > 0));
             bytes += p.files[k].bytes;
         }
-        const bool here = missing(p, dir).empty();
+        const bool here = lacks(p, s).empty();
         if (on == p.id) { ready = here && built; label = p.label; }
         m.set("id", p.id).set("label", p.label).set("says", p.says).set("page", p.page).set("license", p.license).set("bytes", bytes);
+        if (const Full* const f = fullOf(p)) {
+            Json full = Json::object();
+            m.set("full", full.set("bytes", bytes - p.files[0].bytes - p.files[1].bytes + f->files[0].bytes + f->files[1].bytes).set("have", missing(p, dir, true).empty())
+                                .set("command", std::string("sh tools/get-models.sh ") + f->get + " models-image"));
+        }
+        m.set("precise", precise(p, s));
         m.set("ready", here).set("used", on == p.id).set("files", files).set("command", mk::command(p)).set("seconds", times_.get(p.id).asNumber());
         m.set("sheet_seconds", times_.get(std::string(p.id) + "-sheet").asNumber()).set("back_seconds", takes(p.id, false, 2)).set("turn_seconds", takes(p.id, false, 4));
         models.push(m);
@@ -276,7 +347,7 @@ Json Draw::list(const std::string& owner) {
         }
         if (i->state == "waiting" || i->state == "running") ++ahead;
     }
-    return out.set("now", now()).set("model", on).set("label", label).set("state", state).set("models", models).set("items", items).set("loaded", keeper_.holds(serverCommand(on)));
+    return out.set("now", now()).set("model", on).set("label", label).set("state", state).set("models", models).set("items", items).set("loaded", keepers_[0].holds(serverCommand(on))).set("precision", text(s, "draw.precision")).set("together", together()).set("fit", fit());
 }
 
 // Until one was measured, a sheet of views is taken to need twice the time of one picture, and each other side drawn from one picture as much again.
@@ -425,15 +496,21 @@ std::string Draw::file(const std::string& id) const {
     return safeId(id) && fileSize(f) > 0 ? f : "";
 }
 
-bool Draw::use(const std::string& model, std::string& err) {
+bool Draw::use(const std::string& model, const std::string& precision, std::string& err) {
     const Painter* p = painter(model);
     if (!p) { err = "There is no picture model called " + cleanText(model, 40) + "."; return false; }
-    const std::string gone = missing(*p, settings_.get("draw.models"));
-    if (!gone.empty()) { err = std::string(p->label) + " is not on this server yet: " + gone + " missing."; return false; }
+    if (!precision.empty() && precision != "standard" && precision != "full") { err = "The precision is standard or full."; return false; }
+    Values to = settings_.all();
+    if (!precision.empty()) to["draw.precision"] = precision;
+    const std::string dir = settings_.get("draw.models");
+    // Asked for by name, full precision must be here; left as it was, a model without it draws with what it has.
+    std::string gone = precision == "full" && fullOf(*p) ? missing(*p, dir, true) : lacks(*p, to);
+    if (!gone.empty()) { err = std::string(p->label) + (precision == "full" ? " at full precision" : "") + " is not on this server yet: " + gone + " missing."; return false; }
     if (access(settings_.get("draw.program").c_str(), X_OK) != 0) { err = "The program that draws is not built. On the server, run: make painter"; return false; }
     std::vector<inix::Problem> wrong;
     Values v;
     v["draw.model"] = model;
+    if (!precision.empty()) v["draw.precision"] = precision;
     if (!settings_.change(v, wrong)) { err = wrong.empty() ? "The setting could not be saved." : wrong[0].message; return false; }
     std::lock_guard<std::mutex> lock(m_);
     wanted_ = model; tested_ = ""; fault_ = ""; step_ = 1; progress_ = 0; since_ = now(); ended_ = 0;
@@ -448,7 +525,7 @@ std::vector<std::string> Draw::command(const std::string& model, const std::stri
     std::vector<std::string> a;
     a.push_back(text(s, "draw.program"));
     if (!p) return a;
-    for (int i = 0; i < 4 && p->files[i].name; ++i) { a.push_back(p->files[i].option); a.push_back(text(s, "draw.models") + "/" + p->files[i].name); }
+    for (int i = 0; i < 4 && p->files[i].name; ++i) { a.push_back(p->files[i].option); a.push_back(text(s, "draw.models") + "/" + fileOf(*p, i, precise(*p, s)).name); }
     const std::string o[] = {"-p", prompt, "-W", num(w), "-H", num(h), "--steps", num(steps > 0 ? steps : p->steps), "--cfg-scale", p->cfg,
                              "--sampling-method", "euler", "--seed", num((double)seed), "--diffusion-fa", "--mmap", "-o", out};
     a.insert(a.end(), o, o + sizeof o / sizeof o[0]);
@@ -459,14 +536,14 @@ std::vector<std::string> Draw::command(const std::string& model, const std::stri
     return a;
 }
 
-std::vector<std::string> Draw::serverCommand(const std::string& model) const {
+std::vector<std::string> Draw::serverCommand(const std::string& model, int copy) const {
     const Values s = settings_.all();
     const Painter* p = painter(model);
     std::vector<std::string> a;
     a.push_back(text(s, "draw.server"));
     if (!p) return a;
-    for (int i = 0; i < 4 && p->files[i].name; ++i) { a.push_back(p->files[i].option); a.push_back(text(s, "draw.models") + "/" + p->files[i].name); }
-    const std::string o[] = {"--steps", num(p->steps), "--cfg-scale", p->cfg, "--sampling-method", "euler", "--diffusion-fa", "--mmap", "--listen-ip", work_ + "/painter.sock"};
+    for (int i = 0; i < 4 && p->files[i].name; ++i) { a.push_back(p->files[i].option); a.push_back(text(s, "draw.models") + "/" + fileOf(*p, i, precise(*p, s)).name); }
+    const std::string o[] = {"--steps", num(p->steps), "--cfg-scale", p->cfg, "--sampling-method", "euler", "--diffusion-fa", "--mmap", "--listen-ip", kept(copy, ".sock")};
     a.insert(a.end(), o, o + sizeof o / sizeof o[0]);
     lean(a);
     if (p->sigmas) { a.push_back("--sigmas"); a.push_back(p->sigmas); }
@@ -490,28 +567,32 @@ bool Draw::keeps(const std::string& model) const {
 }
 
 std::string Draw::make(const std::string& model, const std::string& prompt, int w, int h, int steps, long long seed, const std::vector<std::string>& from,
-                       const std::string& out, const std::string& log, const std::function<bool()>& halted, const std::function<void(int, double)>& tell) const {
+                       const std::string& out, const std::string& log, const std::function<bool()>& halted, const std::function<void(int, double)>& tell, int copy) const {
     const Values s = settings_.all();
     if (keeps(model)) {
-        const std::string fault = keeper_.draw(serverCommand(model), integer(s, "engine.priority"), real(s, "engine.timeout") * 60, work_ + "/painter.sock", work_ + "/painter.txt",
-                                               request(model, prompt, w, h, steps, seed, from), out, [&]() { return stopping_ || halted(); }, tell);
+        const std::string fault = keepers_[copy].draw(serverCommand(model, copy), integer(s, "engine.priority"), real(s, "engine.timeout") * 60, kept(copy, ".sock"), kept(copy, ".txt"),
+                                                      request(model, prompt, w, h, steps, seed, from), out, [&]() { return stopping_ || halted(); }, tell);
         if (fault.empty() || stopping_ || halted() || startsWith(fault, "Stopped")) {
-            writeFile(log, "Drawn by the model kept in memory" + std::string(fault.empty() ? "." : ": " + fault) + "\nSeed " + num((double)seed) + ", " + num(w) + " by " + num(h) + "\n");
+            writeFile(log, "Drawn by the model kept in memory" + std::string(copy ? ", copy " + num(copy + 1) : "") + (fault.empty() ? "." : ": " + fault) + "\nSeed " + num((double)seed) + ", " + num(w) + " by " + num(h) + "\n");
             return fault;
         }
-        // Too large to stay, perhaps: the way that loads it for each picture needs less.
+        // It fell while other copies were in memory: that many do not fit. The picture is drawn again with fewer.
+        int others = 0;
+        for (int k = 0; k < kCopies; ++k) others += k != copy && keepers_[k].alive();
         std::lock_guard<std::mutex> lock(unfit_);
-        cannot_ = model;
+        if (Keeper::fell(fault) && others) { room_ = std::min(room_, others); return kNoRoom; }
+        // Too large to stay, perhaps: the way that loads it for each picture needs less.
+        if (!copy) cannot_ = model;
     }
-    keeper_.stop();
+    keepers_[copy].stop();
     return run(command(model, prompt, w, h, steps, seed, from, out), log, halted, tell);
 }
 
 void Draw::warm() {
     const std::string model = settings_.get("draw.model"), out = work_ + "/warm.png";
     const Painter* p = painter(model);
-    if (!keeps(model)) { if (!settings_.on("draw.keep")) keeper_.stop(); return; }
-    if (!p || keeper_.holds(serverCommand(model)) || !missing(*p, settings_.get("draw.models")).empty() || !queue_.idle()) return;
+    if (!keeps(model)) { if (!settings_.on("draw.keep")) keepers_[0].stop(); return; }
+    if (!p || keepers_[0].holds(serverCommand(model)) || !lacks(*p, settings_.all()).empty() || !queue_.idle()) return;
     const std::function<bool()> wanted = [&]() {   // somebody has work for the chip: that goes first
         std::lock_guard<std::mutex> lock(m_);
         if (stopping_ || step_ == 1) return true;
@@ -561,9 +642,9 @@ std::string Draw::colorParts(const std::string& sheet, bool small, const std::st
     // Measured with Turbo, which keeps every outline in place; the others only when it is not here.
     const Values s = settings_.all();
     std::string model = "turbo";
-    if (!missing(*painter(model), text(s, "draw.models")).empty()) model = text(s, "draw.model");
+    if (!lacks(*painter(model), s).empty()) model = text(s, "draw.model");
     const Painter* p = painter(model);
-    if (!p || !missing(*p, text(s, "draw.models")).empty()) return "no picture model is on this server";
+    if (!p || !lacks(*p, s).empty()) return "no picture model is on this server";
     if (access(text(s, "draw.program").c_str(), X_OK) != 0) return "the program that draws is not built";
     // A fixed legend, one colour for each part a model kit would have. Asked for "every separate part" the
     // model colours buckles and knee pads, and the pieces make no sense.
@@ -578,7 +659,7 @@ std::string Draw::colorParts(const std::string& sheet, bool small, const std::st
     std::remove(out.c_str());
     const std::string fault = make(model, words, 1024, 1024, 0, 7, std::vector<std::string>(1, sheet), out, log, halted,
                                   [&](int step, double part) { tell(step == 2 ? 0.1 * part : step == 3 ? 0.1 + 0.05 * part : 0.15 + 0.8 * part); });
-    if (queue_.busy() > 1) keeper_.stop();   // another model is being made beside this one
+    if (queue_.busy() > 1 && !settings_.on("draw.beside")) keepers_[0].stop();   // another model is being made beside this one
     return fault.empty() && fileSize(out) <= 0 ? "no picture came out" : fault;
 }
 
@@ -587,6 +668,7 @@ void Draw::test(const std::string& model) {
     std::remove(out.c_str());
     const std::function<bool()> replaced = [&]() { std::lock_guard<std::mutex> lock(m_); return wanted_ != model || step_ >= 5; };
     if (!queue_.takeChip([&]() { return stopping_ || replaced(); })) return;
+    for (int k = 1; k < kCopies; ++k) keepers_[k].stop();   // copies of the model before
     std::string fault = make(model, "a small grey stone dragon statue", 256, 256, 2, 1, std::vector<std::string>(), out, work_ + "/test.txt", replaced, [&](int step, double part) {
         std::lock_guard<std::mutex> lock(m_);
         if (wanted_ != model) return;
@@ -602,7 +684,7 @@ void Draw::test(const std::string& model) {
     else { progress_ = step_; step_ = 6; }
 }
 
-void Draw::paint(Item i) {
+void Draw::paint(Item i, int copy) {
     const std::string dir = dirOf(i.id);
     const std::function<bool()> gone = [&]() {
         std::lock_guard<std::mutex> lock(m_);
@@ -617,7 +699,7 @@ void Draw::paint(Item i) {
             if (begin) { k->state = "running"; k->started = now(); save(*k); }
         }
     };
-    if (!queue_.takeChip([&]() { return stopping_ || gone(); })) return;
+    if (!queue_.takeChip([&]() { return stopping_ || gone(); }, true)) return;
     show("Starting", 0, true);
     int w = 0, h = 0;
     sizeOf(i.shape, w, h);
@@ -629,11 +711,15 @@ void Draw::paint(Item i) {
     // `at` and `share`: where this picture is in the whole task, from 0 to 1.
     const std::function<std::string(const std::string&, const std::string&, const std::string&, double, double)> draw = [&](const std::string& words, const std::string& out, const std::string& what, double at, double share) {
         for (int go = 0; ; ++go) {
+            // With the model in memory nothing is loaded. Words are read in no time; a picture takes 11 s, and the
+            // program tells of no step until the first is done, so that one is under the same words (E58).
+            const bool there = keeps(i.model) && keepers_[copy].up(serverCommand(i.model, copy));
+            const std::string before = !there ? "Loading the model" : from.empty() ? what : from.size() > 1 ? "Reading your pictures" : "Reading your picture";
             const std::string bad = make(i.model, words, w, h, 0, i.seed, from, out, dir + "/log.txt", gone, [&](int step, double part) {
-                show(step < 4 ? at > 0 ? what : "Loading the model" : part >= 1 && at + share > 0.99 ? "Finishing" : what, at + share * (step == 2 ? 0.1 * part : step == 3 ? 0.1 + 0.05 * part : 0.15 + 0.8 * part), false);
-            });
+                show(step < 4 ? at > 0 ? what : before : part >= 1 && at + share > 0.99 ? "Finishing" : what, at + share * (step == 2 ? 0.1 * part : step == 3 ? 0.1 + 0.05 * part : 0.15 + 0.8 * part), false);
+            }, copy);
             if (!i.statue || !bad.empty() || !colorful(out)) return bad;
-            keeper_.stop();
+            keepers_[copy].stop();
             if (go) return std::string("The statue came out broken twice. Please try again.");
             std::remove(out.c_str());
         }
@@ -658,7 +744,8 @@ void Draw::paint(Item i) {
     std::lock_guard<std::mutex> lock(m_);
     for (Items::iterator k = items_.begin(); k != items_.end(); ++k) if (k->id == i.id) {
         k->stage = "";
-        if (stopping_ && !k->cancel && !fault.empty()) { k->state = "waiting"; k->started = 0; save(*k); break; }
+        // Back in line: the server stops, or there was no room for this copy of the model and another one draws it.
+        if (!k->cancel && !fault.empty() && (stopping_ || fault == kNoRoom)) { k->state = "waiting"; k->started = 0; k->progress = 0; k->taken = false; save(*k); break; }
         k->finished = now();
         k->state = k->cancel ? "cancelled" : fault.empty() ? "done" : "failed";
         k->error = k->state == "failed" ? fault : "";
@@ -683,25 +770,44 @@ void Draw::prune() {   // with m_ held
     for (size_t k = 0; k < old.size(); ++k) { removeTree(dirOf(old[k]->id)); items_.erase(old[k]); }
 }
 
-void Draw::loop() {
+// The lowest free hand takes the next picture, while fewer than allowed are drawn, and a further copy of
+// the model is started only when those before it are in memory: so it is the newest that finds no room.
+bool Draw::mayDraw(int copy) const {
+    int n = 0;
+    for (int k = 0; k < kCopies; ++k) n += busy_[k];
+    if (n >= together()) return false;
+    for (int k = 0; k < copy; ++k) {
+        if (!busy_[k]) return false;
+        if (keeps(drawing_[k]) && !keepers_[k].up(serverCommand(drawing_[k], k))) return false;
+    }
+    return true;
+}
+
+void Draw::loop(int copy) {
     for (;;) {
         Item next;
         std::string model;
-        bool idle = false;
+        bool idle = false, work = false, leave = false;
         {
             std::unique_lock<std::mutex> lock(m_);
             while (!stopping_) {
-                if (step_ == 1 && tested_ != wanted_) { model = wanted_; break; }
+                if (!copy && step_ == 1 && tested_ != wanted_) { model = wanted_; break; }
                 Items::iterator i = items_.begin();
-                while (i != items_.end() && i->state != "waiting") ++i;
-                if (i != items_.end()) { next = *i; break; }
-                if (cv_.wait_for(lock, std::chrono::seconds(5)) == std::cv_status::timeout) { idle = true; break; }
+                while (i != items_.end() && (i->state != "waiting" || i->taken)) ++i;
+                if (i != items_.end() && mayDraw(copy)) { i->taken = true; busy_[copy] = true; drawing_[copy] = i->model; next = *i; work = true; break; }
+                leave = i == items_.end() || copy >= together();
+                if (cv_.wait_for(lock, std::chrono::seconds(copy ? 1 : 5)) == std::cv_status::timeout) { idle = true; break; }
             }
             if (stopping_) return;
         }
-        if (idle) warm();
+        if (work) {
+            paint(next, copy);
+            { std::lock_guard<std::mutex> lock(m_); busy_[copy] = false; }
+            cv_.notify_all();
+        }
         else if (!model.empty()) test(model);
-        else paint(next);
+        else if (idle && !copy) warm();
+        else if (idle && leave) keepers_[copy].stop();   // a further copy gives its memory back when nothing waits
     }
 }
 

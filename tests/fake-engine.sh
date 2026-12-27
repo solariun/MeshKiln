@@ -1,10 +1,12 @@
 #!/bin/sh
 # Stands in for trellis-cli, meshkiln-finish and sd-cli (which draws) in tests: same output lines, a cube at once.
-# MESHKILN_FAKE_SLEEP slows it down; a picture side named by --view is echoed to the log.
+# MESHKILN_FAKE_SLEEP slows it down, MESHKILN_FAKE_FINISH the finishing; a picture side named by --view is echoed to the log.
 echo "args: $*"
 dir=$(dirname "$0")
 s=${MESHKILN_FAKE_SLEEP:-0}
-case "$* " in *" --listen-ip "*) echo up; exec sleep 100 ;; esac   # sd-server; the test itself answers on its socket
+case "$* " in *" --listen-ip "*)
+    case "$*" in *"${MESHKILN_FAKE_FALL:-no such copy}"*) echo "out of memory"; exit 1 ;; esac   # a copy of the model that finds no room
+    echo up; exec sleep 100 ;; esac   # sd-server; the test itself answers on its socket
 case "$1 $3" in
   --subject*) echo "[subject] cut out"; shift 4; while [ $# -gt 1 ]; do cp "$1" "$2"; shift 2; done; exit 0 ;;
   --sheet*) cp "$MESHKILN_FAKE_PNG" "$3"; exit 0 ;;   # meshkiln-split
@@ -24,6 +26,7 @@ case "$1" in
       i=1; while [ $i -le 10 ]; do echo "      [d3d 512] step  $i/10  t=0.5  1.0s"; sleep "$s"; i=$((i+1)); done
       echo "[d3d 4/4] write clay mesh"; cp "$MESHKILN_FAKE_GLB" "$out"; exit 0
     fi
+    echo "rough: ${MESHKILN_ROUGH_STEPS:-}"; echo "turns: ${MESHKILN_VIEW_TURNS:-}"
     echo "[1/6] preprocess"; echo "[2/6] DINOv3 conditioning"; echo "[3/6] sparse-structure flow + decode"
     i=0; while [ $i -le 12 ]; do echo "      [flow] [####] $i/12  1.0s"; sleep "$s"; i=$((i+1)); done
     echo "[4/7] shape SLAT flow (512)"; echo "[5/7] FlexiDualGrid"; echo "[7/7] write"
@@ -39,5 +42,5 @@ case "$1" in
     # A chip that hung leaves colors where a grey statue should be: once, or every time.
     case "${prompt:-}" in *"hang once"*) [ -e "$out.hung" ] || { : > "$out.hung"; cp "$MESHKILN_FAKE_LOUD" "$out"; exit 0; } ;; *"hang always"*) cp "$MESHKILN_FAKE_LOUD" "$out"; exit 0 ;; esac
     cp "$MESHKILN_FAKE_PNG" "$out" ;;
-  *) echo "[finish 1/4]"; cp "$MESHKILN_FAKE_GLB" "$2" ;;
+  *) echo "[finish 1/4]"; sleep "${MESHKILN_FAKE_FINISH:-0}"; cp "$MESHKILN_FAKE_GLB" "$2" ;;
 esac

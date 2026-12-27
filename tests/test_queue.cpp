@@ -53,8 +53,8 @@ static std::string idOf(const inix::Response& r) { Json j; Json::parse(r.body, j
 
 // sd-server's side of its socket: every request drawn at its third question.
 struct Sitter {
-    int fd; std::atomic<bool> over; std::atomic<int> asked, polled; std::string last, png; std::thread t;
-    Sitter(const std::string& path, const std::string& pic) : over(false), asked(0), polled(0), png(base64(pic)) {
+    int fd, slow; std::atomic<bool> over; std::atomic<int> asked, polled, reads; std::string last, png; std::thread t;   // reads: answers that say it still reads what was sent
+    Sitter(const std::string& path, const std::string& pic, int polls = 3) : slow(polls), over(false), asked(0), polled(0), reads(0), png(base64(pic)) {
         struct sockaddr_un a; std::memset(&a, 0, sizeof a); a.sun_family = AF_UNIX; std::strcpy(a.sun_path, path.c_str());
         fd = socket(AF_UNIX, SOCK_STREAM, 0);
         if (bind(fd, (struct sockaddr*)&a, sizeof a) != 0 || listen(fd, 8) != 0) std::printf("  no socket\n");
@@ -72,7 +72,7 @@ struct Sitter {
                 }
                 std::string r = "{\"status\":\"configured\"}";
                 if (s.compare(0, 4, "POST") == 0) { ++asked; polled = 0; last = s; r = "{\"id\":\"job_1\",\"status\":\"queued\"}"; }
-                else if (s.find("/jobs/") != std::string::npos) r = ++polled < 3 ? "{\"status\":\"generating\",\"progress\":{\"stage\":\"sampling\",\"completed\":4,\"total\":8}}" : "{\"status\":\"completed\",\"result\":{\"images\":[{\"b64_json\":\"" + png + "\"}]}}";
+                else if (s.find("/jobs/") != std::string::npos) r = ++polled <= reads ? "{\"status\":\"generating\",\"progress\":{\"stage\":\"conditioning\",\"completed\":0,\"total\":1}}" : polled - reads < slow ? "{\"status\":\"generating\",\"progress\":{\"stage\":\"sampling\",\"completed\":4,\"total\":8}}" : "{\"status\":\"completed\",\"result\":{\"images\":[{\"b64_json\":\"" + png + "\"}]}}";
                 r = "HTTP/1.1 200 OK\r\nContent-Length: " + num((double)r.size()) + "\r\n\r\n" + r;
                 send(c, r.data(), r.size(), 0);
                 close(c);
@@ -200,13 +200,57 @@ int main() {
         size_t most = 0; bool early = false;
         CHECK(waitFor([&]() {
             const Json x = ann.get("/api/jobs");
-            most = std::max(most, x.get("running").size());
-            for (size_t i = 0; i < x.get("running").size(); ++i) if (x.get("running").at(i).get("id").asString() == t4 && x.get("running").size() > 1) early = true;
+            size_t chip = 0;   // one that is only being finished has left the chip, and may be a third beside two
+            for (size_t i = 0; i < x.get("running").size(); ++i) if (!x.get("running").at(i).get("tail").asBool()) ++chip;
+            most = std::max(most, chip);
+            for (size_t i = 0; i < x.get("running").size(); ++i) if (x.get("running").at(i).get("id").asString() == t4 && chip > 1) early = true;
             return x.get("running").size() == 0 && x.get("waiting").size() == 0;
         }) && most <= 2 && !early);
         CHECK(ann.get("/api/models/pair-two").isObject() && ann.get("/api/models/pair-two").get("stats").isObject() && ann.ask("GET", "/api/models/pair-one").status == 404 && ann.ask("GET", "/api/models/pair-three/stl").status == 200 && ann.ask("GET", "/api/models/pair-four/stl").status == 200);
         std::string times;
         CHECK(readFile(d + "/work/times.json", times) && times.find("\"512@2\"") != std::string::npos);
+
+        // Finishing is the processor's work: the next model starts on the chip meanwhile, and the chip still has one at a time.
+        setenv("MESHKILN_FAKE_FINISH", "1", 1);
+        for (int turn = 0; turn < 2; ++turn) {
+            ann.send(turn ? "tail three" : "tail one", pic); ann.send(turn ? "tail four" : "tail two", pic);
+            bool both = false, crowded = false, named = false;
+            CHECK(waitFor([&]() {
+                const Json x = ann.get("/api/jobs"), run = x.get("running");
+                size_t chip = 0;
+                for (size_t i = 0; i < run.size(); ++i) if (!run.at(i).get("tail").asBool()) ++chip; else if (run.at(i).get("stage").asString() == "Closing gaps") named = true;
+                if (run.size() == 2) both = true;
+                if (chip > 1) crowded = true;
+                return run.size() == 0 && x.get("waiting").size() == 0;
+            }, 15000) && both == (turn == 0) && named == (turn == 0) && !crowded);
+            CHECK(s.change({{"queue.overlap", turn ? "on" : "off"}}, p));   // off: one is done completely before the next
+        }
+        unsetenv("MESHKILN_FAKE_FINISH");
+
+        // The rough form gets steps of its own when they are fewer than the detail's; 0, or no fewer, leaves the engine as it was.
+        {
+            const std::string r1 = idOf(ann.send("rough one", pic)), r2 = idOf(ann.send("rough two", pic, "shape.rough_steps", "0")), r3 = idOf(ann.send("rough three", pic, "shape.steps", "5"));
+            CHECK(waitFor([&]() { const Json x = ann.get("/api/jobs"); return x.get("running").size() == 0 && x.get("waiting").size() == 0; }, 15000));
+            std::string l1, l2, l3;
+            CHECK(readFile(d + "/work/jobs/" + r1 + "/log.txt", l1) && l1.find("rough: 6\n") != std::string::npos && l1.find("[7/7]") != std::string::npos);
+            CHECK(readFile(d + "/work/jobs/" + r2 + "/log.txt", l2) && l2.find("rough: \n") != std::string::npos && readFile(d + "/work/jobs/" + r3 + "/log.txt", l3) && l3.find("rough: \n") != std::string::npos);
+            // All four views take turns; fewer do not, and neither do four when it is turned off.
+            struct Four {
+                static std::string body(const std::string& name, const std::string& pic, int sides, bool turns) {
+                    const char* const side[] = {"front", "left", "back", "right"};
+                    std::string b = "--B\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\n" + name;
+                    for (int i = 0; i < sides; ++i) b += std::string("\r\n--B\r\nContent-Disposition: form-data; name=\"") + side[i] + "\"; filename=\"s.png\"\r\n\r\n" + pic;
+                    if (!turns) b += "\r\n--B\r\nContent-Disposition: form-data; name=\"image.turns\"\r\n\r\noff";
+                    return b + "\r\n--B--\r\n";
+                }
+            };
+            const std::string form = "multipart/form-data; boundary=B";
+            const std::string f4 = idOf(ann.ask("POST", "/api/jobs", Four::body("four turns", pic, 4, true), form)), f3 = idOf(ann.ask("POST", "/api/jobs", Four::body("three views", pic, 3, true), form));
+            const std::string f0 = idOf(ann.ask("POST", "/api/jobs", Four::body("four each", pic, 4, false), form));
+            CHECK(!f4.empty() && !f3.empty() && !f0.empty() && waitFor([&]() { const Json x = ann.get("/api/jobs"); return x.get("running").size() == 0 && x.get("waiting").size() == 0; }, 15000));
+            CHECK(readFile(d + "/work/jobs/" + f4 + "/log.txt", l1) && l1.find("turns: 1\n") != std::string::npos && l1.find("rough: 6\n") != std::string::npos);
+            CHECK(readFile(d + "/work/jobs/" + f3 + "/log.txt", l2) && l2.find("turns: \n") != std::string::npos && readFile(d + "/work/jobs/" + f0 + "/log.txt", l3) && l3.find("turns: \n") != std::string::npos);
+        }
 
         // Where the AI model's files come from, and which are here.
         j = ann.get("/api/weights");
@@ -290,6 +334,21 @@ int main() {
         CHECK(readFile(d + "/work/pictures/" + drawn + "/log.txt", log) && log.find("-p a \"dragon\"; $(rm -r x) -W 832 -H 1216 --steps 8 --cfg-scale 1.0") != std::string::npos && log.find("--sigmas qwen-image-2.1-turbo") != std::string::npos && log.find("-r " + d + "/work/pictures/" + drawn + "/from1.png") != std::string::npos);
         CHECK(ann.ask("GET", "/api/pictures/" + drawn + "/png").status == 200 && ann.ask("GET", "/api/pictures/..%2f/png").status == 404);
         CHECK(bob.get("/api/pictures").get("items").size() == 0 && bob.ask("DELETE", "/api/pictures/" + drawn).status == 404);   // words are private
+        {   // Full precision: asked for by name it must be here; once it is, its files draw; a model without such files stays as it is.
+            const auto model = [&](const std::string& id) { const Json l = ann.get("/api/pictures").get("models"); for (size_t i = 0; i < l.size(); ++i) if (l.at(i).get("id").asString() == id) return l.at(i); return Json::object(); };
+            const auto state = [&](const std::string& id) { const Json l = ann.get("/api/pictures").get("items"); for (size_t i = 0; i < l.size(); ++i) if (l.at(i).get("id").asString() == id) return l.at(i).get("state").asString(); return std::string("gone"); };
+            CHECK(ann.ask("POST", "/api/pictures/model", "{\"use\":\"turbo\",\"precision\":\"finest\"}").status == 422 && ann.ask("POST", "/api/pictures/model", "{\"use\":\"turbo\",\"precision\":\"full\"}").status == 422 && s.get("draw.precision") == "standard");
+            CHECK(!model("turbo").get("full").get("have").asBool() && !model("turbo").get("precise").asBool() && model("turbo").get("full").get("command").asString() == "sh tools/get-models.sh qwen-turbo-full models-image" && model("flux2").get("full").get("command").asString().empty());
+            s.change({{"draw.precision", "full"}}, p);
+            CHECK(!model("turbo").get("precise").asBool() && ann.get("/api/pictures").get("state").get("online").asBool());   // wished for, but not here: the standard files draw
+            writeFile(d + "/draw/qwen-image-2.1-turbo-F16.gguf", "x"); writeFile(d + "/draw/Qwen3VL-8B-Instruct-Q8_0.gguf", "x");
+            CHECK(model("turbo").get("full").get("have").asBool() && model("turbo").get("precise").asBool() && !model("qwen").get("precise").asBool() && !model("flux2").get("precise").asBool() && ann.get("/api/pictures").get("precision").asString() == "full");
+            const std::string fine = idOf(draws(ann, "exactly", "", "square"));
+            CHECK(waitFor([&]() { return state(fine) == "done"; }) && readFile(d + "/work/pictures/" + fine + "/log.txt", log) && log.find("--diffusion-model " + d + "/draw/qwen-image-2.1-turbo-F16.gguf --llm " + d + "/draw/Qwen3VL-8B-Instruct-Q8_0.gguf --llm_vision " + d + "/draw/mmproj-Qwen3VL-8B-Instruct-F16.gguf") != std::string::npos);
+            std::remove((d + "/draw/qwen-image-2.1-turbo-F16.gguf").c_str()); std::remove((d + "/draw/Qwen3VL-8B-Instruct-Q8_0.gguf").c_str());
+            s.change({{"draw.precision", "standard"}}, p);
+            CHECK(ann.ask("DELETE", "/api/pictures/" + fine + "?forget").status == 200);
+        }
         // A grey statue first: no words needed, shown to its owner, drawn again with a wish, and used once approved.
         const auto form = [&](Client& c, const std::string& path, const std::vector<std::pair<std::string, std::string> >& f) {
             std::string b;
@@ -381,7 +440,7 @@ int main() {
         ann.ask("DELETE", "/api/pictures/" + sh2 + "?forget"); ann.ask("DELETE", "/api/pictures/" + sh);
         // One click: the other model waits for the 3D model being made, is loaded, tried, and then online.
         CHECK(waitFor([&]() { return ann.get("/api/jobs").get("running").size() == 1; }));
-        CHECK(ann.ask("POST", "/api/pictures/model", "{\"use\":\"flux2\"}").status == 200 && s.get("draw.model") == "flux2");
+        CHECK(ann.ask("POST", "/api/pictures/model", "{\"use\":\"flux2\",\"precision\":\"full\"}").status == 200 && s.get("draw.model") == "flux2" && s.get("draw.precision") == "full");   // it has no such files: as it is
         art = ann.get("/api/pictures").get("state");
         CHECK(art.get("changing").asBool() && !art.get("online").asBool() && art.get("steps").at(0).get("state").asString() == "done" && art.get("steps").at(1).get("state").asString() == "now" && !art.get("steps").at(1).get("note").asString().empty());
         CHECK(waitFor([&]() { return ann.get("/api/pictures").get("state").get("steps").at(4).get("state").asString() == "now"; }));
@@ -418,6 +477,63 @@ int main() {
             const std::string second = idOf(draws(ann, "another one", "", "square"));
             CHECK(waitFor([&]() { return one(second) == "done"; }) && sit.asked == 2 && ann.get("/api/pictures").get("loaded").asBool());
             CHECK(ann.send("needs the chip", pic).status == 202 && waitFor([&]() { return !ann.get("/api/pictures").get("loaded").asBool(); }));
+            {   // with room for both, the picture model stays while a 3D model is made
+                CHECK(waitFor([&]() { return ann.get("/api/jobs").get("running").size() == 0; }));
+                s.change({{"draw.beside", "on"}}, p);
+                const std::string third = idOf(draws(ann, "stays loaded", "", "square"));
+                const auto says = [&](const std::string& id) { const Json l = ann.get("/api/pictures").get("items"); for (size_t i = 0; i < l.size(); ++i) if (l.at(i).get("id").asString() == id) return l.at(i).get("stage").asString(); return std::string("gone"); };
+                CHECK(waitFor([&]() { return ann.get("/api/pictures").get("loaded").asBool() && says(third) == "Loading the model"; }));
+                Sitter stay(sock, pic);
+                CHECK(waitFor([&]() { return one(third) == "done"; }) && stay.asked == 1);
+                const std::string job = idOf(ann.send("beside the painter", pic));
+                const auto ended = [&]() { const Json r = ann.get("/api/jobs").get("recent"); for (size_t i = 0; i < r.size(); ++i) if (r.at(i).get("id").asString() == job) return r.at(i).get("state").asString() == "done"; return false; };
+                CHECK(waitFor(ended) && ann.get("/api/pictures").get("loaded").asBool());
+                // The model is in memory now: the page says what it does before the first step, and that is not loading.
+                stay.reads = 8;
+                const std::string fourth = idOf(draws(ann, "right after", "", "square"));
+                CHECK(waitFor([&]() { const Json l = ann.get("/api/pictures").get("items"); for (size_t i = 0; i < l.size(); ++i) if (l.at(i).get("id").asString() == fourth) return l.at(i).get("stage").asString() == "Drawing" && l.at(i).get("progress").asNumber() < 0.15; return false; }));   // words: before the first step already
+                const std::string fifth = idOf(draws(ann, "from a picture", pic, "square"));
+                CHECK(waitFor([&]() { return says(fifth) == "Reading your picture"; }));
+                CHECK(waitFor([&]() { return one(fourth) == "done" && one(fifth) == "done"; }) && stay.asked == 3);   // the same program answered: it never left
+                s.change({{"draw.beside", "off"}}, p);
+            }
+
+            {   // Several pictures at the same time: each hand has its own copy of the model, the second started when the first is in memory.
+                CHECK(ann.send("room for copies", pic).status == 202 && waitFor([&]() { const Json x = ann.get("/api/jobs"); return !ann.get("/api/pictures").get("loaded").asBool() && x.get("running").size() == 0 && x.get("waiting").size() == 0; }));
+                const std::string sock2 = d + "/work/pictures/painter-2.sock", log2 = d + "/work/pictures/painter-2.txt";
+                std::remove(log2.c_str());
+                setenv("MESHKILN_CHIP_GB", "0", 1);   // not this machine's chip: unknown, so the setting counts
+                s.change({{"draw.concurrent", "2"}}, p);
+                CHECK(ann.get("/api/pictures").get("fit").asNumber() == 0 && ann.get("/api/pictures").get("together").asNumber() == 2);
+                setenv("MESHKILN_CHIP_GB", "30", 1);  // a chip that holds one copy of Turbo while it draws, and 65 GB three
+                CHECK(ann.get("/api/pictures").get("fit").asNumber() == 1 && ann.get("/api/pictures").get("together").asNumber() == 1);
+                setenv("MESHKILN_CHIP_GB", "65", 1);
+                CHECK(ann.get("/api/pictures").get("fit").asNumber() == 3 && ann.get("/api/pictures").get("together").asNumber() == 2);
+                setenv("MESHKILN_CHIP_GB", "0", 1);
+                const std::string a = idOf(draws(ann, "side one", "", "square")), b = idOf(draws(ann, "side two", "", "square")), c = idOf(draws(ann, "side three", "", "square"));
+                CHECK(waitFor([&]() { return ann.get("/api/pictures").get("loaded").asBool(); }) && ann.get("/api/pictures").get("together").asNumber() == 2);
+                Sitter first(sock, pic, 12);
+                std::string up;
+                CHECK(waitFor([&]() { return readFile(log2, up) && up.find("up") != std::string::npos; }));
+                Sitter second(sock2, pic, 12);
+                const auto drawn = [&]() { int n = 0; const Json l = ann.get("/api/pictures").get("items"); for (size_t i = 0; i < l.size(); ++i) n += l.at(i).get("state").asString() == "running"; return n; };
+                CHECK(waitFor([&]() { return drawn() == 2; }));
+                CHECK(waitFor([&]() { return one(a) == "done" && one(b) == "done" && one(c) == "done"; }, 20000) && first.asked >= 1 && second.asked >= 1 && first.asked + second.asked == 3);
+                // Back to one: the second copy is not asked again.
+                s.change({{"draw.concurrent", "1"}}, p);
+                const int before = second.asked, mine = first.asked;
+                const std::string e = idOf(draws(ann, "alone one", "", "square")), f = idOf(draws(ann, "alone two", "", "square"));
+                bool two = false;
+                CHECK(waitFor([&]() { two = two || drawn() > 1; return one(e) == "done" && one(f) == "done"; }, 20000) && !two && second.asked == before && first.asked == mine + 2 && ann.get("/api/pictures").get("together").asNumber() == 1);
+                // No room for the second copy: it falls, its picture goes back in line, and the first copy draws both.
+                setenv("MESHKILN_FAKE_FALL", "painter-2.sock", 1);
+                s.change({{"draw.concurrent", "2"}}, p);
+                const std::string g = idOf(draws(ann, "tight one", "", "square")), h = idOf(draws(ann, "tight two", "", "square"));
+                CHECK(waitFor([&]() { return one(g) == "done" && one(h) == "done"; }, 20000) && second.asked == before && first.asked == mine + 4 && ann.get("/api/pictures").get("together").asNumber() == 1);
+                unsetenv("MESHKILN_FAKE_FALL");
+                unsetenv("MESHKILN_CHIP_GB");
+                s.change({{"draw.concurrent", "1"}}, p);
+            }
 
             // Stop keeps a picture on the list, forget takes it off.
             CHECK(waitFor([&]() { return ann.get("/api/jobs").get("running").size() == 0; }));

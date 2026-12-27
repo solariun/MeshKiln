@@ -18,7 +18,9 @@ networks run in a GGML engine (the llama.cpp family) on Metal, CUDA, Vulkan or R
 - **Pieces to print and paint apart**: a model can be cut where its parts end (head, clothes, shield, tail), each laid
   flat for printing, with pins that click in and hold them. Made with the model, or later from a finished one.
 - **Pictures from words**: describe a picture, or say what to change in up to four of yours, and use the
-  result for 3D. The picture model stays in memory while no 3D model is made. Four to switch
+  result for 3D. The picture model stays in memory while no 3D model is made, and beside them where the
+  graphics chip has 48 GB or more; there it is also stored at full precision, which draws cleaner faces. Several pictures can be drawn
+  at the same time, as many as fit in the chip's memory with a copy of the model each. Four to switch
   between with one click on the AI models page, while a panel shows the new one loading.
 - **Queue**: anyone on the network can send requests, follow the line and see when theirs is due.
 - **Three ways to make a model**, picked by one click: Everyday (TRELLIS.2), Look-alike (Pixal3D, closer to
@@ -26,7 +28,7 @@ networks run in a GGML engine (the llama.cpp family) on Metal, CUDA, Vulkan or R
 - **Sharpness**: one gauge from smooth to sharp, before or after a model is made. After, it takes seconds, and **Save as new** keeps the first one too. **Duplicate** copies a model as it is.
 - **AI models page**: the same choice, and who draws the pictures. Sizes, downloads, files and licenses are
   under Advanced.
-- **Settings**: 72 parameters in panels, each with its own graphical control beside an explanation
+- **Settings**: 82 parameters in panels, each with its own graphical control beside an explanation
   of what it does. Backed by a plain `meshkiln.ini`, with review before saving and earlier versions.
 
 Picking the project up again, or starting a new session on it? Read [spec.md](spec.md), then
@@ -49,7 +51,7 @@ Open http://localhost:8080/. The first command takes a while: it builds the engi
 
 ## Install on Linux
 
-On Ubuntu 24.04 or Debian 12 and later, Fedora, Arch or openSUSE, with about 110 GB of free disk (65 with `--no-pictures`, 40 with `--no-extras` too):
+On Ubuntu 24.04 or Debian 12 and later, Fedora, Arch or openSUSE, with about 110 GB of free disk (65 with `--no-pictures`, 40 with `--no-extras` too; 37 more where the graphics chip has 48 GB or more, for the picture models at full precision):
 
 ```bash
 git clone --recursive https://github.com/solariun/MeshKiln && cd MeshKiln && ./install_linux.sh
@@ -112,6 +114,10 @@ by hand; the page notices. The most asked for:
 |---|---|
 | `[folders] converted` | `CONVERTED`, relative to where the server was started |
 | `[queue] concurrent` | 1: how many models are made at the same time, up to 8. Each needs about 6 GB at detail 512 |
+| `[queue] overlap` | on: the next model starts while the processor finishes the last one |
+| `[draw] concurrent` | 1: pictures drawn at the same time, up to 4; each further one loads the picture model into memory once more |
+| `[shape] rough_steps` | 6: steps for the rough form, which settles sooner than the detail; 0 gives it as many as `steps` |
+| `[image] turns` | on: with all four views, front and back guide one step and the two sides the next |
 | `[server] port` | 8080, or the variable `MESHKILN_PORT` |
 | `[server] host` | who can reach it: this computer or the network. Also `MESHKILN_HOST` |
 | `[access] password` | none: anyone who can open the page may change most settings |
@@ -130,7 +136,7 @@ There is no encryption and there are no accounts. Keep it on a network you trust
 | `make painter` | the program that draws pictures; `PAINTER_FLAGS=-DSD_VULKAN=ON` or `-DSD_CUDA=ON` on Linux |
 | `make splitter` | the program that cuts a model into pieces |
 | `make models WEIGHTS=q8` | weights; `q4` is smaller, `f16` larger; see Advanced on the AI models page |
-| `make test` | 334 checks, with a stand-in engine |
+| `make test` | 371 checks, with a stand-in engine |
 
 Submodules update by themselves; `UPDATE=0` leaves them alone.
 
@@ -139,7 +145,7 @@ Submodules update by themselves; `UPDATE=0` leaves them alone.
 - [trellis.cpp](https://github.com/pwilkin/trellis.cpp) (MIT) running Microsoft's
   [TRELLIS.2-4B](https://huggingface.co/microsoft/TRELLIS.2-4B) (MIT), from the
   [GGUF weights](https://huggingface.co/ilintar/trellis2-gguf).
-- [Direct3D-V3](https://huggingface.co/wushuang98/Direct3D-V3) and
+- [Direct3D-V3](https://huggingface.co/wushuang98/Direct3D-V3-1.1) and
   [Pixal3D](https://huggingface.co/TencentARC/Pixal3D) (both MIT), optional.
 - [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (MIT) running
   [Qwen-Image 2.1 Turbo](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo) (the default), the full
@@ -147,6 +153,8 @@ Submodules update by themselves; `UPDATE=0` leaves them alone.
   [FLUX.2 klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) (Apache 2.0) and
   [FLUX.3 klein](https://huggingface.co/black-forest-labs/flux-3-image-klein). **Qwen-Image and FLUX.3 have
   licences of their own that are not for commercial use; read them first.** `--no-pictures` leaves all of them out.
+  At full precision the files are [unsloth's](https://huggingface.co/unsloth/Qwen-Image-2.1-Turbo-GGUF) and the larger
+  [Qwen3-VL 8B](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF) reads the words and pictures.
 - [Manifold](https://github.com/elalish/manifold) (Apache 2.0), which does the cutting.
 - The weights include DINOv3 (Meta) and BiRefNet, which have their own terms. Read DINOv3's before
   using results commercially.

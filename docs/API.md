@@ -29,7 +29,7 @@ model; `id` and `name` only for the owner; `takes` and `elapsed` in seconds), th
 `next_in` (when a request sent now would start) and `times` (seconds a run
 of each kind took here, at 12 steps). A kind is the detail, then `-direct3d` or `-pixal3d`, then `-color`, then `-2v` to `-4v` when made from several views: `512-direct3d-color`, `1024-4v`. Every entry has `id, name, by, mine, state, ai, detail, steps,
 color, views, created, started, finished, error, model`. Running ones add `progress` (0 to 1),
-`stage`, `elapsed`, `left`. Waiting ones add `position`, `starts_in`, `ready_in`, in seconds. The
+`stage`, `elapsed`, `left`, and `tail` when only the processor is still finishing it, which holds no place. Waiting ones add `position`, `starts_in`, `ready_in`, in seconds. The
 times are missing until a similar model has been made once.
 
 ## Pictures from words
@@ -41,7 +41,7 @@ curl -H "X-Browser: my-secret-1234" -F picture=@cat.png -F "prompt=The same cat 
 | Request | |
 |---|---|
 | `POST /api/pictures` | Form fields: `prompt` (required), `shape` (`portrait`, `square`, `landscape`), `seed`, and `picture` up to four times. Answers 202 `{"id"}` |
-| `GET /api/pictures` | `items`: only those sent with your `X-Browser`, with `state, stage, progress, ahead, error`. `models`: the picture models, which are `ready` and `used`. `state`: below |
+| `GET /api/pictures` | `items`: only those sent with your `X-Browser`, with `state, stage, progress, ahead, error`. `models`: the picture models, which are `ready` and `used`; `full` (`bytes`, `have`, `command`) where a model has files at full precision, and `precise` when those are the ones drawn with. `precision` is the setting, `standard` or `full`. `together`: how many pictures are drawn at the same time now, the setting `draw.concurrent` or fewer when no more copies of the model fit; `fit`: how many do fit in the graphics chip's memory, 0 where the system does not say. `state`: below |
 | `POST /api/pictures` with `statue=on` | One `picture`, drawn as a grey statue. `prompt` is then optional and says what to change, `name` names the model, `shape` follows the picture. The item has `statue`, `name` and `used` (its model was asked for, or another one was drawn) |
 | `POST /api/pictures` with `sides` and `cols` | The `picture` of a statue holds several views in equal cells, `cols` in a row: `sides=front,right,back,left`, the front first. `original` is the picture as the person sent it, kept to show. A model of such a statue uses all its sides |
 | `POST /api/pictures` with `turn` and `base` | For a statue. `turn=back` also draws the back, `turn=all` right, back and left, each from the finished front; `off` is the default, and it is ignored with `sides`. `base=on` puts a flat round base under it. The item has both, and `sides` |
@@ -49,7 +49,7 @@ curl -H "X-Browser: my-secret-1234" -F picture=@cat.png -F "prompt=The same cat 
 | `GET /api/pictures/ID/from` | The first picture it started from, for its owner only |
 | `GET /api/pictures/ID/png` | The picture. Whoever has the address can see it |
 | `DELETE /api/pictures/ID` | Stop or delete yours. A stopped one stays on the list; `?forget` takes it off too. The same for `DELETE /api/jobs/ID` |
-| `POST /api/pictures/model` | `{"use": "flux2"}` turns another model on (`qwen`, `turbo`, `flux2`, `flux3`), loads it and draws a small test. Needs the settings right |
+| `POST /api/pictures/model` | `{"use": "flux2"}` turns another model on (`qwen`, `turbo`, `flux2`, `flux3`), loads it and draws a small test. `"precision": "full"` or `"standard"` chooses its files too; 422 when the full ones are not on the server. Needs the settings right |
 
 `loaded` says whether the model in use is in memory now. `state` follows that change: `changing`, `online` or `failed` with `error`, `progress` (0 to 1), `since` and
 `ended`, and `steps`, each with `label` and `state` (`done`, `now`, `todo`, `failed`).

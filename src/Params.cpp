@@ -56,6 +56,10 @@ inix::Schema build() {
     s.real("image.yaw", 0).label("View angle offset").group("Several pictures").unit("\xC2\xB0").range(-180, 180).step(1)
         .help("Only with several views: added to every view's angle when the front picture is not straight on.")
         .tag("generate").advanced();
+    s.toggle("image.turns", true).label("Views take turns").group("Several pictures")
+        .effect("With all four sides, front and back guide one step and the two sides the next: about a fifth less time at Detail 512, more at 1024.", "Every view guides every step: slower, and it looked the same.")
+        .help("Only with all four views. Each step costs the graphics chip one pass for each view it uses.")
+        .tag("generate").advanced();
     s.choice("image.stages", "all").label("Views guide").group("Several pictures")
         .option("all", "Everything")
         .option("shape,tex", "Surface only")
@@ -78,7 +82,11 @@ inix::Schema build() {
         .tag("generate");
     s.integer("shape.steps", 12).label("Steps").group("Quality")
         .effect("Faster, rougher. Below 8 parts can go missing.", "Cleaner shapes. Time grows in step with it; above 25 little is gained.").range(2, 50).step(1)
-        .help("Sampling steps of each network. 12 is what the model was tuned for; 8 takes about a fifth less time and often looks the same.")
+        .help("Sampling steps of each network. 12 is what the model was tuned for; 8 takes about a quarter less time and often looks the same.")
+        .tag("generate");
+    s.integer("shape.rough_steps", 6).label("Steps for the rough form").group("Quality")
+        .effect("Faster. Below 5 parts tear or go missing.", "As many as the detail gets: slower, and rarely better.").range(0, 50).step(1)
+        .help("The first network only decides where the model is solid, and it settles sooner than the detail. With 6 the model came out as with 8 and 12; 0 gives it as many as Steps, and it never gets more than Steps.")
         .tag("generate");
     s.integer("shape.seed", 0).label("Seed").widget("number").group("Variation").range(0, 2147483647).step(1)
         .help("The same seed and settings give the same model. 0 picks a new one each time and records it.")
@@ -202,6 +210,9 @@ inix::Schema build() {
     s.integer("queue.concurrent", 1).label("Models at the same time").group("Together")
         .effect("Each model is ready sooner and memory use stays low.", "More people served at once, each more slowly; too many run out of memory.").range(1, 8).step(1)
         .help("How many requests the server works on at once; the rest wait in line. Each one loads the engine and weights again: about 6 GB of memory at Detail 512 with q8 weights, more above. On one graphics card they share its speed. Lowering it lets running ones finish.");
+    s.toggle("queue.overlap", true).label("Start the next while one is finished").group("Together")
+        .effect("The next model starts while the processor makes the last one watertight and smaller: the graphics chip is not needed for that.", "Each model is done completely before the next starts.")
+        .help("Finishing takes the processor only, 20 seconds to a few minutes, and up to a few GB of memory at Detail 1024 and above. Turn it off on a machine that runs out of memory.");
     s.integer("queue.max_waiting", 50).label("Longest queue").group("Limits")
         .effect("People are turned away sooner.", "Longer lines and more pictures on disk.").range(1, 1000).step(1)
         .help("New requests are refused beyond this many waiting.");
@@ -280,9 +291,20 @@ inix::Schema build() {
         .option("flux2", "FLUX.2 klein 4B", "Four steps, so much quicker.")
         .option("flux3", "FLUX.3 klein", "Newer than FLUX.2, and larger.")
         .help("Draws pictures from words. Switch it on the AI model page or beside the words: there it is also loaded and tried at once.");
+    s.choice("draw.precision", "standard").label("Precision").group("Model")
+        .option("standard", "Standard", "The smaller files: about 12 GB in memory.")
+        .option("full", "Full", "Cleaner faces and fine parts. About 21 GB in memory.")
+        .help("How exactly Qwen-Image and its Turbo are stored: twice the size at full precision. Where the full files are missing, or for another model, the standard ones are used. The installer gets and turns on the full ones from 48 GB for the graphics chip; on such a chip they are also the quicker ones.");
     s.toggle("draw.keep", true).label("Keep it in memory").group("Model")
         .effect("Loaded for each picture.", "Always ready: a picture starts at once.")
-        .help("The picture model stays in the graphics chip's memory while no 3D model is made. It makes room when one starts and comes back afterwards. Turbo takes about 12 GB.");
+        .help("The picture model stays in the graphics chip's memory while no 3D model is made. It makes room when one starts and comes back afterwards, unless it may stay beside them. Turbo takes about 12 GB.");
+    s.toggle("draw.beside", false).label("Stay beside 3D models").group("Model")
+        .effect("Makes room for each 3D model, and is loaded again for the next picture.", "Both stay in memory: a picture starts at once, also right after a 3D model.")
+        .help("The picture model keeps its place in memory while 3D models are made. They still take turns on the graphics chip. For a chip with 48 GB or more: the picture model needs up to 20 GB while it draws, beside what the 3D models take.")
+        .when("draw.keep=on");
+    s.integer("draw.concurrent", 1).label("Pictures at the same time").group("Model")
+        .effect("One after the other: each is ready soonest, and the model is in memory once.", "More people see their picture grow at once, each more slowly, and each one loads the model into the graphics chip's memory once more.").range(1, 4).step(1)
+        .help("They share the graphics chip's speed, so together they take as long as one after the other. Each needs the model's memory for itself while it draws: about 21 GB for Turbo, 30 GB at full precision. The server draws no more at once than fit where it knows the chip's memory (AMD on Linux): 3 of Turbo or 2 at full precision in 65 GB. The further copies leave the memory when no picture waits and before a 3D model is made.");
     s.path("draw.server", "build/painter/bin/sd-server").label("Drawing program that stays").group("Files")
         .help("sd-server of stable-diffusion.cpp, built by `make painter`. Without it the model is loaded for each picture.")
         .when("draw.keep=on").tag("local");

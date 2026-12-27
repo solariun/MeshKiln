@@ -425,6 +425,58 @@
      std::vector<float> tf; timestep_embedding(t_scaled, tf);
      ggml_backend_tensor_set(gh0_,  xt.data(), 0, xt.size() * 4);
      ggml_backend_tensor_set(gtf_,  tf.data(), 0, tf.size() * 4);
+@@ -250,9 +262,16 @@
+ // interval, safety net, progress, trace. `velocity` fills `pred` for one step.
+ using StepVelocity = std::function<void(const std::vector<float>& sample, float t, float gs,
+                                         std::vector<float>& pred, int& n_fwd)>;
+-static std::vector<float> euler_loop(std::vector<float> sample, const SamplerParams& sp,
++static std::vector<float> euler_loop(std::vector<float> sample, const SamplerParams& asked,
+                                      std::vector<std::vector<float>>* trace, int n_views,
+                                      const StepVelocity& velocity) {
++    // MeshKiln: the rough form is settled in fewer steps than the detail needs. MESHKILN_ROUGH_STEPS gives
++    // the first stage, the only one that bends its time by 5, steps of its own.
++    SamplerParams sp = asked;
++    if (sp.rescale_t == 5.0f) if (const char* e = std::getenv("MESHKILN_ROUGH_STEPS")) {
++        const int n = atoi(e);
++        if (n > 0 && n < sp.steps) sp.steps = n;
++    }
+     const size_t Nst = sample.size();
+     std::vector<float> ts(sp.steps + 1);
+     for (int i = 0; i <= sp.steps; ++i) {
+@@ -331,21 +350,32 @@
+     const size_t N = (size_t)mv.n_tok;
+     const size_t C = Nst / N;
+     std::vector<float> view_pred, neg;
++    // MeshKiln: with MESHKILN_VIEW_TURNS four or more views take turns, every other one in a step: front and
++    // back, then the sides. Each is weighted among those of its turn, and a step costs about half the passes.
++    const bool turns = std::getenv("MESHKILN_VIEW_TURNS") != nullptr && V >= 4 && V % 2 == 0;
++    std::vector<float> among[2];
++    if (turns) for (int k = 0; k < 2; ++k) {
++        among[k].assign(N, 0.0f);
++        for (int v = k; v < V; v += 2) for (size_t n = 0; n < N; ++n) among[k][n] += mv.weights[(size_t)v * N + n];
++    }
++    int step = 0;
+     return euler_loop(std::move(sample), sp, trace, V,
+         [&](const std::vector<float>& x, float t, float gs, std::vector<float>& acc, int& n_fwd) {
++            const int turn = step++ & 1;
+             // Every view's negative is the same zero tensor at the same (x_t, t): one forward
+             // serves all of them, so a guided step costs V+1 forwards instead of 2V.
+             const bool need_neg = gs != 1.0f;
+             if (need_neg) { neg = fwd(x, 1000.0f * t, mv.neg); ++n_fwd; }
+             acc.assign(Nst, 0.0f);
+             for (int v = 0; v < V; ++v) {
++                if (turns && (v & 1) != turn) continue;
+                 guided_velocity(fwd, x, t, gs, mv.cond[(size_t)v], mv.neg, sp,
+                                 need_neg ? &neg : nullptr, view_pred, nullptr, n_fwd);
+                 // Per-view safety net, so one bad view cannot poison the blend.
+                 if (!no_fix) for (float& p : view_pred) if (!std::isfinite(p)) p = 0.0f;
+                 const float* w = mv.weights + (size_t)v * N;
+                 for (size_t n = 0; n < N; ++n) {
+-                    const float wn = w[n];
++                    const float wn = turns ? (among[turn][n] > 1e-12f ? w[n] / among[turn][n] : 2.0f / V) : w[n];
+                     float* a = acc.data() + n * C;
+                     const float* p = view_pred.data() + n * C;
+                     for (size_t c = 0; c < C; ++c) a[c] += p[c] * wn;
 --- a/src/remesh_dc.cpp
 +++ b/src/remesh_dc.cpp
 @@ -1,3 +1,4 @@
@@ -499,3 +551,17 @@
      std::vector<std::thread> pool;
      const int chunk = (T + nthreads - 1) / nthreads;
      for (int i = 0; i < nthreads; ++i) {
+--- a/thirdparty/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/thirdparty/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -8919,7 +8919,10 @@
+     // If the device is not an UMA device the memory is host-accessible through rebar. While writing
+     // through PCIe is sufficient fast reading back data from PCIe is slower than going through
+     // the HW device to host copy path.
+-    if(src->memory_property_flags & vk::MemoryPropertyFlagBits::eHostVisible && src->device->uma) {
++    // MeshKiln: memory that is not HOST_CACHED is mapped for writing, and the processor reads it many times
++    // slower than the chip copies it to the staging buffer, which is cached. Only short reads stay direct.
++    if(src->memory_property_flags & vk::MemoryPropertyFlagBits::eHostVisible && src->device->uma &&
++       ((src->memory_property_flags & vk::MemoryPropertyFlagBits::eHostCached) || width * height <= 65536)) {
+         GGML_ASSERT(src->memory_property_flags & vk::MemoryPropertyFlagBits::eHostCoherent);
+ 
+         std::lock_guard<std::recursive_mutex> guard(src->device->mutex);

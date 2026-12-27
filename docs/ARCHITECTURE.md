@@ -65,16 +65,32 @@ own ggml, apart from the engine's.
 
 A picture and a 3D model never use the graphics chip together: `Queue::takeChip` waits until the models
 being made are done and keeps new ones from starting until `freeChip`. So a picture waits for one model at
-most, not for the whole line.
+most, not for the whole line. Drawn together both are slower than one after the other (E46).
+
+Qwen-Image and its Turbo have a second set of files, `kFull` in `src/Draw.cpp`: the network at full
+precision and a larger reader of words and pictures. `draw.precision = full` uses them where all are on
+the server, and the standard ones otherwise, so the setting never stops a drawing.
 
 A chip that hung leaves rubbish and still reports success, so a statue with colors in it is drawn again once, with the program started anew.
 
 `src/Keeper.cpp` keeps the model in memory: it starts `sd-server` as a child, on a socket file in
 `work/pictures/` instead of a port, and asks it for each picture. It is stopped before a 3D model is made
-(`Queue::clearing`) and started again with a tiny picture when nothing has wanted the chip for five seconds. If it
+(`Queue::clearing`), unless `draw.beside` says the chip has room for both, and started again with a tiny picture when nothing has wanted the chip for five seconds. If it
 cannot stay, or with "Keep it in memory" off, `sd-cli` loads the model for each picture.
 Choosing another model loads it and draws a small test at once: "online" on the page means that it worked, not
 that a setting was saved. The steps on the panel come from what the program reports.
+
+`draw.concurrent` pictures are drawn at the same time (D48). `Draw` has four hands, each a thread with a
+`Keeper` of its own (`painter.sock`, `painter-2.sock`, ...); those beyond the setting rest. The lowest free
+hand takes the next picture, and a further copy of the model is started only when the ones before it have
+answered, so it is the newest copy that finds the memory full. When a copy falls while others are in memory,
+that many do not fit: its picture goes back in line, and `together()` allows fewer until the model, the
+precision or the setting changes or the server starts again. The further copies give their memory back
+when no picture waits, before another model is tested, and always before a 3D model (`Draw::clear`).
+Pictures share the chip with each other (`Queue::takeChip(..., shared)`), never with a 3D model.
+`Draw::fit` is the first limit: the chip's memory as Linux reports it for an AMD chip, divided by the model's
+files plus 7.5 GB of work. It is needed because Linux does not refuse memory at the chip's limit; it moves
+idle memory aside, so nothing falls until the whole machine is short (E56).
 
 ## The subject first
 
@@ -149,6 +165,10 @@ an interrupted request back at the front.
 `queue.concurrent` threads work on the line, each with its own engine process; a request that ends
 wakes the others. Waiting times are worked out by handing the line to the first free place.
 
+A model's last steps (closing gaps, making it watertight, simplifying) are the processor's alone. With
+`queue.overlap` such a request is marked `tail` and gives up its place, so the next one starts on the chip
+meanwhile: `Queue::chip` counts those that hold a place. Not before pieces, which are painted on the chip.
+
 Models from several views are timed apart (`1024-4v`); a number not measured yet lies between its neighbours, or counts every view in full.
 Time left comes from what this machine did before: `work/times.json` holds a moving average for
 each detail level and AI model, with and without color, at 12 steps; `512@2` is
@@ -170,9 +190,24 @@ in seconds:
 
 ## Speed
 
-`engine/speed.patch` changes copies of eight engine files at build time (spec.md, D16). To change it:
-edit copies of the files, and write the difference from the originals with paths `a/src/...` and
-`b/src/...`. `make engine` applies it, or warns.
+`engine/speed.patch` changes copies of nine engine files at build time (spec.md, D16). To change it:
+edit the copies in `build/engine/meshkiln-speed/`, and write the difference from the originals with paths
+`a/src/...` and `b/src/...`, one file after the other in the order they are in now:
+`diff -u --label a/F --label b/F external/trellis.cpp/F build/engine/meshkiln-speed/F`. `make engine`
+applies it, or warns. `engine/finish.cmake` swaps the copies in for the engine's library and, for the one
+file of the graphics layer, for `ggml-vulkan`.
+
+Three things in it are not about the networks' arithmetic:
+
+- Results are read back through the staging buffer (`ggml_vk_buffer_read_2d`). On a chip that shares the
+  computer's memory the buffers are mapped for writing, and the processor reads such memory many times
+  slower. Same numbers, less waiting: E49.
+- `MESHKILN_ROUGH_STEPS` gives the first network steps of its own (`shape.rough_steps`, D46).
+  `Queue::engineCommand` sets it through `/usr/bin/env`, so each request has its own; an engine built
+  without the patch ignores it.
+- `MESHKILN_VIEW_TURNS` lets four or more views take turns, the even ones in one step and the odd ones in
+  the next, each weighted among those of its turn (`image.turns`, D47). The server keeps the views as
+  front, right, back, left, so the turns are front and back, then the sides. Set as the line above.
 
 ## The page
 

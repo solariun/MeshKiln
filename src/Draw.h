@@ -34,16 +34,19 @@ public:
     bool remove(const std::string& id, const std::string& owner, std::string& err, bool forget = false);   // stops a running one, which stays on the list unless forgotten
     std::string file(const std::string& id) const;                                     // the PNG, or empty
     // Turns another model on, then loads it and draws a small test, told step by step in state.
-    bool use(const std::string& model, std::string& err);
+    bool use(const std::string& model, const std::string& precision, std::string& err);   // precision: standard, full, or empty for as it is
     // One flat colour for each part of a grey model seen from four sides. The caller has the chip.
     std::string colorParts(const std::string& sheet, bool small, const std::string& out, const std::string& log,
                            const std::function<bool()>& halted, const std::function<void(double)>& tell) const;
     std::vector<std::string> command(const std::string& model, const std::string& prompt, int w, int h, int steps, long long seed,
                                      const std::vector<std::string>& from, const std::string& out) const;
 
-    void clear() { keeper_.stop(); }   // out of the chip's memory, for a 3D model
-    // The program that stays, and what it is asked for.
-    std::vector<std::string> serverCommand(const std::string& model) const;
+    void clear();   // out of the chip's memory, for a 3D model: the further copies always, the first unless there is room for both
+    // The program that stays, and what it is asked for. copy: which of the copies that draw at the same time.
+    std::vector<std::string> serverCommand(const std::string& model, int copy = 0) const;
+    enum { kCopies = 4 };   // the most pictures at the same time, each with the model in memory once more
+    int together() const;   // how many are drawn at the same time now: the setting, or fewer when no more fit
+    int fit() const;        // how many copies of the model the graphics chip's memory holds while they draw; 0 when the system does not say
     static Json request(const std::string& model, const std::string& prompt, int w, int h, int steps, long long seed, const std::vector<std::string>& from);
 
 private:
@@ -54,16 +57,19 @@ private:
         long long seed, created, started, finished;
         double progress;
         bool cancel, forget, statue, used, turn, base;   // used: its 3D model was asked for, or another one was drawn instead
-        Item() : cols(0), fell(0), seed(0), created(0), started(0), finished(0), progress(0), cancel(false), forget(false), statue(false), used(false), turn(false), base(false) {}
+        bool taken;   // one of the hands has it, though it may still wait for the chip
+        Item() : cols(0), fell(0), seed(0), created(0), started(0), finished(0), progress(0), cancel(false), forget(false), statue(false), used(false), turn(false), base(false), taken(false) {}
     };
     typedef std::list<Item> Items;
     void load();
     void save(const Item& i) const;
-    void loop();
-    void paint(Item i);
+    void loop(int copy);
+    void paint(Item i, int copy);
+    bool mayDraw(int copy) const;   // with m_ held
     // Draws, with the model kept in memory if that is wanted and possible. The caller has the chip.
     std::string make(const std::string& model, const std::string& prompt, int w, int h, int steps, long long seed, const std::vector<std::string>& from,
-                     const std::string& out, const std::string& log, const std::function<bool()>& halted, const std::function<void(int, double)>& tell) const;
+                     const std::string& out, const std::string& log, const std::function<bool()>& halted, const std::function<void(int, double)>& tell, int copy = 0) const;
+    std::string kept(int copy, const char* ending) const { return work_ + "/painter" + (copy ? "-" + std::to_string(copy + 1) : std::string()) + ending; }
     bool keeps(const std::string& model) const;
     void warm();   // loads the model again while nothing else wants the chip
     void test(const std::string& model);
@@ -78,9 +84,11 @@ private:
     Settings& settings_;
     Queue& queue_;
     std::string work_;
-    mutable Keeper keeper_;
+    mutable Keeper keepers_[kCopies];
     mutable std::mutex unfit_;
     mutable std::string cannot_;   // the model that could not be kept; it is loaded for each picture instead
+    mutable int room_;             // how many copies fit, learned when one fell beside the others
+    mutable std::string roomFor_;  // the model, precision and setting that was learned with
     mutable std::mutex m_;
     std::condition_variable cv_;
     Items items_;
@@ -91,7 +99,9 @@ private:
     double progress_;
     long long since_, ended_;
     std::atomic<bool> stopping_;
-    std::thread thread_;
+    std::thread threads_[kCopies];   // one hand for each copy; those beyond the setting rest
+    bool busy_[kCopies];             // with m_
+    std::string drawing_[kCopies];   // the model each hand draws with
 };
 
 }  // namespace mk

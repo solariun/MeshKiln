@@ -318,12 +318,12 @@
   }
   function addFrom(file) { if (from.length >= 4) throw new Error("Four pictures at most. Remove one first."); from.push({ file, url: URL.createObjectURL(file) }); drawArt(); }
   const artFile = async i => new File([await (await fetch(`/api/pictures/${i.id}/png`)).blob()], (i.prompt.slice(0, 40).trim() || "picture") + ".png", { type: "image/png" });
-  async function useArt(m) { following = true; art = await api("POST", "/pictures/model", { use: m.id }); drawArt(); drawSwitch(); pollArt(); if (!$("page-model").hidden) drawWeights(); }
+  async function useArt(m, precision) { following = true; art = await api("POST", "/pictures/model", precision ? { use: m.id, precision } : { use: m.id }); drawArt(); drawSwitch(); pollArt(); if (!$("page-model").hidden) drawWeights(); }
   function drawArt() {
     if (!art) return;
     const now = art.models.find(m => m.used) || {};
     artWarn.textContent = art.state.changing ? "" : art.state.error ? art.state.error : !art.state.online ? "The picture model is not on the server yet. See the AI model page." : "";
-    artNote.textContent = art.state.changing ? `${now.label} is being turned on.` : `Drawn with ${now.label}, ${art.loaded ? "ready in memory" : "loaded when needed"}` + (now.seconds ? `, about ${span(now.seconds)} for a picture.` : ".");
+    artNote.textContent = art.state.changing ? `${now.label} is being turned on.` : `Drawn with ${now.label}${now.precise ? " at full precision" : ""}, ${art.loaded ? "ready in memory" : "loaded when needed"}` + (now.seconds ? `, about ${span(now.seconds)} for a picture.` : ".");
     artShapes.replaceChildren(...["portrait", "square", "landscape"].map(s => h("button", { type: "button", "aria-pressed": String(artShape() === s), onclick: () => { store.set("mk-shape", s); drawArt(); } }, s[0].toUpperCase() + s.slice(1))));
     artFrom.replaceChildren(...from.map((p, n) => h("span", {}, h("img", { src: p.url, alt: "Picture " + (n + 1) + " to start from" }), h("button", { type: "button", "aria-label": "Remove picture " + (n + 1), onclick: () => { URL.revokeObjectURL(p.url); from.splice(n, 1); drawArt(); } }, "\u00d7"))),
       from.length < 4 ? h("button", { type: "button", title: "Up to four. Then say above what to change, or how to put them together.", onclick: () => fromFile.click() }, from.length ? "Add another" : "Start from pictures") : "", "");
@@ -831,6 +831,14 @@
   const drawWeights = tell(async () => {
     const w = await api("GET", "/weights"), name = id => (w.types.find(t => t.id === id) || {}).label, missing = w.files.filter(f => !f.have);
     const state = !w.installed && missing.length === w.files.length ? "No files are installed yet." : (name(w.installed) ? `${name(w.installed)} is installed` : w.installed === "mixed" ? "Files of different types are installed; that works" : "Files are installed") + (missing.length ? `, without ${missing.map(f => f.name).join(", ")}.` : ", complete.");
+    // The picture model in use, stored smaller or more exact; only Qwen-Image has both.
+    const exact = () => {
+      const m = art && art.models.find(x => x.used);
+      if (!m || !m.full) return "";
+      const pick = (full, label, bytes, have) => h("button", { type: "button", disabled: !have, "aria-pressed": String(m.precise === full), onclick: tell(async () => { if (m.precise !== full) await useArt(m, full ? "full" : "standard"); }) }, label, h("small", {}, have ? gb(bytes) : "Not downloaded"));
+      return [h("p", {}, "The picture model, " + m.label + ": full precision gives cleaner faces and needs about half as much memory again."),
+        h("div", { class: "presets makers" }, pick(false, "Standard", m.bytes, m.files.every(f => f.have)), pick(true, "Full precision", m.full.bytes, m.full.have))];
+    };
     $("page-model").replaceChildren(h("div", {},
       h("h2", {}, "AI models"),
       h("h3", {}, "3D models are made by"), h("p", { class: "sub" }, "For everyone, until changed."), makers(false),
@@ -839,9 +847,10 @@
       missing.length ? h("p", { class: "err" }, state) : "",
       h("details", { class: "files", open: opened.has("all"), ontoggle: e => { if (e.target.open) opened.add("all"); else opened.delete("all"); } }, h("summary", {}, "Advanced"),
         topic("size", "Memory", "Smaller or more exact", h("p", {}, "The same model, stored smaller or more exact."),
-          h("div", { class: "presets makers" }, w.types.map(t => h("button", { type: "button", disabled: !t.ready, "aria-pressed": String(t.used), title: t.says, onclick: tell(async () => { if (!t.used) await use(t); }) }, t.label, h("small", {}, t.ready ? gb(t.bytes) : "Not downloaded"))))),
+          h("div", { class: "presets makers" }, w.types.map(t => h("button", { type: "button", disabled: !t.ready, "aria-pressed": String(t.used), title: t.says, onclick: tell(async () => { if (!t.used) await use(t); }) }, t.label, h("small", {}, t.ready ? gb(t.bytes) : "Not downloaded")))),
+          exact()),
         topic("get", "Download more", "One line to copy", h("p", {}, "Run a line on the server, in MeshKiln's folder. install_linux.sh gets everything."),
-          h("dl", { class: "cmds" }, [...w.types, ...w.extras, ...(art ? art.models : [])].map(t => [h("dt", {}, (PLAIN[t.id] || [t.label])[0]), h("dd", {}, h("code", {}, t.command), h("button", { type: "button", onclick: tell(async () => { if (!navigator.clipboard) throw new Error("Copying needs localhost or https. Select the line instead."); await navigator.clipboard.writeText(t.command); toast("Copied."); }) }, "Copy"))]))),
+          h("dl", { class: "cmds" }, [...w.types, ...w.extras, ...(art ? art.models : []), ...(art ? art.models.filter(m => m.full).map(m => ({ id: m.id + "-full", label: m.label + ", full precision", command: m.full.command })) : [])].map(t => [h("dt", {}, (PLAIN[t.id] || [t.label])[0]), h("dd", {}, h("code", {}, t.command), h("button", { type: "button", onclick: tell(async () => { if (!navigator.clipboard) throw new Error("Copying needs localhost or https. Select the line instead."); await navigator.clipboard.writeText(t.command); toast("Copied."); }) }, "Copy"))]))),
         topic("files", "Files", missing.length ? `${missing.length} missing` : "All here", h("p", {}, "Click a size to download. Keep the name. Folder: " + w.folder),
           h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["File", "Needed for", ...w.types.map(t => t.id), "Here"].map(x => h("th", {}, x)))),
             h("tbody", {}, w.files.map(f => h("tr", {}, h("td", {}, h("b", {}, f.name), h("small", {}, f.does)), h("td", {}, f.need), w.types.map(t => h("td", {}, out(f.links[t.id], gb(f.sizes[t.id])))), h("td", { class: f.have ? "good" : "sub" }, !f.have ? "no" : f.have === "same" ? "yes" : f.have === "other" ? "yes, other size" : f.have))),

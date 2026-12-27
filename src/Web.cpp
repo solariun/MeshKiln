@@ -229,7 +229,7 @@ Response Web::pictures(const Request& r) {
         Json in;
         if (!admin(r)) return Response::error(403, "Enter the settings password first, on the Settings page.");
         if (!Json::parse(r.body, in) || !in.isObject()) return Response::error(400, "Expected a JSON object.");
-        return draw_.use(in.get("use").asString(), err) ? done(draw_.list(owner)) : Response::error(422, err);
+        return draw_.use(in.get("use").asString(), in.get("precision").asString(), err) ? done(draw_.list(owner)) : Response::error(422, err);
     }
     if (id.empty() && r.method == "POST") {
         std::vector<inix::Part> parts;

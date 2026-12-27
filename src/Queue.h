@@ -30,8 +30,9 @@ struct Job {
     long long created, started, finished;
     double progress;
     int together;                               // most models made at the same time during this run
+    bool tail;                                  // being finished on the processor: the graphics chip is free for the next
     std::shared_ptr<std::atomic<bool> > cancel; // shared with the thread that makes it
-    Job() : forget(false), share(1), created(0), started(0), finished(0), progress(0), together(1), cancel(new std::atomic<bool>(false)) {}
+    Job() : forget(false), share(1), created(0), started(0), finished(0), progress(0), together(1), tail(false), cancel(new std::atomic<bool>(false)) {}
 };
 
 class Queue {
@@ -60,7 +61,8 @@ public:
     void wake() { cv_.notify_all(); }
     // The graphics chip for something other than a model: waits until the ones being made are done,
     // and no new one starts before freeChip. False when giveUp() said so, or the queue stops.
-    bool takeChip(const std::function<bool()>& giveUp);
+    // shared: others that ask so may have it at the same time, as several pictures do.
+    bool takeChip(const std::function<bool()>& giveUp, bool shared = false);
     void freeChip();
     int busy();
     bool wanted();                              // a model waits for the chip a guest has
@@ -87,6 +89,7 @@ private:
     double per12(const std::string& kind, size_t views, int n) const;
     void learn(const Job& j, double seconds);
     int running() const;
+    int chip() const;                           // those of them that use the graphics chip
     static std::string kind(const Values& v);
     Json view(const Job& j, const std::string& owner) const;
 
@@ -101,7 +104,8 @@ private:
     Json times_;
     std::string lastOwner_;
     int guests_;                                // those in or waiting for takeChip
-    bool guest_;                                // one of them has the chip
+    int in_;                                    // how many of them have the chip
+    bool alone_;                                // the one that has it does not share it
     std::atomic<bool> stopping_;
     std::vector<std::thread> threads_;
 };

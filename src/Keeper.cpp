@@ -90,6 +90,7 @@ void Keeper::end() {
     halt_ = true;
     if (thread_.joinable()) thread_.join();
     halt_ = false;
+    ready_ = false;
     if (!socket_.empty()) std::remove(socket_.c_str());
 }
 
@@ -120,6 +121,7 @@ std::string Keeper::draw(const std::vector<std::string>& argv, int niceness, dou
             if (std::time(NULL) - t0 > 120) { end(); return "The picture model did not answer."; }
             rest(100);
         }
+        ready_ = true;
     }
     Json j;
     if (!ask("POST", "/sdcpp/v1/img_gen", request.dump(), s) || !Json::parse(s, j) || !safeId(j.get("id").asString())) { end(); return "The picture model did not take the request."; }

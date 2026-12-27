@@ -14,9 +14,13 @@ namespace mk {
 
 class Keeper {
 public:
-    Keeper() : over_(true), halt_(false) {}
+    Keeper() : over_(true), halt_(false), ready_(false) {}
     ~Keeper() { stop(); }
-    bool holds(const std::vector<std::string>& argv) const;   // that very program is up
+    bool holds(const std::vector<std::string>& argv) const;   // that very program was started and has not ended
+    bool up(const std::vector<std::string>& argv) const { return holds(argv) && ready_; }   // and it has answered: its model is in memory
+    bool alive() const { return !over_; }
+    // The fault says that the program itself fell or never answered, not that one picture went wrong.
+    static bool fell(const std::string& fault) { return fault.compare(0, 18, "The picture model ") == 0; }
     // Draws one picture with it, starting it first if need be. Returns the fault in words, or empty.
     // tell(step, part): 2 reads the words, 3 loads the painter, 4 draws; part runs from 0 to 1.
     std::string draw(const std::vector<std::string>& argv, int niceness, double timeoutSeconds, const std::string& socket, const std::string& log,
@@ -29,7 +33,7 @@ private:
     mutable std::mutex m_, use_;   // m_: argv_; use_: one picture or one stop at a time
     std::vector<std::string> argv_;
     std::string socket_;
-    std::atomic<bool> over_, halt_;
+    std::atomic<bool> over_, halt_, ready_;
     std::thread thread_;
 };
 
