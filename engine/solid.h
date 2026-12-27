@@ -6,8 +6,10 @@
 //   1. distance to the skin on a grid; nodes closer than one cell are "wall"
 //   2. flood from outside. If the inside leaks out through gaps, thicken the wall step by step
 //      until it holds, then let the outside grow back by as much, so real hollows stay open
-//   3. everything not outside is solid: marching tetrahedra (always closed and two-sided)
-//   4. pull the vertices back onto the skin, which restores sharp detail
+//   3. everything not outside is solid, and is meshed with marching tetrahedra (always closed and two-sided)
+//   4. parts of real size that do not touch the body (a wheel in its arch) are joined to it with a short
+//      rod, because a print of loose parts falls apart; crumbs are removed
+//   5. pull the vertices back onto the skin, which restores sharp detail
 #pragma once
 #include <algorithm>
 #include <atomic>
@@ -16,6 +18,7 @@
 #include <cstdio>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "threads.h"
@@ -30,8 +33,148 @@ template <class F> void parallel(int64_t n, F f) {
     for (auto& x : t) x.join();
 }
 
+// A loose part is no crumb when it is this long, as a share of the whole, and has this share of the body.
+const double kLong = 0.08, kBulk = 0.003;
+
+// Works on a grid where 1 is air and 0 is solid. Parts under `drop` of the body's size go, unless they are of real
+// size; those are joined over a gap of up to `reach` cells with a rod of `radius` cells. Farther ones stay apart.
+inline void joinLoose(std::vector<uint8_t>& out, int64_t X, int64_t Y, int64_t Z, double drop, int reach, double radius) {
+    const int64_t sx = Y * Z, sy = Z, N = X * Y * Z, side[6] = {sx, -sx, sy, -sy, 1, -1};
+    std::vector<int64_t> near;   // the edges of the tetrahedra, both ways: what they connect is one piece
+    for (int b = 1; b < 8; ++b) { const int64_t d = ((b & 1) ? sx : 0) + ((b & 2) ? sy : 0) + ((b & 4) ? 1 : 0); near.push_back(d); near.push_back(-d); }
+    struct Part { int64_t seed, cells, lo[3], hi[3]; };
+    std::vector<int64_t> q;
+    // Turns a whole piece from one value into another; the rim of the grid is air, so nothing runs off it.
+    auto paint = [&](int64_t seed, uint8_t from, uint8_t to, Part* p) {
+        q.assign(1, seed); out[(size_t)seed] = to;
+        while (!q.empty()) {
+            const int64_t i = q.back(); q.pop_back();
+            if (p) {
+                const int64_t at[3] = {i / sx, i % sx / sy, i % sy};
+                ++p->cells;
+                for (int k = 0; k < 3; ++k) { p->lo[k] = std::min(p->lo[k], at[k]); p->hi[k] = std::max(p->hi[k], at[k]); }
+            }
+            for (size_t d = 0; d < near.size(); ++d) { const int64_t j = i + near[d]; if (out[(size_t)j] == from) { out[(size_t)j] = to; q.push_back(j); } }
+        }
+    };
+    std::vector<Part> parts;   // 2 = solid, not decided yet
+    for (int64_t i = 0; i < N; ++i) if (!out[(size_t)i]) { Part p = {i, 0, {X, Y, Z}, {0, 0, 0}}; paint(i, 0, 2, &p); parts.push_back(p); }
+    if (parts.empty()) return;
+    std::sort(parts.begin(), parts.end(), [](const Part& a, const Part& b) { return a.cells > b.cells; });
+    auto length = [](const Part& p) { double s = 0; for (int k = 0; k < 3; ++k) s += (double)(p.hi[k] - p.lo[k]) * (double)(p.hi[k] - p.lo[k]); return std::sqrt(s); };
+    const Part body = parts[0];
+    paint(body.seed, 2, 0, nullptr);
+    std::vector<Part> loose;
+    int gone = 0, joined = 0, apart = 0;
+    for (size_t n = 1; n < parts.size(); ++n) {
+        const Part& p = parts[n];
+        if ((double)p.cells >= kBulk * (double)body.cells && length(p) >= kLong * length(body)) loose.push_back(p);
+        else if ((double)p.cells < drop * (double)body.cells) { paint(p.seed, 2, 1, nullptr); ++gone; }
+        else paint(p.seed, 2, 0, nullptr);
+    }
+    // A part may reach the body only by way of another one, so go round until nothing changes.
+    for (bool again = true; again;) {
+        again = false;
+        for (size_t n = 0; n < loose.size(); ++n) {
+            // Outwards from the part through the air (3 = seen), until the body is met.
+            std::vector<std::pair<int64_t, int64_t>> ring, next;   // where, and from which cell of the part
+            std::vector<int64_t> seen;
+            const Part p = loose[n];
+            for (int64_t x = p.lo[0]; x <= p.hi[0]; ++x) for (int64_t y = p.lo[1]; y <= p.hi[1]; ++y) for (int64_t z = p.lo[2]; z <= p.hi[2]; ++z) {
+                const int64_t i = x * sx + y * sy + z;
+                if (out[(size_t)i] == 2) for (int d = 0; d < 6; ++d) if (out[(size_t)(i + side[d])] == 1) { ring.push_back(std::make_pair(i, i)); break; }
+            }
+            // The box may hold cells of another loose part; only this one's count.
+            paint(p.seed, 2, 4, nullptr);
+            size_t keep = 0;
+            for (size_t r = 0; r < ring.size(); ++r) if (out[(size_t)ring[r].first] == 4) ring[keep++] = ring[r];
+            ring.resize(keep);
+            int64_t from = -1, to = -1;
+            double best = 1e30;
+            // First like an axle: from its middle along its shortest side, where the part itself hides the rod.
+            int64_t mid[3], far[3] = {0, 1, 2};
+            for (int k = 0; k < 3; ++k) mid[k] = (p.lo[k] + p.hi[k]) / 2;
+            std::sort(far, far + 3, [&](int64_t a, int64_t b) { return p.hi[a] - p.lo[a] < p.hi[b] - p.lo[b]; });
+            const int64_t one[3] = {sx, sy, 1}, most[3] = {X, Y, Z};
+            for (int k = 0; k < 2 && from < 0; ++k) for (int64_t sign = -1; sign <= 1; sign += 2) {
+                int64_t at = mid[far[k]], i = mid[0] * sx + mid[1] * sy + mid[2], last = -1;
+                for (int gap = 0; at > 0 && at < most[far[k]] - 1 && gap <= 2 * reach; at += sign, i += sign * one[far[k]]) {
+                    if (out[(size_t)i] == 4) { last = i; gap = 0; }
+                    else if (last < 0) continue;
+                    else if (out[(size_t)i] == 0) { if ((double)gap * gap < best) { best = (double)gap * gap; from = last; to = i; } break; }
+                    else if (out[(size_t)i] == 1) ++gap;
+                    else break;
+                }
+            }
+            // Else where it is nearest.
+            for (int step = 0; step <= reach && from < 0 && !ring.empty(); ++step) {
+                next.clear();
+                for (size_t r = 0; r < ring.size(); ++r) for (int d = 0; d < 6; ++d) {
+                    const int64_t j = ring[r].first + side[d], x = j / sx, y = j % sx / sy, z = j % sy;
+                    if (out[(size_t)j] == 0) {
+                        const int64_t o = ring[r].second;
+                        const double a = (double)(x - o / sx), b = (double)(y - o % sx / sy), c = (double)(z - o % sy), l = a * a + b * b + c * c;
+                        if (l < best) { best = l; from = o; to = j; }
+                    } else if (out[(size_t)j] == 1 && x > 0 && y > 0 && z > 0 && x < X - 1 && y < Y - 1 && z < Z - 1) {
+                        out[(size_t)j] = 3; seen.push_back(j); next.push_back(std::make_pair(j, ring[r].second));
+                    }
+                }
+                ring.swap(next);
+            }
+            for (size_t i = 0; i < seen.size(); ++i) out[(size_t)seen[i]] = 1;
+            if (from < 0) { paint(p.seed, 4, 2, nullptr); continue; }
+            paint(p.seed, 4, 0, nullptr);
+            // The rod, a little into both, so that it holds.
+            const double a[3] = {(double)(from / sx), (double)(from % sx / sy), (double)(from % sy)}, b[3] = {(double)(to / sx), (double)(to % sx / sy), (double)(to % sy)};
+            const double l = std::max(1.0, std::sqrt(best)), u[3] = {(b[0] - a[0]) / l, (b[1] - a[1]) / l, (b[2] - a[2]) / l}, more = 0.5 * radius;
+            const int64_t w = (int64_t)std::ceil(radius + more) + 1, size[3] = {X, Y, Z};
+            int64_t s[3], e[3];
+            for (int k = 0; k < 3; ++k) { s[k] = std::max((int64_t)1, (int64_t)std::min(a[k], b[k]) - w); e[k] = std::min(size[k] - 2, (int64_t)std::max(a[k], b[k]) + w); }
+            for (int64_t x = s[0]; x <= e[0]; ++x) for (int64_t y = s[1]; y <= e[1]; ++y) for (int64_t z = s[2]; z <= e[2]; ++z) {
+                const double c[3] = {(double)x - a[0], (double)y - a[1], (double)z - a[2]}, t = c[0] * u[0] + c[1] * u[1] + c[2] * u[2];
+                const double r2 = c[0] * c[0] + c[1] * c[1] + c[2] * c[2] - t * t;
+                uint8_t& o = out[(size_t)(x * sx + y * sy + z)];
+                if (t >= -more && t <= l + more && r2 <= radius * radius && o == 1) o = 0;
+            }
+            std::printf("      joined a loose part of %.1f%% over a gap of %.0f cells\n", 100.0 * (double)p.cells / (double)body.cells, l);
+            loose.erase(loose.begin() + (long)n);
+            ++joined; again = true;
+            break;
+        }
+    }
+    for (size_t n = 0; n < loose.size(); ++n) { if (out[(size_t)loose[n].seed] == 2) paint(loose[n].seed, 2, 0, nullptr); ++apart; }
+    std::printf("      loose parts: %d joined, %d left apart, %d crumbs removed\n", joined, apart, gone);
+}
+
+// Without a grid, for a skin that is kept as it came: only the crumbs go.
+inline int dropCrumbs(const std::vector<float>& V, std::vector<int32_t>& F, double drop) {
+    std::vector<int32_t> up(V.size() / 3);
+    for (size_t i = 0; i < up.size(); ++i) up[i] = (int32_t)i;
+    auto find = [&](int32_t x) { while (up[(size_t)x] != x) { up[(size_t)x] = up[(size_t)up[(size_t)x]]; x = up[(size_t)x]; } return x; };
+    for (size_t i = 0; i + 2 < F.size(); i += 3) { up[(size_t)find(F[i + 1])] = find(F[i]); up[(size_t)find(F[i + 2])] = find(F[i]); }
+    struct Part { int64_t faces; float lo[3], hi[3]; };
+    std::unordered_map<int32_t, Part> parts;
+    for (size_t i = 0; i < F.size(); i += 3) {
+        const Part none = {0, {1e30f, 1e30f, 1e30f}, {-1e30f, -1e30f, -1e30f}};
+        Part& p = parts.emplace(find(F[i]), none).first->second;
+        ++p.faces;
+        for (int c = 0; c < 3; ++c) for (int k = 0; k < 3; ++k) { const float x = V[3 * (size_t)F[i + (size_t)c] + (size_t)k]; p.lo[k] = std::min(p.lo[k], x); p.hi[k] = std::max(p.hi[k], x); }
+    }
+    auto length = [](const Part& p) { return std::sqrt(std::pow(p.hi[0] - p.lo[0], 2.0) + std::pow(p.hi[1] - p.lo[1], 2.0) + std::pow(p.hi[2] - p.lo[2], 2.0)); };
+    const Part* body = nullptr;
+    for (const auto& p : parts) if (!body || p.second.faces > body->faces) body = &p.second;
+    if (!body) return 0;
+    auto crumb = [&](const Part& p) { return (double)p.faces < drop * (double)body->faces && !((double)p.faces >= kBulk * (double)body->faces && length(p) >= kLong * length(*body)); };
+    int gone = 0;
+    for (const auto& p : parts) gone += crumb(p.second);
+    size_t w = 0;
+    for (size_t i = 0; i < F.size(); i += 3) if (!crumb(parts.at(find(F[i])))) for (int c = 0; c < 3; ++c) F[w++] = F[i + (size_t)c];
+    F.resize(w);
+    return gone;
+}
+
 // verts/faces: the skin. maxGap: widest leak, in cells, that may be closed. False if there is nothing.
-inline bool solidify(const std::vector<float>& V, const std::vector<int32_t>& F, int cells, int maxGap,
+inline bool solidify(const std::vector<float>& V, const std::vector<int32_t>& F, int cells, int maxGap, double drop,
                      std::vector<float>& outV, std::vector<int32_t>& outF) {
     if (F.empty()) return false;
     const trellis::TriBvh bvh = trellis::TriBvh::build(V.data(), (int64_t)V.size() / 3, F.data(), (int64_t)F.size() / 3);
@@ -125,6 +268,9 @@ inline bool solidify(const std::vector<float>& V, const std::vector<int32_t>& F,
     }
     std::printf("      solid: grid %lldx%lldx%lld, core %lld cells, closed gaps up to %d cells\n",
                 (long long)X, (long long)Y, (long long)Z, (long long)core, 2 * k);
+
+    // Up to 4% of a unit away is "not quite touching"; the rod is 1.5% thick to each side.
+    joinLoose(out, X, Y, Z, drop, cells * 4 / 100, std::max(2.0, 0.015 * cells));
 
     // Marching tetrahedra, six to a cell. An edge is its lower node and one of seven directions.
     auto value = [&](int64_t i) -> float {

@@ -72,6 +72,9 @@ A photo or a flat drawing is drawn as a grey statue first, which makes a much be
 hands and the number of legs before you say "Looks good"; "Try again" draws it anew, with what you want changed.
 "Skip the statue" uses the picture as it is, for example when it already shows a statue.
 
+One picture may hold several views of the same thing, side by side: front, side, back. The page finds them, names them
+and uses all of them. Look at the names; "Change" puts a wrong one right.
+
 ## Pieces to paint apart
 
 Under "Print and paint in pieces" choose Few (up to 6), Normal (10) or Many (16, the arms apart too). When the model
@@ -93,7 +96,8 @@ At detail 512 with 12 steps, one picture took 2 minutes 34 seconds on a Ryzen AI
 built-in graphics and q4 weights, 3 minutes 18 with color, and 2 minutes with 8 steps. With f16, the installer's choice,
 it took 3 minutes 10. An M2 with
 16 GB takes roughly 10 minutes. Several at a time share the graphics chip: four together took 9 minutes. Detail 1024 and 1536 are meant for a strong graphics card. An STL
-has no color; with Color on, a colored GLB is kept beside it.
+has no color; with Color on, a colored GLB is kept beside it, except for a grey statue, which has no colors. More views take longer: four at
+Detail 1024 about an hour.
 
 ## Settings
 
@@ -122,7 +126,7 @@ There is no encryption and there are no accounts. Keep it on a network you trust
 | `make painter` | the program that draws pictures; `PAINTER_FLAGS=-DSD_VULKAN=ON` or `-DSD_CUDA=ON` on Linux |
 | `make splitter` | the program that cuts a model into pieces |
 | `make models WEIGHTS=q8` | weights; `q4` is smaller, `f16` larger; see Advanced on the AI models page |
-| `make test` | 293 checks, with a stand-in engine |
+| `make test` | 316 checks, with a stand-in engine |
 
 Submodules update by themselves; `UPDATE=0` leaves them alone.
 

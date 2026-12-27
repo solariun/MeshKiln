@@ -111,13 +111,13 @@ Response Web::jobs(const Request& r) {
     const std::string owner = cleanText(r.header("x-browser"), 64);
     std::string id, kind, err;
     tail(r.path, "/api/jobs", id, kind);
-    if (id.empty() && r.method == "GET") return done(queue_.list(owner).set("ai", online(settings_.all(), engineFaults(settings_.all()).empty())));
+    if (id.empty() && r.method == "GET") return done(queue_.list(owner).set("pictures", draw_.line(owner)).set("ai", online(settings_.all(), engineFaults(settings_.all()).empty())));
     if (id.empty() && r.method == "POST") {
         std::vector<inix::Part> parts;
         if (!r.parts(parts)) return Response::error(400, "Send the request as a form with a picture called front.");
         Values v;
         std::vector<Picture> pics;
-        std::string name, by, statue;
+        std::string name, by, statue, model;
         // An approved statue is on the server already: it is named instead of sent, and takes the place of the front.
         for (size_t i = 0; i < parts.size(); ++i) if (parts[i].name == "statue") statue = parts[i].data;
         if (!statue.empty()) {
@@ -126,9 +126,17 @@ Response Web::jobs(const Request& r) {
             const std::string f = draw_.statue(statue, owner, name);
             if (f.empty() || !readFile(f, p.data)) return Response::error(404, "That statue is not here any more, or it is not ready.");
             pics.push_back(p);
+            // One of several views is cut into them. The front gives the pose, the others the surface: drawn views never agree
+            // to the last finger, and a pose taken from all of them gets limbs twice.
+            const std::vector<Picture> all = draw_.views(statue, owner, err);
+            if (!err.empty()) return Response::error(500, err);
+            for (size_t i = 0; i < parts.size(); ++i) if (parts[i].name == "shape.model") model = parts[i].data;
+            if (all.size() > 1 && (model.empty() ? settings_.get("shape.model") : model) == "trellis") { pics = all; v["image.stages"] = "shape,tex"; }
+            else if (all.size() > 1) pics.assign(1, all[0]);
         }
         const size_t limit = (size_t)settings_.integer("server.upload_mb") << 20;
-        for (size_t k = 0; k < 4; ++k) for (size_t i = 0; i < parts.size(); ++i) {
+        const bool whole = pics.size() > 1;   // the statue brought all its sides
+        for (size_t k = 0; k < 4 && !whole; ++k) for (size_t i = 0; i < parts.size(); ++i) {
             if (parts[i].name != kSides[k] || parts[i].data.empty()) continue;
             if (!pics.empty() && pics.back().side == kSides[k]) return Response::error(400, std::string("There are two pictures of the ") + kSides[k] + ".");
             Picture p;
@@ -142,6 +150,17 @@ Response Web::jobs(const Request& r) {
             pics.push_back(p);
             if (k == 0 && name.empty()) { name = parts[i].file; name = name.substr(0, name.rfind('.')); }
         }
+        // What the person sent, when the model is made from something else: a statue of it, or views cut from it.
+        Picture sent;
+        if (!statue.empty()) {
+            const std::string f = draw_.start(statue, owner);
+            if (!f.empty() && readFile(f, sent.data)) sent.ext = f.substr(f.rfind('.') + 1);
+        }
+        for (size_t i = 0; i < parts.size(); ++i) if (parts[i].name == "original" && !parts[i].data.empty()) {
+            int w = 0, h = 0;
+            sent.data = parts[i].data;
+            if (sent.data.size() > limit || !pictureInfo(sent.data, sent.ext, w, h)) return Response::error(415, "The original picture is too large, or not a PNG or JPEG.");
+        }
         if (pics.empty() || pics[0].side != "front") return Response::error(422, "Add a picture of the front first.");
         for (size_t i = 0; i < parts.size(); ++i) {
             if (parts[i].name == "name" && !cleanText(parts[i].data, 80).empty()) name = parts[i].data;
@@ -149,6 +168,7 @@ Response Web::jobs(const Request& r) {
             else if (parts[i].name.find('.') != std::string::npos) v[parts[i].name] = parts[i].data;
         }
         v["image.statue"] = statue.empty() ? "off" : "on";   // kept with the model: what was done, not what was meant
+        if (!statue.empty()) v["texture.enabled"] = "off";   // grey clay has no colors to find
         name = cleanText(name, 80);
         const std::vector<std::string> faults = engineFaults(settings_.all());
         if (!faults.empty()) return Response::error(503, faults[0]);
@@ -165,6 +185,7 @@ Response Web::jobs(const Request& r) {
         for (int i = 0; i < 3; ++i) will[i] = v.count(about[i]) ? v[about[i]] : settings_.get(about[i]);
         const std::string wrong = modelFault(settings_.get("engine.models"), will[0], will[1], will[2] == "on", pics.size());
         if (!wrong.empty()) return Response::error(wrong.find(".gguf") != std::string::npos ? 503 : 422, wrong);
+        if (!sent.ext.empty()) { sent.side = "original"; pics.push_back(sent); }
         id = queue_.add(name.empty() ? "Model" : name, cleanText(by, 40), owner, v, pics, err);
         if (id.empty()) return Response::error(422, err);
         if (!statue.empty()) draw_.approved(statue);
@@ -209,7 +230,8 @@ Response Web::pictures(const Request& r) {
         std::vector<inix::Part> parts;
         if (!r.parts(parts)) return Response::error(400, "Send the request as a form with the words as prompt.");
         std::vector<Picture> from;
-        std::string prompt, shape, name;
+        std::string prompt, shape, name, sides;
+        int cols = 0;
         bool statue = false;
         double wide = 0;
         long long seed = 0;
@@ -219,21 +241,24 @@ Response Web::pictures(const Request& r) {
             else if (parts[i].name == "shape") shape = parts[i].data;
             else if (parts[i].name == "name") name = parts[i].data;
             else if (parts[i].name == "statue") statue = parts[i].data == "on";
+            else if (parts[i].name == "sides") sides = parts[i].data;
+            else if (parts[i].name == "cols") cols = std::atoi(parts[i].data.c_str());
             else if (parts[i].name == "seed") seed = std::atoll(parts[i].data.c_str());
-            else if (parts[i].name == "picture" && !parts[i].data.empty()) {
+            else if ((parts[i].name == "picture" || parts[i].name == "original") && !parts[i].data.empty()) {
                 Picture p;
                 int w = 0, h = 0;
                 p.data = parts[i].data;
                 if (p.data.size() > limit) return Response::error(413, "A picture is larger than " + num((double)(limit >> 20)) + " MB.");
                 if (!pictureInfo(p.data, p.ext, w, h)) return Response::error(415, "A picture to start from is not a PNG or JPEG.");
                 if (w < 64 || h < 64 || (double)w * h > 64e6) return Response::error(422, "A picture to start from is too small or too large. Use 64 by 64 up to 64 million pixels.");
+                if (parts[i].name == "original") p.side = "original";
+                else wide = (double)w / h;
                 from.push_back(p);
-                wide = (double)w / h;
             }
         }
         if (shape.empty()) shape = !statue || wide < 0.85 ? "portrait" : wide > 1.18 ? "landscape" : "square";   // a statue is as wide as its picture
         if (seed < 0 || seed > 2147483647LL) return Response::error(422, "The seed is a number from 0 to 2147483647.");
-        id = draw_.add(prompt, owner, shape, seed, from, err, statue, name);
+        id = draw_.add(prompt, owner, shape, seed, from, err, statue, name, sides, cols);
         Json j = Json::object();
         return id.empty() ? Response::error(422, err) : Response::json(j.set("id", id), 202);
     }
@@ -367,6 +392,7 @@ Response Web::answer(const Request& r) {
     if (r.method == "GET" || r.method == "HEAD") {
         if (r.path == "/") return Response::asset(asset_index_html, asset_index_html_size, "text/html; charset=utf-8");
         if (r.path == "/app.js") return Response::asset(asset_app_js, asset_app_js_size, inix::mimeOf(r.path));
+        if (r.path == "/views.js") return Response::asset(asset_views_js, asset_views_js_size, inix::mimeOf(r.path));
         if (r.path == "/viewer.js") return Response::asset(asset_viewer_js, asset_viewer_js_size, inix::mimeOf(r.path));
         if (r.path == "/style.css") return Response::asset(asset_style_css, asset_style_css_size, inix::mimeOf(r.path));
         if (r.path == "/icon.svg") return Response::asset(asset_icon_svg, asset_icon_svg_size, inix::mimeOf(r.path));

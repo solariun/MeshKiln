@@ -24,9 +24,10 @@ curl -H "X-Browser: my-secret-1234" -F front=@cat.png -F name=Cat -F shape.steps
 | `POST /api/jobs/ID/first` | Make it next. Needs the settings right |
 | `GET /api/jobs/ID/log` | The engine's output, as text |
 
-`GET /api/jobs` answers `now`, `paused`, `concurrent`, the lists `running`, `waiting` and `recent`,
+`GET /api/jobs` answers `now`, `paused`, `concurrent`, `pictures` (everybody's, being drawn or waiting, before the next
+model; `id` and `name` only for the owner; `takes` and `elapsed` in seconds), the lists `running`, `waiting` and `recent`,
 `next_in` (when a request sent now would start) and `times` (seconds a run
-of each kind took here, at 12 steps). A kind is the detail, then `-direct3d` or `-pixal3d`, then `-color`: `512-direct3d-color`. Every entry has `id, name, by, mine, state, ai, detail, steps,
+of each kind took here, at 12 steps). A kind is the detail, then `-direct3d` or `-pixal3d`, then `-color`, then `-2v` to `-4v` when made from several views: `512-direct3d-color`, `1024-4v`. Every entry has `id, name, by, mine, state, ai, detail, steps,
 color, views, created, started, finished, error, model`. Running ones add `progress` (0 to 1),
 `stage`, `elapsed`, `left`. Waiting ones add `position`, `starts_in`, `ready_in`, in seconds. The
 times are missing until a similar model has been made once.
@@ -42,6 +43,7 @@ curl -H "X-Browser: my-secret-1234" -F picture=@cat.png -F "prompt=The same cat 
 | `POST /api/pictures` | Form fields: `prompt` (required), `shape` (`portrait`, `square`, `landscape`), `seed`, and `picture` up to four times. Answers 202 `{"id"}` |
 | `GET /api/pictures` | `items`: only those sent with your `X-Browser`, with `state, stage, progress, ahead, error`. `models`: the picture models, which are `ready` and `used`. `state`: below |
 | `POST /api/pictures` with `statue=on` | One `picture`, drawn as a grey statue. `prompt` is then optional and says what to change, `name` names the model, `shape` follows the picture. The item has `statue`, `name` and `used` (its model was asked for, or another one was drawn) |
+| `POST /api/pictures` with `sides` and `cols` | The `picture` of a statue holds several views in equal cells, `cols` in a row: `sides=front,right,back,left`, the front first. `original` is the picture as the person sent it, kept to show. A model of such a statue uses all its sides |
 | `POST /api/pictures/ID/again` | Yours once more from the same picture, with a new seed. For a statue `{"prompt": "without the hat"}` says what to change. Answers 202 `{"id"}` |
 | `GET /api/pictures/ID/from` | The first picture it started from, for its owner only |
 | `GET /api/pictures/ID/png` | The picture. Whoever has the address can see it |

@@ -30,14 +30,16 @@ calls it watertight, yet it is an eggshell: the test goblin at 100 mm held 9.9 c
 1. distance from every grid node to the skin; nodes nearer than one voxel are wall;
 2. flood from outside. While the flood leaks in, thicken the wall by a voxel, up to 6% of the
    model, then let the outside grow back by as much so that real hollows stay open;
-3. marching tetrahedra around everything that is not outside: closed by construction;
-4. pull the vertices 90% of the way back onto the skin, which restores sharp detail.
+3. `joinLoose`: a part that does not touch the body, such as a wheel, is joined to it with a rod through its middle, or at
+   the nearest point; crumbs go, and parts far away stay apart (spec.md, D38);
+4. marching tetrahedra around everything that is not outside: closed by construction;
+5. pull the vertices 90% of the way back onto the skin, which restores sharp detail.
 
 A cup stays a cup: its inside is reached by the flood. An opening narrower than 6% of the model
 counts as damage and is closed only if the inside cannot be held otherwise. Settings, Surface,
 Solid inside turns this off.
 
-After that: drop loose pieces, optional smoothing, quadric simplification (the engine's).
+After that: drop crumbs, optional smoothing, quadric simplification (the engine's).
 
 The colored copy keeps the engine's textured mesh. The STL beside it is made solid from the same
 mesh, so the two are separate files with the same outline.
@@ -77,6 +79,12 @@ that a setting was saved. The steps on the panel come from what the program repo
 On the Create page a picture is first drawn again as a grey statue (`Draw::add` with `statue`, the fixed words in
 `Draw::statueWords`). It waits in `work/pictures/ID/` until the person says it is good; `POST /api/jobs` with `statue=ID`
 then uses it as the front picture.
+
+A picture with several views of one thing is found by `web/views.js` in the page (spec.md, D37), which sends them as one
+sheet of equal cells with `sides` and `cols`. `Draw::statueWords` then asks for all views at once, and `Draw::views` cuts the
+drawn sheet along the cells into front, right, back and left for the engine. What the person sent is kept beside it as
+`original.png` or `.jpg`, only to be shown. `Draw::load` counts how often the server died while drawing an item (`fell`) and
+gives up at two.
 
 Before the engine runs, `meshkiln-finish --subject` (`engine/subject.h`) cuts the main subject out of every picture with the
 engine's own BiRefNet: also from pictures that arrive partly clear, where the engine would skip that step. With
@@ -135,6 +143,7 @@ an interrupted request back at the front.
 `queue.concurrent` threads work on the line, each with its own engine process; a request that ends
 wakes the others. Waiting times are worked out by handing the line to the first free place.
 
+Models from several views are timed apart (`1024-4v`); a number not measured yet lies between its neighbours, or counts every view in full.
 Time left comes from what this machine did before: `work/times.json` holds a moving average for
 each detail level and AI model, with and without color, at 12 steps; `512@2` is
 a run that shared the machine with one other. Without a measurement, n models are taken to need n

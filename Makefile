@@ -35,7 +35,7 @@ CXXFLAGS += -std=c++11 -Wall -Wextra -Wpedantic -MMD -MP -pthread -DMESHKILN_VER
 
 SRCS  := $(filter-out src/main.cpp,$(wildcard src/*.cpp))
 OBJS  := $(SRCS:src/%.cpp=build/obj/%.o)
-WEB   := web/index.html web/app.js web/viewer.js web/style.css web/icon.svg
+WEB   := web/index.html web/app.js web/viewer.js web/views.js web/style.css web/icon.svg
 LIBINIX := $(INIX)/build/lib/libinix.a
 TESTS := $(patsubst tests/%.cpp,build/%,$(wildcard tests/test_*.cpp))
 
@@ -58,6 +58,10 @@ build/obj/stb.o: src/stb.cpp src/Stb.h
 	$(CXX) -std=c++11 -O2 -w -isystem $(TRELLIS)/thirdparty/stb -c $< -o $@
 build/test_%: tests/test_%.cpp $(OBJS) $(LIBINIX)
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS)
+# The engine's side is C++17 and its headers are not ours to warn about.
+build/test_solid: tests/test_solid.cpp engine/solid.h engine/threads.h
+	@mkdir -p $(@D)
+	$(CXX) -O2 -std=c++17 -Wall -Wextra -pthread -Iengine -isystem $(TRELLIS)/include $< -o $@ $(LDFLAGS)
 
 engine:
 	$(CMAKE) -S $(TRELLIS) -B build/engine -DCMAKE_BUILD_TYPE=Release -DCMAKE_PROJECT_trellis_cpp_INCLUDE=$(CURDIR)/engine/finish.cmake $(ENGINE_FLAGS)

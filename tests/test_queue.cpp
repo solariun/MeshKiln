@@ -11,6 +11,7 @@
 #include <sys/un.h>
 #include <thread>
 #include <unistd.h>
+#include "Stb.h"
 #include "Util.h"
 #include "Web.h"
 using namespace mk;
@@ -111,6 +112,9 @@ int main() {
         Library l(s);
         CHECK(l.prepare());
         Queue q(s, l);
+        const std::string fell = d + "/work/pictures/20200101-000000-0123456789abcdef";   // the server died twice while drawing it
+        makeDirs(fell);
+        writeFile(fell + "/picture.json", "{\"prompt\":\"x\",\"owner\":\"unlucky\",\"model\":\"qwen\",\"state\":\"running\",\"fell\":1,\"from\":[]}");
         Draw draw(s, q);
         Web web(s, q, l, draw);
         s.onChange([&](const std::vector<std::string>&) { q.wake(); });
@@ -271,6 +275,10 @@ int main() {
         const char* paints[] = {"qwen-image-2.1-turbo-Q8_0.gguf", "qwen_image_2.1-Q8_0.gguf", "Qwen3VL-8B-Instruct-Q4_K_M.gguf", "mmproj-Qwen3VL-8B-Instruct-F16.gguf", "qwen_image_2.1_vae_bf16.safetensors", "flux-2-klein-4b-Q8_0.gguf", "Qwen3-4B-Q8_0.gguf", "flux2-vae.safetensors"};
         for (int i = 0; i < 8; ++i) writeFile(d + "/draw/" + paints[i], "x");
         draw.start();
+        {
+            const Json u = draw.list("unlucky").get("items");
+            CHECK(u.size() == 1 && u.at(0).get("state").asString() == "failed" && u.at(0).get("error").asString().find("twice") != std::string::npos);
+        }
         Json art = ann.get("/api/pictures");
         CHECK(art.get("state").get("online").asBool() && art.get("model").asString() == "turbo" && art.get("models").size() == 4);
         CHECK(draws(ann, "", "", "portrait").status == 422 && draws(ann, "x", "not a picture", "portrait").status == 415 && draws(ann, "x", "", "round").status == 422);
@@ -285,7 +293,7 @@ int main() {
         // A grey statue first: no words needed, shown to its owner, drawn again with a wish, and used once approved.
         const auto form = [&](Client& c, const std::string& path, const std::vector<std::pair<std::string, std::string> >& f) {
             std::string b;
-            for (size_t i = 0; i < f.size(); ++i) b += "--B\r\nContent-Disposition: form-data; name=\"" + f[i].first + (f[i].first == "picture" ? "\"; filename=\"a.png" : "") + "\"\r\n\r\n" + f[i].second + "\r\n";
+            for (size_t i = 0; i < f.size(); ++i) b += "--B\r\nContent-Disposition: form-data; name=\"" + f[i].first + (f[i].first == "picture" || f[i].first == "original" ? "\"; filename=\"a.png" : "") + "\"\r\n\r\n" + f[i].second + "\r\n";
             return c.ask("POST", path, b + "--B--\r\n", "multipart/form-data; boundary=B");
         };
         const auto item = [&](const std::string& id) { const Json l = ann.get("/api/pictures").get("items"); for (size_t i = 0; i < l.size(); ++i) if (l.at(i).get("id").asString() == id) return l.at(i); return Json::object(); };
@@ -301,6 +309,41 @@ int main() {
         const std::string rex = idOf(form(ann, "/api/jobs", {{"statue", st2}, {"image.statue", "off"}}));
         CHECK(!rex.empty() && item(st2).get("used").asBool() && ann.ask("DELETE", "/api/jobs/" + rex + "?forget").status == 200);
         CHECK(ann.ask("DELETE", "/api/pictures/" + st).status == 200 && ann.ask("DELETE", "/api/pictures/" + st2).status == 200);
+        // A sheet of several views: drawn as one statue, then cut along its cells; the front gives the pose. Other models get the front.
+        CHECK(form(ann, "/api/pictures", {{"statue", "on"}, {"picture", pic}, {"sides", "back,front"}, {"cols", "2"}}).status == 422 && form(ann, "/api/pictures", {{"statue", "on"}, {"picture", pic}, {"sides", "front,back,back"}, {"cols", "3"}}).status == 422);
+        CHECK(form(ann, "/api/pictures", {{"statue", "on"}, {"picture", pic}, {"sides", "front,back"}}).status == 422 && form(ann, "/api/pictures", {{"prompt", "a cat"}, {"picture", pic}, {"sides", "front,back"}, {"cols", "2"}}).status == 422);
+        const std::string sh = idOf(form(ann, "/api/pictures", {{"statue", "on"}, {"name", "Two"}, {"picture", pic}, {"original", pic}, {"sides", "front,right,back"}, {"cols", "2"}}));
+        CHECK(item(sh).get("sides").asString() == "front,right,back" && waitFor([&]() { return item(sh).get("state").asString() == "done"; }));
+        CHECK(readFile(d + "/work/pictures/" + sh + "/log.txt", log) && log.find("three views of one and the same subject, from the front, from one side and from behind, in rows of two") != std::string::npos);
+        const std::string many = idOf(form(ann, "/api/jobs", {{"statue", sh}, {"texture.enabled", "on"}})), alone = idOf(form(ann, "/api/jobs", {{"statue", sh}, {"shape.model", "direct3d"}}));
+        const Json cutUp = ann.get("/api/jobs/" + many);
+        CHECK(!cutUp.get("color").asBool());   // grey clay has no colors
+        CHECK(cutUp.get("views").asNumber() == 3 && cutUp.get("params").get("image.stages").asString() == "shape,tex" && (alone.empty() || ann.get("/api/jobs/" + alone).get("views").asNumber() == 1));
+        {
+            std::string cell;
+            int cw = 0, ch = 0, aw = 0, ah = 0;
+            CHECK(readFile(d + "/work/pictures/" + sh + "/back.png", cell) && pictureSize((const unsigned char*)cell.data(), (int)cell.size(), cw, ch) && pictureSize((const unsigned char*)pic.data(), (int)pic.size(), aw, ah) && cw == aw / 2 && ch == ah / 2);
+        }
+        {   // what the person sent goes along: with the statue, with another try, and with the 3D model's request
+            const std::string own = ann.ask("GET", "/api/pictures/" + sh + "/from").file, kept = ann.ask("GET", "/api/jobs/" + many + "/picture").file;
+            CHECK(own.find("original.png") != std::string::npos && kept.find("original.png") != std::string::npos && exists(kept));
+        }
+        // Several views take longer, and are timed apart from one; a number of views not measured yet counts each in full.
+        CHECK(waitFor([&]() { return ann.get("/api/jobs/" + many).get("state").asString() == "done"; }) && readFile(d + "/work/times.json", times) && times.find("\"512-3v\"") != std::string::npos);
+        { const Json t = ann.get("/api/jobs").get("times"); CHECK(t.get("512-3v").asNumber() > 0 && std::fabs(t.get("512-4v").asNumber() - 4 * t.get("512").asNumber()) < 1e-3); }
+        const std::string sh2 = idOf(ann.ask("POST", "/api/pictures/" + sh + "/again", "{}"));
+        CHECK(ann.ask("GET", "/api/pictures/" + sh2 + "/from").file.find("original.png") != std::string::npos);
+        {   // the line tells everybody what is being drawn, and only its owner whose it is
+            const std::string lined = idOf(form(ann, "/api/pictures", {{"statue", "on"}, {"name", "Lined"}, {"picture", pic}}));
+            const Json hers = ann.get("/api/jobs").get("pictures"), his = bob.get("/api/jobs").get("pictures");
+            CHECK(hers.size() >= 1 && his.size() >= 1);
+            const Json h = hers.at(hers.size() - 1), b = his.at(his.size() - 1);
+            CHECK(h.get("mine").asBool() && h.get("name").asString() == "Lined" && h.get("statue").asBool() && !b.get("mine").asBool() && b.get("statue").asBool() && b.get("name").asString().empty() && b.get("id").asString().empty());
+            ann.ask("DELETE", "/api/pictures/" + lined + "?forget");
+        }
+        CHECK(item(sh2).get("sides").asString() == "front,right,back");
+        ann.ask("DELETE", "/api/jobs/" + many + "?forget"); if (!alone.empty()) ann.ask("DELETE", "/api/jobs/" + alone + "?forget");
+        ann.ask("DELETE", "/api/pictures/" + sh2 + "?forget"); ann.ask("DELETE", "/api/pictures/" + sh);
         // One click: the other model waits for the 3D model being made, is loaded, tried, and then online.
         CHECK(waitFor([&]() { return ann.get("/api/jobs").get("running").size() == 1; }));
         CHECK(ann.ask("POST", "/api/pictures/model", "{\"use\":\"flux2\"}").status == 200 && s.get("draw.model") == "flux2");

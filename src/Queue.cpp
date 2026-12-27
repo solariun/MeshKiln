@@ -145,7 +145,7 @@ std::string Queue::add(const std::string& name, const std::string& by, const std
     for (size_t i = 0; i < pics.size(); ++i) {
         const std::string f = pics[i].side + "." + pics[i].ext;
         if (!writeFile(dirOf(j.id) + "/" + f, pics[i].data)) { removeTree(dirOf(j.id)); err = "The picture could not be saved."; return ""; }
-        j.pictures.push_back(std::make_pair(pics[i].side, f));
+        if (pics[i].side != "original") j.pictures.push_back(std::make_pair(pics[i].side, f));
     }
     saveJob(j);
     jobs_.push_back(j);
@@ -199,15 +199,26 @@ double Queue::per12(const std::string& kind, int n) const {
     return 0;
 }
 
+// "512-4v" is made from four views. Not measured yet: between one view and the next number measured, or else every view in full.
+double Queue::per12(const std::string& kind, size_t views, int n) const {
+    const double one = per12(kind, n);
+    if (views < 2) return one;
+    for (size_t v = views; v <= 4; ++v) {
+        const double t = per12(kind + "-" + num((double)v) + "v", n);
+        if (t > 0 && (v == views || one > 0)) return v == views ? t : one + std::max(0.0, t - one) * (double)(views - 1) / (double)(v - 1);
+    }
+    return one * (double)views;
+}
+
 double Queue::expected(const Job& j, int n) const {
     const double cut = cuts(j.v) ? times_.get(on(j.v, "parts.paint") ? "pieces" : "pieces-shape").asNumber() : 0;
     if (!j.of.empty()) return cut;
-    const double make = per12(kind(j.v), n) * real(j.v, "shape.steps") / 12;
+    const double make = per12(kind(j.v), j.pictures.size(), n) * real(j.v, "shape.steps") / 12;
     return make > 0 ? make + cut : 0;
 }
 
 void Queue::learn(const Job& j, double seconds) {
-    const std::string key = j.together == 1 ? kind(j.v) : kind(j.v) + "@" + num(j.together);
+    const std::string what = kind(j.v) + (j.pictures.size() > 1 ? "-" + num((double)j.pictures.size()) + "v" : ""), key = j.together == 1 ? what : what + "@" + num(j.together);
     const double t = seconds * 12 / real(j.v, "shape.steps"), old = times_.get(key).asNumber();
     times_.set(key, old > 0 ? 0.6 * old + 0.4 * t : t);
     writeFile(settings_.get("folders.work") + "/times.json", times_.dump());
@@ -221,6 +232,10 @@ Json Queue::view(const Job& j, const std::string& owner) const {
     o.set("of", j.of).set("cut", cuts(j.v) ? text(j.v, "parts.cut") : "");
     o.set("detail", text(j.v, "shape.resolution")).set("ai", text(j.v, "shape.model")).set("steps", real(j.v, "shape.steps")).set("color", on(j.v, "texture.enabled"));
     return o;
+}
+
+std::string originalIn(const std::string& dir) {
+    return exists(dir + "/original.png") ? dir + "/original.png" : exists(dir + "/original.jpg") ? dir + "/original.jpg" : "";
 }
 
 Json Queue::one(const std::string& id, const std::string& owner) {
@@ -271,8 +286,10 @@ Json Queue::list(const std::string& owner) {
     const char* const models[] = {"", "-direct3d", "-pixal3d"};
     for (int i = 0; i < 18; ++i) {   // what a request sent now would take
         const std::string k = std::string(details[i / 2 % 3]) + models[i / 6] + (i % 2 ? "-color" : "");
-        const double e = per12(k, std::max(n, std::min(limit, active + (int)w.size() + 1)));
-        if (e > 0) times.set(k, e);
+        for (size_t views = 1; views <= (i < 6 ? 4u : 1u); ++views) {   // only TRELLIS.2 takes several
+            const double e = per12(k, views, std::max(n, std::min(limit, active + (int)w.size() + 1)));
+            if (e > 0) times.set(views > 1 ? k + "-" + num((double)views) + "v" : k, e);
+        }
     }
     times.set("pieces", times_.get("pieces").asNumber()).set("pieces-shape", times_.get("pieces-shape").asNumber());
     // When a request sent now would start.
@@ -306,7 +323,8 @@ bool Queue::cancel(const std::string& id, const std::string& owner, bool rights,
 std::string Queue::picture(const std::string& id, const std::string& owner, bool rights) {
     std::lock_guard<std::mutex> lock(m_);
     for (Jobs::iterator i = jobs_.begin(); i != jobs_.end(); ++i) if (i->id == id && !i->pictures.empty() && (rights || (!owner.empty() && i->owner == owner))) {
-        const std::string f = dirOf(id) + "/" + i->pictures[0].second;
+        const std::string f = dirOf(id) + "/" + i->pictures[0].second, sent = originalIn(dirOf(id));
+        if (!sent.empty()) return sent;
         if (exists(f + ".cut.png")) return f + ".cut.png";   // what the model is really made from
         return exists(f) ? f : "";
     }
@@ -656,7 +674,7 @@ void Queue::run(const std::string& id) {
             const size_t type = from.rfind("models-");
             if (type != std::string::npos) extra.set("weights", from.substr(type + 7));
             model = library_.publish(j.name, dir + "/final.glb", color ? dir + "/raw.glb" : "", color ? dir + "/raw_base.png" : "",
-                                     dir + "/" + (j.pictures.empty() ? "" : j.pictures[0].second), j.v, extra, error);
+                                     !originalIn(dir).empty() ? originalIn(dir) : dir + "/" + (j.pictures.empty() ? "" : j.pictures[0].second), j.v, extra, error);
         }
     }
     const long long made = now();

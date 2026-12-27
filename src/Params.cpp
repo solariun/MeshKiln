@@ -104,7 +104,7 @@ inix::Schema build() {
         .tag("generate");
     s.real("mesh.drop", 2).label("Drop loose pieces under").group("Detail")
         .effect("Small loose parts stay.", "Only the larger parts stay.").unit("%").range(0, 50).step(0.5)
-        .help("Removes separate pieces smaller than this share of the largest one. 0 keeps all.")
+        .help("Removes separate pieces smaller than this share of the largest one; 0 keeps all. Parts of real size, such as a wheel, always stay, and are joined to the body when it is close.")
         .tag("generate").advanced();
     s.integer("mesh.band", 0).label("Skin thickness").group("Closed surface")
         .effect("Thinner walls.", "Thicker walls, softer corners.").range(0, 8).step(1)
@@ -164,7 +164,7 @@ inix::Schema build() {
 
     s.toggle("texture.enabled", false).label("Make a colored copy").group("Colored copy")
         .effect("Only the STL is made.", "A colored GLB is made as well; takes clearly longer.")
-        .help("Runs two more networks and adds a GLB with color. The STL is made from the same surface.")
+        .help("Runs two more networks and adds a GLB with color. The STL is made from the same surface. Not made from a grey statue, which has no colors.")
         .tag("generate");
     s.choice("texture.atlas", "1024").label("Color image size").group("Color image")
         .option("1024", "1K")

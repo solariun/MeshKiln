@@ -93,7 +93,7 @@ static int run(int argc, char** argv) {
         const int cells = std::min(res, 1024);
         std::vector<float> v;
         std::vector<int32_t> f;
-        closed = mk::solidify(m.verts, m.faces, cells, cells * 6 / 100, v, f);
+        closed = mk::solidify(m.verts, m.faces, cells, cells * 6 / 100, drop, v, f);
         if (closed) { m.verts.swap(v); m.faces.swap(f); }
         else std::printf("      nothing solid found; keeping the skin\n");
     } else if (remesh) {
@@ -107,10 +107,7 @@ static int run(int argc, char** argv) {
             std::printf("      remesh came back empty; keeping the welded surface\n");
         }
     }
-    if (drop > 0) {
-        const int n = trellis::drop_small_components(m.verts, m.faces, drop);
-        std::printf("      dropped %d loose pieces\n", n);
-    }
+    if (drop > 0 && !(remesh && closed)) std::printf("      dropped %d loose pieces\n", mk::dropCrumbs(m.verts, m.faces, drop));
     if (smooth > 0) trellis::taubin_smooth(m.verts, m.faces, smooth);
 
     std::printf("[finish 3/4] simplify: F=%d -> %d\n", m.F(), faces);
@@ -125,7 +122,7 @@ static int run(int argc, char** argv) {
                 trellis::weld_vertices(m.verts, m.faces, nullptr, step);
                 trellis::fill_small_holes(m.faces);
             }
-            if (drop > 0) trellis::drop_small_components(m.verts, m.faces, std::max(drop, 0.03f));
+            if (drop > 0) mk::dropCrumbs(m.verts, m.faces, drop);
         }
     }
     if (m.F() == 0) { std::fprintf(stderr, "[finish] nothing left of the mesh\n"); return 1; }

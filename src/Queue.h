@@ -16,7 +16,9 @@
 
 namespace mk {
 
-struct Picture { std::string side, ext, data; };   // side: front back left right
+// side: front back left right, or original: what the person sent, kept to compare with and never given to the engine
+struct Picture { std::string side, ext, data; };
+std::string originalIn(const std::string& dir);   // that file in a folder, or empty
 
 struct Job {
     std::string id, name, by, owner, state, stage, error, model;  // state: waiting running done failed cancelled
@@ -82,6 +84,7 @@ private:
     // Seconds with `n` models made at the same time; 0 when nothing like it ran yet.
     double expected(const Job& j, int n) const;
     double per12(const std::string& kind, int n) const;
+    double per12(const std::string& kind, size_t views, int n) const;
     void learn(const Job& j, double seconds);
     int running() const;
     static std::string kind(const Values& v);

@@ -46,9 +46,30 @@
   const setPic = tell(async (side, file) => {
     if (pics[side]) URL.revokeObjectURL(pics[side].url);
     delete pics[side];
-    if (file) { const f = await toPng(file); pics[side] = { file: f, url: URL.createObjectURL(f) }; if (side === "front" && !$("name").value) $("name").value = f.name.replace(/\.png$/, "").replace(/[_-]+/g, " ").slice(0, 60); }
+    if (file) { const f = await toPng(file); pics[side] = { file: f, url: URL.createObjectURL(f) }; if (side === "front" && !$("name").value) $("name").value = f.name.replace(/\.png$/, "").replace(/[_-]+/g, " ").slice(0, 60); if (side === "front") await lookFor(pics.front); }
     drawPics();
   });
+  // One picture with several views of the same thing: they are found here, shown, and all used. Only Everyday can use them.
+  async function lookFor(p) {
+    try { p.views = Views.find(await createImageBitmap(p.file)); } catch (e) { p.views = null; }
+    if (p.views && get("shape.model") !== "trellis") set({ "shape.model": "trellis" });
+  }
+  const sheet = () => pics.front && pics.front.views && !pics.front.single ? pics.front.views.filter(v => v.side) : null;
+  const asBlob = c => new Promise(r => c.toBlob(r, "image/png"));
+  const NAMES = { front: "Front", right: "Right side", back: "Back", left: "Left side", "": "Leave out" };
+  function drawViews() {
+    const p = pics.front;
+    if (!p || !p.views) return "";
+    if (p.single) return h("p", { class: "sub" }, "Used as one picture. ", h("button", { type: "button", class: "link", onclick: () => { p.single = false; drawPics(); } }, `Use its ${p.views.length} views`));
+    const all = get("shape.model") === "trellis";
+    return h("div", { class: "views" + (p.edit ? " edit" : "") }, h("b", {}, `${p.views.length} views of the same thing found`), h("p", { class: all ? "sub" : "warn" }, all ? "All sides will be used." + (p.edit ? " Right and left are as you see them from the front." : "") : `${aiName(get("shape.model"))} sees only the front. Everyday, under Advanced, uses all sides.`),
+      h("ul", {}, p.views.map((v, i) => {
+        const c = Views.turned(v), im = h("canvas", { width: Math.round(120 * c.width / c.height), height: 120, role: "img", "aria-label": NAMES[v.side] });
+        im.getContext("2d").drawImage(c, 0, 0, im.width, im.height);
+        const pick = h("select", { "aria-label": `View ${i + 1}`, onchange: () => { const had = v.side, other = p.views.find(o => o !== v && o.side === pick.value && pick.value); if (other) other.side = had; else if (had === "front") { toast("One view has to be the front."); drawPics(); return; } v.side = pick.value; drawPics(); } }, Object.entries(NAMES).map(([k, t]) => h("option", { value: k, selected: k === v.side }, t)));
+        return p.edit ? h("li", {}, im, pick, h("button", { type: "button", class: "link", "aria-pressed": String(v.flip), title: "Turn this view over, left to right", onclick: () => { v.flip = !v.flip; drawPics(); } }, v.flip ? "Mirrored" : "Mirror")) : h("li", { class: v.side ? "" : "out" }, im, h("span", {}, v.side ? NAMES[v.side] : "Left out"));
+      })), p.views.some(v => v.flip && v.side === "back") ? h("p", { class: "sub" }, "The back was mirrored, so that it fits the front.") : "", h("div", { class: "under" }, h("button", { type: "button", class: "link", onclick: () => { p.edit = !p.edit; drawPics(); } }, p.edit ? "Done" : "Change"), h("button", { type: "button", class: "link", onclick: () => { p.single = true; drawPics(); } }, "No, it is one picture")));
+  }
   function drop(side, big) {
     const p = pics[side], input = h("input", { type: "file", accept: "image/*", "aria-label": "Picture of the " + side, onchange: () => input.files[0] && setPic(side, input.files[0]) });
     const el = h("div", { class: "drop" + (p ? " full" : "") }, p ? h("img", { src: p.url, alt: "Your picture of the " + side }) : big ? h("p", {}, h("b", {}, "Add a picture"), "A photo or a drawing. Tap, drop or paste it here.", h("br"), "Best with one subject, seen whole.") : h("p", {}, side[0].toUpperCase() + side.slice(1)),
@@ -60,7 +81,7 @@
   }
   function drawPics() {
     drawArt();
-    $("pics").replaceChildren(drop("front", true), sides() ? h("div", { class: "sides" }, SIDES.slice(1).map(s => drop(s))) : "");
+    $("pics").replaceChildren(drop("front", true), drawViews(), sides() && !sheet() ? h("div", { class: "sides" }, SIDES.slice(1).map(s => drop(s))) : "");
     refresh();
   }
   addEventListener("paste", e => { const f = [...(e.clipboardData ? e.clipboardData.files : [])].find(f => f.type.startsWith("image/")); if (f && !$("page-create").hidden) { e.preventDefault(); if (images()) { tell(async () => addFrom(await toPng(f)))(); return; } setPic(many && pics.front ? SIDES.find(s => !pics[s]) || "front" : "front", f); } });
@@ -103,12 +124,14 @@
       return b;
     }));
   }
-  const count = () => SIDES.filter(s => pics[s] && (sides() || s === "front")).length;
+  const count = () => sheet() && get("shape.model") === "trellis" ? sheet().length : SIDES.filter(s => pics[s] && (sides() || s === "front")).length;
   // The picture becomes a grey statue first, which is looked at before the long wait. Real pictures of more sides stay as they are.
-  const statueFirst = () => get("image.statue") === "on" && count() < 2 && !!art && (art.state.online || art.state.changing);
+  const statueFirst = () => get("image.statue") === "on" && (sheet() || count() < 2) && !!art && (art.state.online || art.state.changing);
+  // Grey clay has no colors to find, so a statue gets no colored copy.
+  const tinted = () => get("texture.enabled") === "on" && !statueFirst();
   // What stands in the way of the chosen AI model, in words.
-  const aiFault = () => get("shape.model") === "pixal3d" && get("texture.enabled") === "on" && get("shape.resolution") === "512" ? "Look-alike has no colors at this quality. Choose Fine, or turn Color off."
-    : ((info.model_faults || {})[get("shape.model")] || {})[get("shape.resolution") + (get("texture.enabled") === "on" ? "-color" : "")] || "";
+  const aiFault = () => get("shape.model") === "pixal3d" && tinted() && get("shape.resolution") === "512" ? "Look-alike has no colors at this quality. Choose Fine, or turn Color off."
+    : ((info.model_faults || {})[get("shape.model")] || {})[get("shape.resolution") + (tinted() ? "-color" : "")] || "";
   const SHORT = {
     image: () => ({ auto: "automatic cut-out", birefnet: "neural cut-out", threshold: "white background" })[get("image.background")],
     shape: () => `${get("shape.resolution")}, ${get("shape.steps")} steps`, mesh: () => (+get("mesh.faces") ? nice(+get("mesh.faces")) : "all") + " triangles",
@@ -131,6 +154,8 @@
       return b;
     }));
     controls["shape.model"] = { set: () => {} };
+    let maker0 = get("shape.model");
+    updates.push(() => { if (maker0 !== get("shape.model")) { maker0 = get("shape.model"); if (pics.front && pics.front.views) drawPics(); } });
     updates.push(() => { const off = get("shape.model") !== "trellis"; if (views.disabled !== off) { views.disabled = off; views.checked = !off && many; drawPics(); } });
     const maker = h("section", { class: "cut", "aria-labelledby": "maker-title" }, h("h3", { id: "maker-title" }, "Made by"), makers(true)), quality = h("h3", { class: "over" }, "Quality");
     const gauge = field(params["print.sharp"]), tall = field(params["print.size"]), clay = field(params["image.statue"]); gauge.classList.add("main"); tall.classList.add("main");
@@ -149,7 +174,7 @@
     drawPics();
   }
   function set(v) { for (const [k, x] of Object.entries(v)) if (k in controls) { values[k] = x; controls[k].set(x); } refresh(); }
-  function expected() { const t = queue && queue.times && queue.times[get("shape.resolution") + (get("shape.model") === "trellis" ? "" : "-" + get("shape.model")) + (get("texture.enabled") === "on" ? "-color" : "")]; return t ? t * get("shape.steps") / 12 + (get("parts.cut") === "off" ? 0 : queue.times[get("parts.paint") === "on" ? "pieces" : "pieces-shape"] || 0) : 0; }
+  function expected() { const t = queue && queue.times && queue.times[get("shape.resolution") + (get("shape.model") === "trellis" ? "" : "-" + get("shape.model")) + (tinted() ? "-color" : "") + (get("shape.model") === "trellis" && count() > 1 ? `-${count()}v` : "")]; return t ? t * get("shape.steps") / 12 + (get("parts.cut") === "off" ? 0 : queue.times[get("parts.paint") === "on" ? "pieces" : "pieces-shape"] || 0) : 0; }
   function refresh() {
     updates.forEach(f => f());
     if (!$("cost")) return;
@@ -158,29 +183,35 @@
     const last = queue ? queue.next_in : 0, clay = statueFirst(), brush = art && art.models.find(m => m.used), draws = brush && brush.seconds, before = clay ? queue && queue.running.length ? ", after the 3D model being made" : "" : "";
     const wait = !n ? "" : n === 1 ? ", after 1 other" : `, after ${n} others`;
     $("cost").className = bad || ai0 ? "err" : "";
-    $("cost").textContent = bad ? "Fix the marked settings first." : ai0 ? ai0 : !pics.front ? "Add a picture to begin." : clay ? `First a grey statue${draws ? `, about ${span(draws)}` : ""}${before}. You check it, then the 3D${own ? ` takes about ${span(own)}` : " starts"}.` : own ? `About ${span(own)}${wait}${n && last !== undefined ? `, ready in about ${span(last + own)}` : ""}.` : `No estimate yet: nothing like this has run here${wait}.`;
+    $("cost").textContent = bad ? "Fix the marked settings first." : ai0 ? ai0 : !pics.front ? "Add a picture to begin." : clay ? `First a grey statue${sheet() ? " with all its views" : ""}${draws ? `, about ${span(sheet() ? brush.sheet_seconds || 2 * draws : draws)}` : ""}${before}. You check it, then the 3D${own ? ` takes about ${span(own)}` : " starts"}.${get("texture.enabled") === "on" ? " No colored copy: grey clay has no colors." : ""}` : own ? `About ${span(own)}${wait}${n && last !== undefined ? `, ready in about ${span(last + own)}` : ""}.` : `No estimate yet: nothing like this has run here${wait}.`;
     $("send").disabled = bad || !!ai0 || !pics.front || sending || info.faults.length > 0;
     $("send").textContent = clay ? "Make the statue" : "Make the model"; $("asis").hidden = !clay || !pics.front;
     $("asis").disabled = $("send").disabled;
     store.set("mk-values", JSON.stringify(values));
+    if ($("will") && $("will").now) $("will").replaceWith(will($("will").now));
   }
   // The settings go with every request for a 3D model, whether the picture or an approved statue is what it starts from.
-  const wishes = f => { for (const [k, v] of Object.entries(values)) if (active(params[k], get, params)) f.append(k, v); };
+  // Views drawn on a sheet never agree fully: the front gives the pose, the others the surface, unless "Views guide" says otherwise.
+  const wishes = (f, drawn) => { for (const [k, v] of Object.entries(values)) if (active(params[k], get, params)) f.append(k, drawn && k === "image.stages" && v === schema.values[k] ? "shape,tex" : v); };
   const send = async (e, asIs) => {
     if (e) e.preventDefault();
     if (sending) return;
     sending = true; refresh();
     const f = new FormData();
     if (statueFirst() && asIs !== true) {
-      f.append("statue", "on"); f.append("name", $("name").value); f.append("picture", pics.front.file);
+      f.append("statue", "on"); f.append("name", $("name").value);
+      if (sheet()) { const s = Views.sheet(sheet().sort((a, b) => (b.side === "front") - (a.side === "front"))); f.append("picture", new File([await asBlob(s.canvas)], "views.png", { type: "image/png" })); f.append("sides", s.sides.join(",")); f.append("cols", s.cols); f.append("original", pics.front.file); }
+      else f.append("picture", pics.front.file);
       try { const j = await api("POST", "/pictures", f); await pollArt(); choose("pic:" + j.id); toast("Your statue is on its way. You can close this page; it waits here for your OK."); }
       catch (x) { toast(x.message); }
       sending = false; refresh();
       return;
     }
-    for (const s of SIDES) if (pics[s] && (sides() || s === "front")) f.append(s, pics[s].file);
+    if (sheet()) f.append("original", pics.front.file);
+    if (sheet()) for (const v of sheet()) { if (v.side === "front" || get("shape.model") === "trellis") f.append(v.side, new File([await asBlob(Views.turned(v))], v.side + ".png", { type: "image/png" })); }
+    else for (const s of SIDES) if (pics[s] && (sides() || s === "front")) f.append(s, pics[s].file);
     f.append("name", $("name").value); f.append("by", $("by").value);
-    wishes(f);
+    wishes(f, !!sheet());
     try { const j = await api("POST", "/jobs", f); await poll(); choose("job:" + j.id); toast("In the queue. You can send another one, or close this page."); }
     catch (x) { toast(x.message); }
     sending = false; refresh();
@@ -312,8 +343,8 @@
   const shots = {};   // the pictures of requests, which only their owner may fetch
   function shot(img, t) {
     if (t.from) { img.src = t.from; return; }
-    if (t.kind !== "job") return;
-    shots[t.id] = shots[t.id] || fetch(`/api/jobs/${t.id}/picture`, { headers: headers() }).then(async r => r.ok ? URL.createObjectURL(await r.blob()) : "").catch(() => "");
+    if (t.kind !== "job" && !(t.item && t.item.statue)) return;
+    shots[t.id] = shots[t.id] || fetch(t.kind === "job" ? `/api/jobs/${t.id}/picture` : `/api/pictures/${t.id}/from`, { headers: headers() }).then(async r => r.ok ? URL.createObjectURL(await r.blob()) : "").catch(() => "");
     shots[t.id].then(u => { if (u) img.src = u; else img.hidden = true; });
   }
   function tasks() {
@@ -341,9 +372,9 @@
     const img = h("img", { alt: "" }), title = h("b", {}), state = h("span", { class: "state" }), pct = h("span", { class: "pct" }), fill = h("i"), gauge = h("div", { class: "heat", role: "progressbar", "aria-label": "Progress", "aria-valuemin": 0, "aria-valuemax": 100 }, fill), time = h("small", {}), err = h("p", { class: "bad" });
     const stop = h("button", { type: "button", onclick: halt(t) }, "Stop"), del = h("button", { type: "button", onclick: halt(t, true) }, "Delete");
     shot(img, t);
-    if (!t.from && t.kind === "pic") img.hidden = !t.check;
+    if (!t.from && t.kind === "pic" && !t.item.statue) img.hidden = !t.check;
     return { img, title, state, pct, gauge, time, err, stop, del, put(t) {
-      if (t.check && !img.getAttribute("src")) { img.src = t.png; img.hidden = false; }
+      if (t.check && !img.dataset.done) { img.dataset.done = "1"; img.src = t.png; img.hidden = false; }
       const p = Math.round((t.progress || 0) * 100);
       title.textContent = title.title = t.title; state.textContent = says(t); pct.textContent = t.state === "running" ? p + "%" : "";
       fill.style.width = p + "%"; gauge.setAttribute("aria-valuenow", p); gauge.hidden = !live(t); gauge.classList.toggle("idle", t.state === "waiting");
@@ -406,24 +437,23 @@
     const good = h("button", { type: "button", class: "go" }, i.used ? "Make it 3D again" : "Looks good, make it 3D"), more = h("button", { type: "button" }, "Try again");
     good.onclick = once(good, async () => {
       const f = new FormData();
-      f.append("statue", i.id); f.append("by", $("by").value); wishes(f);
+      f.append("statue", i.id); f.append("by", $("by").value); wishes(f, !!i.sides);
       const j = await api("POST", "/jobs", f); await poll(); await pollArt(); location.hash = "create"; choose("job:" + j.id); toast("The 3D model is on its way. You can close this page.");
     });
     more.onclick = once(more, async () => { const j = await api("POST", `/pictures/${i.id}/again`, { prompt: wish.value }); await pollArt(); choose("pic:" + j.id); });
     wish.onkeydown = e => { if (e.key === "Enter") more.click(); };
-    $("about").replaceChildren(h("div", { class: "statue" }, h("figure", {}, was, h("figcaption", {}, "Your picture")), h("div", {}, h("h2", {}, i.used ? t.title : "Does it look good?"), h("p", { class: "sub" }, i.used ? "The grey statue of this picture." : "The 3D model will look like this statue. Check the face, the hands, and that nothing is missing."), h("div", { class: "answer" }, good, more), wish)),
-      h("div", { class: "under" }, h("button", { type: "button", class: "link", onclick: () => h("a", { href: t.png, download: (t.title.slice(0, 40).trim() || "statue") + ".png" }).click() }, "Download"), h("button", { type: "button", class: "link", onclick: halt(t, true) }, "Delete"), h("span", { class: "sub" }, `${i.model}, ${span(i.finished - i.started)}`)));
+    $("about").replaceChildren(h("div", { class: "statue" }, h("figure", {}, was, h("figcaption", {}, "Your picture")), h("div", {}, h("h2", {}, i.used ? t.title : "Does it look good?"), h("p", { class: "sub" }, i.used ? "The grey statue of this picture." : i.sides ? "The 3D model will look like this, seen from all sides. Check that every view shows the same figure." : "The 3D model will look like this statue. Check the face, the hands, and that nothing is missing."), h("div", { class: "answer" }, good, more), wish)),
+      h("div", { class: "under" }, h("button", { type: "button", class: "link", onclick: () => h("a", { href: t.png, download: (t.title.slice(0, 40).trim() || "statue") + ".png" }).click() }, "Download"), h("button", { type: "button", class: "link", onclick: halt(t, true) }, "Delete"), h("span", { class: "sub" }, `${i.model}, ${span(i.finished - i.started)}`)), i.used ? "" : will(i));
   }
   // While it is being made: what it is made with, and what can be done with it later, not to be pressed yet.
   async function aboutTask(t) {
     const as = t.key, later = (...names) => names.map(n => h("button", { type: "button", class: "link", disabled: true }, n)), src = h("img", { class: "src", alt: "The picture it is made from" });
-    if (t.kind === "job") shot(src, t); else src.hidden = true;
+    if (t.kind === "job" || t.item.statue) shot(src, t); else src.hidden = true;
     const box = (m, extra) => $("about").replaceChildren(h("div", { class: "top" }, src, h(t.kind === "job" || t.item.statue ? "h2" : "p", { class: t.kind === "job" || t.item.statue ? "" : "prompt" }, t.title), t.kind === "job" ? [h("button", { type: "button", disabled: true }, "OBJ"), h("button", { type: "button", class: "go", disabled: true }, "Download STL")] : t.item.statue ? h("button", { type: "button", class: "go", disabled: true }, "Looks good, make it 3D") : h("button", { type: "button", class: "go", disabled: true }, "Use for 3D")),
       h("div", { class: "under" }, t.kind === "job" ? later("Cut into pieces", "Sharpness and size", "Duplicate", "Rename") : later("Download"), extra || "", h("span", { class: "sub" }, live(t) ? "Ready to use when it is done." : "It was not finished.")), m);
     if (t.kind === "pic") {
       const i = t.item, row = (a, b) => h("div", {}, h("dt", {}, a), h("dd", {}, b));
-      if (i.statue) fetch(`/api/pictures/${i.id}/from`, { headers: headers() }).then(async r => { if (r.ok) { src.src = URL.createObjectURL(await r.blob()); src.hidden = false; } }).catch(() => {});
-      return box(h("div", { class: "made" }, h("h3", {}, "Made with"), h("section", {}, h("dl", {}, row("Drawn by", i.model), i.statue && i.prompt ? row("Change", i.prompt) : ""))));
+      return box(h("div", {}, i.statue ? will(i) : "", h("div", { class: "made" }, h("h3", {}, i.statue ? "The statue" : "Made with"), h("section", {}, h("dl", {}, row("Drawn by", i.model), i.statue && i.sides ? row("Views", i.sides.split(",").map(s => NAMES[s]).join(", ")) : "", row("Seed", String(i.seed)), i.statue && i.prompt ? row("Change", i.prompt) : "")))));
     }
     box("");
     let m;
@@ -588,12 +618,18 @@
   }
 
   // Everything a model was made with: written below it, those without effect left out.
-  function made(m) {
+  // What the 3D model of a statue will be made with: the settings on the left, until it is approved.
+  function will(i) {
+    const n = i.sides && get("shape.model") === "trellis" ? i.sides.split(",").length : 1, el = made({ views: n, params: Object.fromEntries(Object.entries(values).map(([k, v]) => [k, k === "image.statue" ? "on" : k === "texture.enabled" ? "off" : k === "image.stages" && n > 1 && v === schema.values[k] ? "shape,tex" : v])) }, "The 3D model will use", "Change these on the left until you press \u201cLooks good\u201d.");
+    el.id = "will"; el.now = i;
+    return el;
+  }
+  function made(m, title, more) {
     if (!m.params) return "";
     const get = k => k in m.params ? m.params[k] : (schema.values[k] || ""), used = schema.params.filter(p => p.key in m.params && active(p, get, params) && !(/^image\.(blend|yaw|stages)$/.test(p.key) && !(m.views > 1)));
     const say = p => { const v = m.params[p.key], o = (p.options || []).find(o => o.value === v); return p.key === "shape.model" ? `${aiName(v)} (${REAL[v] || v})` : o ? o.label : p.type === "switch" ? (v === "on" ? "On" : "Off") : p.key === "shape.seed" ? v : (isNaN(+v) || v === "" ? v : (+v).toLocaleString("en", { maximumFractionDigits: 4 })) + (p.unit ? " " + p.unit : ""); };
     const row = (t, v) => h("div", {}, h("dt", {}, t), h("dd", {}, v));
-    return h("div", { class: "made" }, h("h3", {}, "Made with"), schema.sections.map(s => { const mine = used.filter(p => p.key.startsWith(s.id + ".")); return mine.length ? h("section", {}, h("h4", {}, s.title), h("dl", {}, s.id === "image" && m.views ? row("Pictures", m.views) : "", mine.map(p => row(p.label, say(p))), s.id === "shape" && m.weights ? row("Files", m.weights) : "")) : ""; }));
+    return h("div", { class: "made" }, h("h3", {}, title || "Made with"), more ? h("p", { class: "sub" }, more) : "", schema.sections.map(s => { const mine = used.filter(p => p.key.startsWith(s.id + ".")); return mine.length ? h("section", {}, h("h4", {}, s.title), h("dl", {}, s.id === "image" && m.views ? row("Pictures", m.views) : "", mine.map(p => row(p.label, say(p))), s.id === "shape" && m.weights ? row("Files", m.weights) : "")) : ""; }));
   }
 
   function about() {
@@ -694,29 +730,39 @@
   // --- queue ---------------------------------------------------------------------------------
   let seen = null;
   const what = j => [j.ai && j.ai !== "trellis" ? aiName(j.ai) : "", j.detail, j.steps + " steps", j.color ? "color" : "", j.views > 1 ? j.views + " sides" : "", j.by ? "by " + j.by : ""].filter(Boolean).join(", ");
+  // What sort of task it is, in words anybody knows.
+  const sort = t => t.statue === undefined ? (t.of ? "Cut into pieces" : t.cut ? "3D model, cut into pieces" : "3D model") : t.statue ? "Grey statue" + (t.sides ? `, ${t.sides} views` : "") : t.from ? "Changed picture" : "Picture from words";
+  const tag = t => h("span", { class: "sort " + (t.statue === undefined ? t.of ? "cut" : "solid" : t.statue ? "clay" : "") }, sort(t));
+  const called = t => t.name ? t.name + (t.mine ? " (yours)" : "") : t.mine ? "Yours" : "Somebody else\u2019s";
+  const dropPic = (p, t, link) => h("button", { type: "button", class: link ? "link" : "", onclick: tell(async () => { await api("DELETE", "/pictures/" + p.id); await poll(); pollArt(); }) }, t);
   const host = () => info.admin && (info.password || ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname));
   const drop1 = (j, t) => h("button", { type: "button", onclick: tell(async () => { await api("DELETE", "/jobs/" + j.id); await poll(); }) }, t);
   function drawQueue() {
-    const q = queue, r = q.running.find(j => j.mine) || q.running[0], mine = q.waiting.filter(j => j.mine), n = q.waiting.length + q.running.length;
+    const q = queue, r = q.running.find(j => j.mine) || q.running[0], mine = q.waiting.filter(j => j.mine), drawing = q.pictures.filter(p => p.state === "running"), next = q.pictures.filter(p => p.state === "waiting"), n = q.waiting.length + q.running.length + q.pictures.length, pic = drawing.find(p => p.mine), after = next.findIndex(p => p.mine);
     $("queue-count").textContent = n; $("queue-count").hidden = !n;
     $("mini").replaceChildren(...(r && r.mine ? [h("b", {}, r.name), ` ${Math.round(r.progress * 100)}%, ${r.stage.toLowerCase()}` + (r.left !== undefined ? `, about ${span(r.left)} left` : "")]
+      : pic ? [h("b", {}, pic.name || "Your picture"), ` ${Math.round(pic.progress * 100)}%, ${sort(pic).toLowerCase()}`]
+      : after >= 0 ? [h("b", {}, next[after].name || "Your picture"), after ? ` is number ${after + 1} in line` : " is next"]
       : mine.length ? [h("b", {}, mine[0].name), mine[0].position === 1 ? " is next" : ` is number ${mine[0].position} in line`, mine[0].starts_in !== undefined ? `, starts in about ${span(mine[0].starts_in)}` : ""]
       : q.running.length > 1 ? [`Making ${q.running.length} models`] : r ? [`Making ${r.name}, ${Math.round(r.progress * 100)}%`] : []));
     if ($("page-queue").hidden) return;
     const old = document.activeElement && document.activeElement.dataset.k;
     $("page-queue").replaceChildren(h("div", {},
-      q.running.length ? q.running.map(r => h("div", { class: "now" + (r.mine ? " mine" : "") }, h("div", { class: "head" }, h("h2", {}, r.name + (r.mine ? " (yours)" : "")), h("span", { class: "sub" }, r.left !== undefined ? `about ${span(r.left)} left` : "no estimate yet")),
+      drawing.map(p => h("div", { class: "now" + (p.mine ? " mine" : "") }, tag(p), h("div", { class: "head" }, h("h2", {}, called(p)), h("span", { class: "sub" }, p.takes > p.elapsed ? `about ${span(p.takes - p.elapsed)} left` : p.takes ? "almost there, longer than usual" : "no estimate yet")),
+        h("div", { class: "heat", role: "progressbar", "aria-label": "Progress", "aria-valuenow": Math.round(p.progress * 100), "aria-valuemin": 0, "aria-valuemax": 100 }, h("i", { style: `width:${p.progress * 100}%` })),
+        h("div", { class: "head" }, h("span", {}, `${p.stage || "Starting"}, ${Math.round(p.progress * 100)}%`), h("span", { class: "sub" }, `running for ${span(p.elapsed)} `, p.mine ? dropPic(p, "Stop", true) : "")))),
+      q.running.length ? q.running.map(r => h("div", { class: "now" + (r.mine ? " mine" : "") }, tag(r), h("div", { class: "head" }, h("h2", {}, r.name + (r.mine ? " (yours)" : "")), h("span", { class: "sub" }, r.left !== undefined ? `about ${span(r.left)} left` : "no estimate yet")),
         h("div", { class: "heat", role: "progressbar", "aria-label": "Progress", "aria-valuenow": Math.round(r.progress * 100), "aria-valuemin": 0, "aria-valuemax": 100 }, h("i", { style: `width:${r.progress * 100}%` })),
         h("div", { class: "head" }, h("span", {}, `${r.stage}, ${Math.round(r.progress * 100)}%`), h("span", { class: "sub" }, `${what(r)}, running for ${span(r.elapsed)} `, r.mine || host() ? h("button", { type: "button", class: "link", onclick: tell(async () => { await api("DELETE", "/jobs/" + r.id); await poll(); }) }, "Stop") : ""))))
-        : h("div", { class: "now" }, h("h2", {}, q.paused ? "Paused" : "Nothing is being made"), h("p", { class: "sub" }, q.paused ? "Requests are kept and start when the queue is resumed in Settings." : "A request sent now starts at once.")),
+        : drawing.length && !q.paused ? "" : h("div", { class: "now" }, h("h2", {}, q.paused ? "3D models are paused" : "Nothing is being made"), h("p", { class: "sub" }, q.paused ? "They are kept and start when the queue is resumed in Settings. Pictures and statues go on." : "A request sent now starts at once.")),
       h("p", { class: "sub" }, q.concurrent > 1 ? `This server makes up to ${q.concurrent} models at the same time.` : "This server makes one model at a time.", host() ? [" ", h("a", { href: "#settings" }, "Change it in Settings, Queue")] : ""),
-      h("h3", {}, q.waiting.length ? `Waiting (${q.waiting.length})` : "Nobody is waiting"),
-      h("ol", { class: "line" }, q.waiting.map(j => h("li", { class: j.mine ? "mine" : "" }, h("span", { class: "n" }, j.position), h("span", {}, h("b", {}, j.name + (j.mine ? " (yours)" : "")), h("small", {}, what(j))),
+      h("h3", {}, next.length + q.waiting.length ? `Waiting (${next.length + q.waiting.length})` : "Nobody is waiting"),
+      h("ol", { class: "line" }, next.map((p, k) => h("li", { class: p.mine ? "mine" : "" }, h("span", { class: "n" }, k + 1), h("span", {}, tag(p), h("b", {}, called(p))), h("span", { class: "when" }), h("span", { class: "acts" }, p.mine ? dropPic(p, "Cancel") : ""))), q.waiting.map(j => h("li", { class: j.mine ? "mine" : "" }, h("span", { class: "n" }, j.position), h("span", {}, tag(j), h("b", {}, j.name + (j.mine ? " (yours)" : "")), h("small", {}, what(j))),
         h("span", { class: "when" }, j.starts_in === undefined ? "" : j.position === 1 && j.starts_in < 5 ? "starting" : `starts in ${span(j.starts_in)}`, j.ready_in !== undefined ? h("small", {}, `ready in ${span(j.ready_in)}`) : ""),
-        h("span", { class: "acts" }, host() && j.position > 1 ? h("button", { type: "button", onclick: tell(async () => { await api("POST", `/jobs/${j.id}/first`); await poll(); }) }, "Make next") : "", j.mine || host() ? drop1(j, "Cancel") : "")))),
+        h("span", { class: "acts" }, host() && j.last > 1 ? h("button", { type: "button", onclick: tell(async () => { await api("POST", `/jobs/${j.id}/first`); await poll(); }) }, "Make next") : "", j.mine || host() ? drop1(j, "Cancel") : "")))),
       q.recent.length ? h("h3", {}, "Finished") : "",
       h("ul", { class: "line" }, q.recent.map(j => h("li", {}, h("span", { class: "n " + (j.state === "done" ? "good" : j.state === "failed" ? "bad" : "") }, j.state === "done" ? "\u2713" : j.state === "failed" ? "!" : "\u2013"),
-        h("span", {}, h("b", {}, j.name), h("small", { class: j.state === "failed" ? "bad" : "" }, j.state === "failed" ? j.error : j.state === "cancelled" ? "Cancelled" : `${what(j)}, took ${span(j.finished - j.started)}`)), h("time", { class: "sub" }, new Date(j.finished * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })),
+        h("span", {}, tag(j), h("b", {}, j.name), h("small", { class: j.state === "failed" ? "bad" : "" }, j.state === "failed" ? j.error : j.state === "cancelled" ? "Cancelled" : `${what(j)}, took ${span(j.finished - j.started)}`)), h("time", { class: "sub" }, new Date(j.finished * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })),
         h("span", { class: "acts" }, j.state === "done" ? h("button", { type: "button", onclick: () => { location.hash = "create"; open(j.model); } }, "Show") : "", h("button", { type: "button", "data-k": "log" + j.id, onclick: tell(async () => { const t = await fetch(`/api/jobs/${j.id}/log`); dialog("Engine log: " + j.name, h("div", { class: "log" }, t.ok ? await t.text() : "There is no log."), null, () => {}, true); }) }, "Log"), j.mine || host() ? drop1(j, "Clear") : ""))))));
     if (old) { const b = document.querySelector(`[data-k="${CSS.escape(old)}"]`); if (b) b.focus(); }
   }
@@ -743,6 +789,12 @@
   async function poll() {
     let q;
     try { q = await api("GET", "/jobs"); } catch (e) { $("mini").textContent = e.message; return; }
+    // Pictures are drawn before the next 3D model, so they stand in front of it in the line.
+    const pics = q.pictures.filter(p => p.state === "waiting").length, known = q.pictures.every(p => p.takes), first = q.pictures.reduce((s, p) => s + Math.max(0, p.takes - p.elapsed), 0);
+    for (const j of q.waiting) {
+      j.last = j.position; j.position += pics;
+      if (q.pictures.length) for (const k of ["starts_in", "ready_in"]) if (j[k] !== undefined) { if (known) j[k] += first; else delete j[k]; }
+    }
     queue = q; drawAi(q.ai);
     const doneNow = q.recent.filter(j => j.state === "done"), ended = q.recent.filter(j => j.mine);
     if (seen) {
@@ -752,7 +804,7 @@
     seen = new Set(q.recent.map(j => j.id));
     drawQueue(); refresh(); drawShelf();
   }
-  (async function loop() { for (;;) { await new Promise(r => setTimeout(r, document.hidden ? 10000 : queue && (queue.running.length || queue.waiting.length) ? 1500 : 4000)); await poll(); } })();
+  (async function loop() { for (;;) { await new Promise(r => setTimeout(r, document.hidden ? 10000 : queue && (queue.running.length || queue.waiting.length || queue.pictures.length) ? 1500 : 4000)); await poll(); } })();
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { poll(); models(); } });
 
   // --- the AI model's files --------------------------------------------------------------------

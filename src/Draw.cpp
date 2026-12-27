@@ -3,12 +3,15 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <unistd.h>
 
 #include "Process.h"
+#include "Stb.h"
 #include "Util.h"
 
 namespace mk {
@@ -55,6 +58,30 @@ void sizeOf(const std::string& shape, int& w, int& h) {
     w = shape == "portrait" ? 832 : shape == "landscape" ? 1216 : 1024;
     h = shape == "portrait" ? 1216 : shape == "landscape" ? 832 : 1024;
 }
+// A sheet is as wide as the one it is drawn from, in about 1.6 million pixels: each view then has as many as a statue alone.
+void sheetSize(const std::string& file, int& w, int& h) {
+    std::string d;
+    int a = 0, b = 0;
+    if (!readFile(file, d) || !pictureSize((const unsigned char*)d.data(), (int)d.size(), a, b) || a < 1 || b < 1) return;
+    const double r = std::min(3.0, std::max(0.4, (double)a / b)), high = std::sqrt(1.0e6 / r);   // more than a normal picture does not fit in 16 GB with the model
+    w = std::max(512, (int)(high * r / 32 + 0.5) * 32);
+    h = std::max(512, (int)(high / 32 + 0.5) * 32);
+}
+std::vector<std::string> named(const std::string& list) {
+    std::vector<std::string> v;
+    for (size_t at = 0; at < list.size();) { const size_t e = std::min(list.find(',', at), list.size()); v.push_back(list.substr(at, e - at)); at = e + 1; }
+    return v;
+}
+// Two to four different sides, the front first.
+bool goodSides(const std::string& list, int cols) {
+    const std::vector<std::string> v = named(list);
+    if (v.size() < 2 || v.size() > 4 || v[0] != "front" || cols < 1 || cols > (int)v.size()) return false;
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (v[i] != "front" && v[i] != "right" && v[i] != "back" && v[i] != "left") return false;
+        for (size_t k = 0; k < i; ++k) if (v[k] == v[i]) return false;
+    }
+    return true;
+}
 }  // namespace
 
 Draw::Draw(Settings& s, Queue& q) : settings_(s), queue_(q), work_(s.get("folders.work") + "/pictures"), step_(0), progress_(0), since_(0), ended_(0), stopping_(false) {}
@@ -75,6 +102,8 @@ void Draw::save(const Item& i) const {
     o.set("prompt", i.prompt).set("owner", i.owner).set("model", i.model).set("shape", i.shape).set("state", i.state).set("error", i.error);
     o.set("seed", i.seed).set("created", i.created).set("started", i.started).set("finished", i.finished).set("from", f);
     if (i.statue) o.set("statue", true).set("used", i.used).set("name", i.name);
+    if (!i.sides.empty()) o.set("sides", i.sides).set("cols", i.cols);
+    if (i.fell) o.set("fell", i.fell);
     writeFile(dirOf(i.id) + "/picture.json", o.dump());
 }
 
@@ -95,28 +124,38 @@ void Draw::load() {
         i.seed = (long long)o.get("seed").asNumber(); i.created = (long long)o.get("created").asNumber();
         i.started = (long long)o.get("started").asNumber(); i.finished = (long long)o.get("finished").asNumber();
         i.statue = o.get("statue").asBool(); i.used = o.get("used").asBool(); i.name = o.get("name").asString();
+        i.sides = o.get("sides").asString(); i.cols = (int)o.get("cols").asNumber();
         const Json f = o.get("from");
         for (size_t n = 0; n < f.size(); ++n) i.from.push_back(f.at(n).asString());
-        if (i.state == "running") i.state = "waiting";
+        i.fell = (int)o.get("fell").asNumber();
+        // Still "running" means the server fell over while drawing it. Once is bad luck; twice, and it would never end.
+        if (i.state == "running") {
+            i.state = ++i.fell < 2 ? "waiting" : "failed";
+            if (i.fell >= 2) { i.error = "The server stopped twice while drawing this, most likely out of memory. The other requests go on without it."; i.finished = now(); }
+            save(i);
+        }
         items_.push_back(i);
     }
 }
 
 std::string Draw::add(const std::string& prompt, const std::string& owner, const std::string& shape, long long seed,
-                      const std::vector<Picture>& from, std::string& err, bool statue, const std::string& name) {
+                      const std::vector<Picture>& from, std::string& err, bool statue, const std::string& name, const std::string& sides, int cols) {
     const Values s = settings_.all();
     Item i;
     i.prompt = cleanText(prompt, 2000);
     i.model = text(s, "draw.model");
     const Painter* p = painter(i.model);
-    if (statue && from.size() != 1) { err = "A statue is made from one picture."; return ""; }
+    size_t given = 0;
+    for (size_t k = 0; k < from.size(); ++k) given += from[k].side != "original";
+    if (statue && given != 1) { err = "A statue is made from one picture."; return ""; }
+    if (!sides.empty() && (!statue || !goodSides(sides, cols))) { err = "The sides of a sheet are front first, then any of right, back and left, each once."; return ""; }
     if (i.prompt.empty() && !statue) { err = "Say in words what the picture should show."; return ""; }
     if (shape != "portrait" && shape != "square" && shape != "landscape") { err = "The shape is portrait, square or landscape."; return ""; }
-    if (from.size() > 4) { err = "Start from four pictures at most."; return ""; }
+    if (given > 4) { err = "Start from four pictures at most."; return ""; }
     if (!p || !missing(*p, text(s, "draw.models")).empty()) { err = "The files of the picture model are not on the server yet. See the AI model page."; return ""; }
     if (access(text(s, "draw.program").c_str(), X_OK) != 0) { err = "The program that draws is not built. On the server, run: make painter"; return ""; }
     if (freeBytes(text(s, "folders.work")) < (2LL << 30)) { err = "The server's disk is almost full (under 2 GB free)."; return ""; }
-    i.statue = statue; i.name = cleanText(name, 80);
+    i.statue = statue; i.name = cleanText(name, 80); i.sides = sides; i.cols = sides.empty() ? 0 : cols;
     i.owner = owner; i.shape = shape; i.state = "waiting"; i.created = now();
     i.seed = seed > 0 ? seed : 1 + (long long)(std::strtoul(randomId(4).c_str(), NULL, 16) % 2147483646UL);
     i.id = stamp(i.created) + "-" + randomId(8);   // long: whoever has the address may see the picture
@@ -126,9 +165,10 @@ std::string Draw::add(const std::string& prompt, const std::string& owner, const
     if (waiting >= integer(s, "queue.max_waiting") || mine >= integer(s, "queue.max_per_person")) { err = "Too many pictures are waiting already. Try again when one is ready."; return ""; }
     if (!makeDirs(dirOf(i.id))) { err = "The server cannot write its work folder."; return ""; }
     for (size_t k = 0; k < from.size(); ++k) {
-        const std::string f = "from" + num((double)(k + 1)) + "." + from[k].ext;
+        const bool sent = from[k].side == "original";
+        const std::string f = (sent ? "original" : "from" + num((double)(k + 1))) + "." + from[k].ext;
         if (!writeFile(dirOf(i.id) + "/" + f, from[k].data)) { removeTree(dirOf(i.id)); err = "The picture could not be saved."; return ""; }
-        i.from.push_back(f);
+        if (!sent) i.from.push_back(f);
     }
     save(i);
     items_.push_back(i);
@@ -158,6 +198,7 @@ Json Draw::list(const std::string& owner) {
         if (on == p.id) { ready = here && built; label = p.label; }
         m.set("id", p.id).set("label", p.label).set("says", p.says).set("page", p.page).set("license", p.license).set("bytes", bytes);
         m.set("ready", here).set("used", on == p.id).set("files", files).set("command", mk::command(p)).set("seconds", times_.get(p.id).asNumber());
+        m.set("sheet_seconds", times_.get(std::string(p.id) + "-sheet").asNumber());
         models.push(m);
     }
     // What the panel shows while another model is being turned on.
@@ -185,13 +226,34 @@ Json Draw::list(const std::string& owner) {
             o.set("id", i->id).set("prompt", i->prompt).set("model", p ? p->label : i->model).set("shape", i->shape).set("state", i->state).set("stage", i->stage);
             o.set("progress", i->progress).set("error", i->error).set("seed", i->seed).set("from", i->from.size());
             o.set("created", i->created).set("started", i->started).set("finished", i->finished);
-            if (i->statue) o.set("statue", true).set("used", i->used).set("name", i->name);
+            if (i->statue) o.set("statue", true).set("used", i->used).set("name", i->name).set("sides", i->sides);
             if (i->state == "waiting") o.set("ahead", ahead).set("models", making);
             items.push(o);
         }
         if (i->state == "waiting" || i->state == "running") ++ahead;
     }
     return out.set("now", now()).set("model", on).set("label", label).set("state", state).set("models", models).set("items", items).set("loaded", keeper_.holds(serverCommand(on)));
+}
+
+// A sheet of views takes about twice as long as one picture, until one was measured.
+double Draw::takes(const Item& i) const {
+    const double one = times_.get(i.model).asNumber(), sheet = times_.get(i.model + "-sheet").asNumber();
+    return i.sides.empty() ? one : sheet > 0 ? sheet : 2 * one;
+}
+
+Json Draw::line(const std::string& owner) {
+    std::lock_guard<std::mutex> lock(m_);
+    Json out = Json::array();
+    for (Items::const_iterator i = items_.begin(); i != items_.end(); ++i) if (i->state == "waiting" || i->state == "running") {
+        const bool mine = !owner.empty() && i->owner == owner;
+        Json o = Json::object();
+        o.set("mine", mine).set("state", i->state).set("stage", i->stage).set("progress", i->progress).set("statue", i->statue);
+        o.set("sides", i->sides.empty() ? 0 : (int)named(i->sides).size()).set("from", i->from.size()).set("takes", takes(*i));
+        o.set("elapsed", i->state == "running" ? now() - i->started : 0);
+        if (mine) o.set("id", i->id).set("name", i->statue ? i->name : i->prompt);   // the address opens the picture, and the words are private
+        out.push(o);
+    }
+    return out;
 }
 
 bool Draw::remove(const std::string& id, const std::string& owner, std::string& err, bool forget) {
@@ -208,8 +270,18 @@ bool Draw::remove(const std::string& id, const std::string& owner, std::string& 
 
 // Said for every picture, so that a person who only adds one needs no words. Printing needs form, not color:
 // what is drawn or printed on a surface has to become relief or go.
-std::string Draw::statueWords(const std::string& more) {
-    return "Turn the main subject of this picture into a matte light grey clay sculpture. Keep who or what it is, the same number of figures, the same pose, the same proportions, "
+std::string Draw::statueWords(const std::string& more, const std::string& sides, int cols) {
+    const std::vector<std::string> v = named(sides);
+    std::string all;
+    if (!v.empty()) {
+        const char* const count[] = {"", "", "two", "three", "four"};
+        const char* const seen[][2] = {{"front", "from the front"}, {"right", "from one side"}, {"back", "from behind"}, {"left", "from the other side"}};
+        for (size_t i = 0; i < v.size(); ++i) for (size_t k = 0; k < 4; ++k) if (v[i] == seen[k][0]) all += (i ? i + 1 == v.size() ? " and " : ", " : "") + std::string(seen[k][1]);
+        all = std::string("The picture is a turnaround sheet: ") + count[v.size()] + " views of one and the same subject, " + all + ((int)v.size() > cols ? ", in rows of two" : ", in one row") +
+            ". Keep every view in its place, at its size and turned as it is, with white between them. All views are the same sculpture turned around: the same pose, clothes, hair and things held in each. "
+            "From behind no face is seen. ";
+    }
+    return all + "Turn the main subject of this picture into a matte light grey clay sculpture. Keep who or what it is, the same number of figures, the same pose, the same proportions, "
         "the same expression, the same hair or fur, the same clothes and the same things held, seen from the same camera. Give it real sculpted depth: a face gets round cheeks, clear eyelids, "
         "nose and lips; hair and fur get strands; cloth gets folds; a thing without a face gets none. One even grey colour everywhere, no printed patterns, no writing, no drawn outlines. "
         "If the picture shows only the upper part of a person or animal, make it a bust that ends in a clean flat bottom. Soft studio light from the upper left with clear shadows. "
@@ -230,14 +302,17 @@ std::string Draw::again(const std::string& id, const std::string& owner, const s
         if (!readFile(dirOf(id) + "/" + was.from[k], p.data)) { err = "The picture it started from is not here any more."; return ""; }
         from.push_back(p);
     }
-    const std::string next = add(was.statue ? prompt : was.prompt, owner, was.shape, 0, from, err, was.statue, was.name);
+    Picture sent;
+    const std::string o = originalIn(dirOf(id));
+    if (!o.empty() && readFile(o, sent.data)) { sent.side = "original"; sent.ext = o.substr(o.rfind('.') + 1); from.push_back(sent); }
+    const std::string next = add(was.statue ? prompt : was.prompt, owner, was.shape, 0, from, err, was.statue, was.name, was.sides, was.cols);
     if (!next.empty() && was.statue) approved(id);
     return next;
 }
 
 std::string Draw::start(const std::string& id, const std::string& owner) const {
     std::lock_guard<std::mutex> lock(m_);
-    for (Items::const_iterator i = items_.begin(); i != items_.end(); ++i) if (i->id == id && !owner.empty() && i->owner == owner && !i->from.empty()) return dirOf(id) + "/" + i->from[0];
+    for (Items::const_iterator i = items_.begin(); i != items_.end(); ++i) if (i->id == id && !owner.empty() && i->owner == owner && !i->from.empty()) { const std::string sent = originalIn(dirOf(id)); return sent.empty() ? dirOf(id) + "/" + i->from[0] : sent; }
     return "";
 }
 
@@ -245,6 +320,33 @@ std::string Draw::statue(const std::string& id, const std::string& owner, std::s
     std::lock_guard<std::mutex> lock(m_);
     for (Items::const_iterator i = items_.begin(); i != items_.end(); ++i) if (i->id == id && !owner.empty() && i->owner == owner && i->statue && i->state == "done") { name = i->name; return file(id); }
     return "";
+}
+
+std::vector<Picture> Draw::views(const std::string& id, const std::string& owner, std::string& err) const {
+    std::vector<Picture> out;
+    std::string sides;
+    int cols = 0, w = 0, h = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        for (Items::const_iterator i = items_.begin(); i != items_.end(); ++i) if (i->id == id && !owner.empty() && i->owner == owner) { sides = i->sides; cols = i->cols; }
+    }
+    if (sides.empty()) return out;
+    const std::vector<std::string> v = named(sides);
+    unsigned char* const all = pictureLoad(file(id).c_str(), w, h);
+    if (!all) { err = "That statue could not be read."; return out; }
+    const int rows = ((int)v.size() + cols - 1) / cols, cw = w / cols, ch = h / rows;
+    for (size_t k = 0; k < v.size(); ++k) {
+        const int x0 = (int)(k % cols) * cw, y0 = (int)(k / cols) * ch;
+        std::vector<unsigned char> cell((size_t)cw * ch * 4);
+        for (int y = 0; y < ch; ++y) std::memcpy(&cell[(size_t)y * cw * 4], all + ((size_t)(y0 + y) * w + x0) * 4, (size_t)cw * 4);
+        Picture p;
+        p.side = v[k]; p.ext = "png";
+        const std::string f = dirOf(id) + "/" + p.side + ".png";
+        if (!pictureWritePng(f.c_str(), cw, ch, cell.data()) || !readFile(f, p.data)) { err = "The views could not be saved."; out.clear(); break; }
+        out.push_back(p);
+    }
+    pictureFree(all);
+    return out;
 }
 
 void Draw::approved(const std::string& id) {
@@ -451,10 +553,11 @@ void Draw::paint(Item i) {
     show("Starting", 0, true);
     int w = 0, h = 0;
     sizeOf(i.shape, w, h);
+    if (!i.sides.empty() && !i.from.empty()) sheetSize(dir + "/" + i.from[0], w, h);
     std::vector<std::string> from;
     for (size_t k = 0; k < i.from.size(); ++k) from.push_back(dir + "/" + i.from[k]);
     std::remove((dir + "/out.png").c_str());
-    std::string fault = make(i.model, i.statue ? statueWords(i.prompt) : i.prompt, w, h, 0, i.seed, from, dir + "/out.png", dir + "/log.txt", gone, [&](int step, double part) {
+    std::string fault = make(i.model, i.statue ? statueWords(i.prompt, i.sides, i.cols) : i.prompt, w, h, 0, i.seed, from, dir + "/out.png", dir + "/log.txt", gone, [&](int step, double part) {
         show(step < 4 ? "Loading the model" : part >= 1 ? "Finishing" : "Drawing", step == 2 ? 0.1 * part : step == 3 ? 0.1 + 0.05 * part : 0.15 + 0.8 * part, false);
     });
     queue_.freeChip();
@@ -467,9 +570,10 @@ void Draw::paint(Item i) {
         k->state = k->cancel ? "cancelled" : fault.empty() ? "done" : "failed";
         k->error = k->state == "failed" ? fault : "";
         if (k->state == "done") {
-            const double t = (double)(k->finished - k->started), old = times_.get(k->model).asNumber();
+            const std::string kind = k->model + (k->sides.empty() ? "" : "-sheet");
+            const double t = (double)(k->finished - k->started), old = times_.get(kind).asNumber();
             k->progress = 1;
-            times_.set(k->model, old > 0 ? 0.6 * old + 0.4 * t : t);
+            times_.set(kind, old > 0 ? 0.6 * old + 0.4 * t : t);
             writeFile(work_ + "/times.json", times_.dump());
         }
         save(*k);
