@@ -41,6 +41,12 @@ case "$1" in
     i=1; while [ $i -le "$steps" ]; do echo "  |===>  | $i/$steps - 1.00s/it"; sleep "$s"; i=$((i+1)); done
     # A chip that hung leaves colors where a grey statue should be: once, or every time.
     case "${prompt:-}" in *"hang once"*) [ -e "$out.hung" ] || { : > "$out.hung"; cp "$MESHKILN_FAKE_LOUD" "$out"; exit 0; } ;; *"hang always"*) cp "$MESHKILN_FAKE_LOUD" "$out"; exit 0 ;; esac
+    # A statue that runs out of its picture: at the first try, or at every try.
+    case "${prompt:-}" in
+      *"cut always"*) cp "$MESHKILN_FAKE_CUT" "$out"; exit 0 ;;
+      *"cut once"*) case "${prompt:-}" in "Zoom out a little."*) cp "$MESHKILN_FAKE_WHOLE" "$out"; exit 0 ;; *) cp "$MESHKILN_FAKE_CUT" "$out"; exit 0 ;; esac ;;
+      *"cut and lost"*) case "${prompt:-}" in "Zoom out a little."*) cp "$MESHKILN_FAKE_LOST" "$out"; exit 0 ;; *) cp "$MESHKILN_FAKE_CUT" "$out"; exit 0 ;; esac ;;
+    esac
     # Another side of a statue is another picture, unless the test asks for the front once more: at the first try, or always.
     case "${prompt:-}" in
       *"copy always"*) ;;

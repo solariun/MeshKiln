@@ -461,15 +461,18 @@
   function box(t) {
     const img = h("img", { alt: "" }), title = h("b", {}), state = h("span", { class: "state" }), pct = h("span", { class: "pct" }), fill = h("i"), gauge = h("div", { class: "heat", role: "progressbar", "aria-label": "Progress", "aria-valuemin": 0, "aria-valuemax": 100 }, fill), time = h("small", {}), err = h("p", { class: "bad" });
     const stop = h("button", { type: "button", onclick: halt(t) }, "Stop"), del = h("button", { type: "button", onclick: halt(t, true) }, "Delete");
+    // On the card the same two are small signs in its corner; the bin asks first, because the card itself is one press away.
+    const stopSign = h("button", { type: "button", class: "ico halt", title: "Stop", "aria-label": "Stop", onclick: halt(t) });
+    const binSign = h("button", { type: "button", class: "ico bin", title: "Delete", "aria-label": "Delete", onclick: () => dialog(`Delete ${title.textContent || "this"}?`, h("p", {}, gauge.hidden ? "It is taken off the list." : "It is stopped and taken off the list."), "Delete", halt(t, true)) });
     shot(img, t);
     if (!t.from && t.kind === "pic" && !t.item.statue) img.hidden = !t.check;
-    return { img, title, state, pct, gauge, time, err, stop, del, put(t) {
+    return { img, title, state, pct, gauge, time, err, stop, del, stopSign, binSign, put(t) {
       if (t.check && !img.dataset.done) { img.dataset.done = "1"; img.src = t.png; img.hidden = false; }
       const p = Math.round((t.progress || 0) * 100);
       title.textContent = title.title = t.title; state.textContent = says(t); pct.textContent = t.state === "running" ? p + "%" : "";
       fill.style.width = p + "%"; gauge.setAttribute("aria-valuenow", p); gauge.hidden = !live(t); gauge.classList.toggle("idle", t.state === "waiting");
       time.textContent = clock(t); err.textContent = t.state === "failed" ? t.error : "";
-      stop.hidden = !live(t) || !t.may || (t.kind === "pic" && t.state === "waiting"); del.hidden = !t.may;
+      stop.hidden = stopSign.hidden = !live(t) || !t.may || (t.kind === "pic" && t.state === "waiting"); del.hidden = binSign.hidden = !t.may;
     } };
   }
   let boxes = {}, standing = null, shelfKey = "", picKey = "";
@@ -482,7 +485,7 @@
       const was = boxes; boxes = {};
       $("busy").replaceChildren(h("h3", {}, "On the way"), h("ul", { class: "models" }, busy.map(t => {
         const b = boxes[t.key] = was[t.key] || box(t);
-        if (!b.card) b.card = h("li", { class: "task" }, h("button", { type: "button", class: "card", "data-key": t.key, onclick: () => choose(t.key) }, h("span", { class: "pic" }, b.img, b.pct), b.gauge, b.title, b.state, b.time), h("div", { class: "acts" }, b.stop, b.del));
+        if (!b.card) b.card = h("li", { class: "task" }, h("button", { type: "button", class: "card", "data-key": t.key, onclick: () => choose(t.key) }, h("span", { class: "pic" }, b.img, b.pct), b.gauge, b.title, b.state, b.time), b.stopSign, b.binSign);
         return b.card;
       })));
     }
@@ -777,7 +780,19 @@
     try { const r = await api("POST", `/models/${encodeURIComponent(model.id)}/copy`, { title: model.title.slice(0, 74) + " copy" }); await models(); await open(r.id); toast(`Saved as ${r.title}.`); } finally { copying = false; opening.end(mine); }
   });
   function rename() { const f = h("input", { type: "text", value: model.title, maxLength: 80, "aria-label": "New name" }); dialog("Rename the model", f, "Rename", async () => { model = await api("POST", `/models/${encodeURIComponent(model.id)}/rename`, { title: f.value }); about(); models(); }); }
-  function remove(m) { dialog(`Delete ${m.title}?`, h("p", {}, "It moves to the .trash folder on the server, where it can be brought back by hand."), "Delete", async () => { await api("DELETE", "/models/" + encodeURIComponent(m.id)); if (model && model.id === m.id) { model = null; load++; if (viewer) viewer.clear(); note.textContent = ""; } about(); marks(); models(); }); }
+  // The bin is on every model. Where "Anyone may delete and rename models" is off, whoever may change the settings switches it
+  // on from here, told so; with a settings password that was not entered, the way leads to the Settings page.
+  function remove(m) {
+    const may = info.anyone_deletes || host();
+    if (!may && !info.admin) return dialog("Deleting needs the settings password", h("p", {}, "Enter it on the Settings page, then delete the model."), "Open Settings", async () => { location.hash = "settings"; });
+    dialog(`Delete ${m.title}?`, h("div", {}, h("p", {}, "It moves to the .trash folder on the server, where it can be brought back by hand."),
+      may ? "" : h("p", {}, "Deleting is switched off on this server. This also switches on \u201cAnyone may delete and rename models\u201d in Settings, for everyone.")), may ? "Delete" : "Switch on and delete", async () => {
+      if (!may) { await api("PUT", "/settings", { changes: { "access.anyone_deletes": { to: "on" } } }); await getInfo(); }
+      await api("DELETE", "/models/" + encodeURIComponent(m.id));
+      if (model && model.id === m.id) { model = null; load++; if (viewer) viewer.clear(); note.textContent = ""; }
+      about(); marks(); models();
+    });
+  }
   function resize() {
     const v = { ...model.params };
     if (!("print.size" in v) && model.stats) Object.assign(v, { "print.size": String(Math.round(model.stats.size[2] * 100) / 100), "print.axis": "height", "print.base": "none" });   // an STL that was added: as it came
@@ -812,7 +827,7 @@
     const key = JSON.stringify([r.items.map(m => [m.id, m.version]), r.pages, r.page]);
     if (key !== shown) {
       shown = key;
-      $("models").replaceChildren(...r.items.map(m => h("li", {}, h("button", { type: "button", class: "card", "data-id": m.id, title: m.title, onclick: () => open(m.id) }, h("img", { src: url(m.id, "thumb", m.version), alt: "", loading: "lazy" }), h("b", {}, m.title), h("small", {}, (m.stats ? nice(m.stats.size[2]) + " mm tall" : "") + (cutUp(m) ? `, ${m.parts.parts.length} pieces` : ""))), info.anyone_deletes || host() ? h("div", { class: "acts" }, h("button", { type: "button", onclick: () => remove(m) }, "Delete")) : "")), r.items.length ? "" : h("li", { class: "none" }, find || filter ? "Nothing matches." : "Finished models are kept here."));
+      $("models").replaceChildren(...r.items.map(m => h("li", {}, h("button", { type: "button", class: "card", "data-id": m.id, title: m.title, onclick: () => open(m.id) }, h("img", { src: url(m.id, "thumb", m.version), alt: "", loading: "lazy" }), h("b", {}, m.title), h("small", {}, (m.stats ? nice(m.stats.size[2]) + " mm tall" : "") + (cutUp(m) ? `, ${m.parts.parts.length} pieces` : ""))), h("button", { type: "button", class: "ico bin", title: "Delete", "aria-label": "Delete " + m.title, onclick: () => remove(m) }))), r.items.length ? "" : h("li", { class: "none" }, find || filter ? "Nothing matches." : "Finished models are kept here."));
       $("pages").replaceChildren(...(r.pages > 1 ? [h("button", { type: "button", disabled: page < 2, "aria-label": "Newer", onclick: () => { page--; models(); } }, "\u2039"), `${page} of ${r.pages}`, h("button", { type: "button", disabled: page >= r.pages, "aria-label": "Older", onclick: () => { page++; models(); } }, "\u203a")] : []));
     }
     markModels();

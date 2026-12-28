@@ -101,41 +101,75 @@ bool colorful(const std::string& file, bool painted) {
     pictureFree(p);
     return all;
 }
-// Asked for another side, the picture model at times gives the front once more (E73). Both pictures are looked at on 96 by 96
-// points: what differs from the corner's white is the sculpture. A front drawn again covers the same points (0.98 and 0.99 of
-// them, measured) in nearly the same colors (4 and 6 of 255 apart); a true other side covers at most 0.82 and is 40 to 80 apart.
-bool frontAgain(const std::string& front, const std::string& side) {
-    int w = 0, h = 0, a = 0, b = 0;
-    unsigned char* const p = pictureLoad(front.c_str(), w, h);
-    unsigned char* const q = pictureLoad(side.c_str(), a, b);
-    bool same = false;
-    if (p && q && w == a && h == b && w >= 96 && h >= 96) {
-        const int n = 96;
-        std::vector<double> c[2];
-        for (int k = 0; k < 2; ++k) {
-            const unsigned char* const from = k ? q : p;
-            c[k].assign((size_t)n * n * 3, 0);
-            for (int y = 0; y < n; ++y) for (int x = 0; x < n; ++x) {
-                const int x0 = x * w / n, x1 = (x + 1) * w / n, y0 = y * h / n, y1 = (y + 1) * h / n;
-                double sum[3] = {0, 0, 0};
-                for (int v = y0; v < y1; ++v) for (int u = x0; u < x1; ++u) for (int j = 0; j < 3; ++j) sum[j] += from[4 * ((size_t)v * w + u) + j];
-                for (int j = 0; j < 3; ++j) c[k][((size_t)y * n + x) * 3 + j] = sum[j] / ((double)(x1 - x0) * (y1 - y0));
-            }
+// A picture on 96 by 96 points, each the mean color of its part; false where it cannot be read or is smaller than that.
+const int kPoints = 96;
+bool points(const std::string& file, std::vector<double>& c, int* w = NULL, int* h = NULL) {
+    int a = 0, b = 0;
+    unsigned char* const p = pictureLoad(file.c_str(), a, b);
+    const bool good = p && a >= kPoints && b >= kPoints;
+    if (good) {
+        const int n = kPoints;
+        c.assign((size_t)n * n * 3, 0);
+        for (int y = 0; y < n; ++y) for (int x = 0; x < n; ++x) {
+            const int x0 = x * a / n, x1 = (x + 1) * a / n, y0 = y * b / n, y1 = (y + 1) * b / n;
+            double sum[3] = {0, 0, 0};
+            for (int v = y0; v < y1; ++v) for (int u = x0; u < x1; ++u) for (int j = 0; j < 3; ++j) sum[j] += p[4 * ((size_t)v * a + u) + j];
+            for (int j = 0; j < 3; ++j) c[((size_t)y * n + x) * 3 + j] = sum[j] / ((double)(x1 - x0) * (y1 - y0));
         }
-        long both = 0, either = 0;
-        double apart = 0;
-        for (int i = 0; i < n * n; ++i) {
-            bool on[2];
-            double d = 0;
-            for (int k = 0; k < 2; ++k) { double far = 0; for (int j = 0; j < 3; ++j) far = std::max(far, std::fabs(c[k][(size_t)i * 3 + j] - c[k][j])); on[k] = far > 24; }
-            for (int j = 0; j < 3; ++j) d += std::fabs(c[0][(size_t)i * 3 + j] - c[1][(size_t)i * 3 + j]) / 3;
-            both += on[0] && on[1]; either += on[0] || on[1];
-            if (on[0] || on[1]) apart += d;
-        }
-        same = either > 0 && (double)both / either > 0.9 && apart / either < 20;
     }
-    pictureFree(p); pictureFree(q);
-    return same;
+    pictureFree(p);
+    if (w) *w = a;
+    if (h) *h = b;
+    return good;
+}
+// What differs from the white around it is the sculpture. The white is the lightest of the four corners: a statue that is cut
+// off may cover one or two of them.
+bool onIt(const std::vector<double>& c, int i, const double* white) {
+    double far = 0;
+    for (int j = 0; j < 3; ++j) far = std::max(far, std::fabs(c[(size_t)i * 3 + j] - white[j]));
+    return far > 24;
+}
+const double* whiteOf(const std::vector<double>& c) {
+    const int n = kPoints, at[] = {0, n - 1, n * (n - 1), n * n - 1};
+    const double* best = &c[0];
+    for (int k = 1; k < 4; ++k) { const double* q = &c[(size_t)at[k] * 3]; if (q[0] + q[1] + q[2] > best[0] + best[1] + best[2]) best = q; }
+    return best;
+}
+// A statue that runs out of its picture gives a model with a side sliced off (E74). How many of the 96 points along one edge
+// of the picture the sculpture covers, on the edge where that is most: 0 for a statue with white all around, 15 to 79 for the
+// cut ones that were measured, 1 for a whisker that reaches the edge.
+// `wide`: how many times as wide as tall the box around the sculpture is, in points; 0 where there is none.
+int offEdge(const std::string& file, double* wide = NULL) {
+    std::vector<double> c;
+    if (wide) *wide = 0;
+    if (!points(file, c)) return 0;
+    const int n = kPoints;
+    const double* const white = whiteOf(c);
+    int most = 0, edge[4] = {0, 0, 0, 0}, x0 = n, x1 = -1, y0 = n, y1 = -1;
+    for (int i = 0; i < n; ++i) { edge[0] += onIt(c, i, white); edge[1] += onIt(c, n * (n - 1) + i, white); edge[2] += onIt(c, i * n, white); edge[3] += onIt(c, i * n + n - 1, white); }
+    for (int k = 0; k < 4; ++k) most = std::max(most, edge[k]);
+    for (int y = 0; y < n; ++y) for (int x = 0; x < n; ++x) if (onIt(c, y * n + x, white)) { x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y); }
+    if (wide && x1 >= x0) *wide = (double)(x1 - x0 + 1) / (y1 - y0 + 1);
+    return most;
+}
+const int kEdge = 4;   // more points than this on one edge, and the statue is drawn once more
+// Asked for another side, the picture model at times gives the front once more (E73). Both pictures are looked at on 96 by 96
+// points. A front drawn again covers the same points (0.98 and 0.99 of them, measured) in nearly the same colors (4 and 6 of
+// 255 apart); a true other side covers at most 0.82 and is 40 to 80 apart.
+bool frontAgain(const std::string& front, const std::string& side) {
+    std::vector<double> c[2];
+    int w = 0, h = 0, a = 0, b = 0;
+    if (!points(front, c[0], &w, &h) || !points(side, c[1], &a, &b) || w != a || h != b) return false;
+    long both = 0, either = 0;
+    double apart = 0;
+    for (int i = 0; i < kPoints * kPoints; ++i) {
+        const bool on[2] = {onIt(c[0], i, &c[0][0]), onIt(c[1], i, &c[1][0])};
+        double d = 0;
+        for (int j = 0; j < 3; ++j) d += std::fabs(c[0][(size_t)i * 3 + j] - c[1][(size_t)i * 3 + j]) / 3;
+        both += on[0] && on[1]; either += on[0] || on[1];
+        if (on[0] || on[1]) apart += d;
+    }
+    return either > 0 && (double)both / either > 0.9 && apart / either < 20;
 }
 // Pictures of one size in equal cells, read like a page.
 bool join(const std::vector<std::string>& files, int cols, const std::string& out) {
@@ -184,6 +218,7 @@ bool goodSides(const std::string& list, int cols) {
 }  // namespace
 
 bool sameView(const std::string& front, const std::string& side) { return frontAgain(front, side); }
+int edgePoints(const std::string& file) { return offEdge(file); }
 
 Draw::Draw(Settings& s, Queue& q) : settings_(s), queue_(q), work_(s.get("folders.work") + "/pictures"), room_(kCopies), step_(0), progress_(0), since_(0), ended_(0), stopping_(false) {
     for (int k = 0; k < kCopies; ++k) busy_[k] = false;
@@ -805,6 +840,28 @@ void Draw::paint(Item i, int copy) {
             std::remove(out.c_str());
         }
     };
+    // A statue that runs out of its picture is drawn once more, a little smaller and from another seed, and the one of the two
+    // that touches the edge less is kept. No failure: a statue that is cut is still a statue. Asked for "the whole sculpture,
+    // smaller", the second try of a scene kept its largest figure and left out three others and the branch (E74): so the
+    // words say that nothing is left out, and a second try whose box is much narrower or wider than the first is not taken.
+    const std::function<std::string(const std::string&, const std::string&, const std::string&, double, double)> whole = [&](const std::string& words, const std::string& out, const std::string& what, double at, double share) {
+        double was = 0, wide = 0;
+        const std::string bad = draw(words, out, what, at, share);
+        const int cut = bad.empty() ? offEdge(out, &was) : 0;
+        if (cut <= kEdge) return bad;
+        const std::string first = out + ".first";
+        std::rename(out.c_str(), first.c_str());
+        seed = 1 + (i.seed + 104729) % 2147483646LL;
+        const std::string once = draw("Zoom out a little. The whole sculpture, with every figure and every thing of it and nothing left out, fits inside the picture with empty white background on all four sides: "
+                                      "no part of it touches the edge of the picture. A branch, a wall, a floor or anything else that runs out of the given picture does not run out of the new one: "
+                                      "it ends inside it with a clean, sculpted end. A shoulder, an arm or a head that the given picture cuts off is completed. "
+                                      "At the bottom a bust ends in a clean flat bottom above the edge. " + words, out, what == "Drawing" ? "Drawing it again, whole" : what + " again, whole", at, share);
+        seed = i.seed;
+        const bool better = once.empty() && fileSize(out) > 0 && offEdge(out, &wide) < cut && wide > 0.6 * was && wide < 1.8 * was;
+        if (better) std::remove(first.c_str());
+        else { std::remove(out.c_str()); std::rename(first.c_str(), out.c_str()); }
+        return std::string();
+    };
     std::string fault;
     if (i.turn) {   // the front first, then every other side from that statue; one sheet of them all is what is looked at
         const std::vector<std::string> v = named(i.sides);
@@ -813,7 +870,7 @@ void Draw::paint(Item i, int copy) {
             const std::string f = dir + "/one-" + v[k] + ".png";
             std::remove(f.c_str());
             const std::string what = v[k] == "front" ? "Drawing the front" : v[k] == "back" ? "Drawing the back" : "Drawing the " + v[k] + " side";
-            fault = draw(k ? turnWords(v[k], i.prompt, i.base, i.color) : statueWords(i.prompt, "", 0, i.base, i.color), f, what, (double)k / v.size(), 1.0 / v.size());
+            fault = k ? draw(turnWords(v[k], i.prompt, i.base, i.color), f, what, (double)k / v.size(), 1.0 / v.size()) : whole(statueWords(i.prompt, "", 0, i.base, i.color), f, what, 0, 1.0 / v.size());
             // The front once more is no other side: one more try, told so and from another seed, and then the person is told.
             if (k && fault.empty() && frontAgain(all[0], f)) {
                 std::remove(f.c_str());
@@ -830,6 +887,7 @@ void Draw::paint(Item i, int copy) {
         }
         if (fault.empty() && !join(all, i.cols, dir + "/out.png")) fault = "The sides could not be put together.";
     }
+    else if (i.statue && i.sides.empty()) fault = whole(statueWords(i.prompt, "", 0, i.base, i.color), dir + "/out.png", "Drawing", 0, 1);
     else fault = draw(i.statue ? statueWords(i.prompt, i.sides, i.cols, i.base, i.color) : i.prompt, dir + "/out.png", "Drawing", 0, 1);
     queue_.freeChip();
     if (fault.empty() && fileSize(dir + "/out.png") <= 0) fault = "The program that draws made no picture.";

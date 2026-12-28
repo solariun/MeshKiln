@@ -391,6 +391,23 @@ int main() {
                   pictureWritePng((d + "/v-other.png").c_str(), 128, 128, other.data()) && pictureWritePng((d + "/v-dark.png").c_str(), 128, 128, dark.data()));
             CHECK(sameView(d + "/v-front.png", d + "/v-again.png") && sameView(d + "/v-front.png", d + "/v-front.png"));
             CHECK(!sameView(d + "/v-front.png", d + "/v-other.png") && !sameView(d + "/v-front.png", d + "/v-dark.png") && !sameView(d + "/v-front.png", d + "/missing.png"));
+            // a statue that runs out of its picture is drawn once more, a little smaller; the one that touches the edge less is kept,
+            // unless the second try left most of it out
+            const std::vector<unsigned char> cut = figure(98, 78, 150);   // the body ends at the right edge
+            std::vector<unsigned char> lost(128 * 128 * 4, 255);          // a thin post in the middle: whole, but not the same statue
+            for (int y = 20; y < 110; ++y) for (int x = 60; x < 68; ++x) lost[4 * (y * 128 + x)] = lost[4 * (y * 128 + x) + 1] = lost[4 * (y * 128 + x) + 2] = 120;
+            CHECK(pictureWritePng((d + "/v-cut.png").c_str(), 128, 128, cut.data()) && pictureWritePng((d + "/v-lost.png").c_str(), 128, 128, lost.data()));
+            CHECK(edgePoints(d + "/v-front.png") == 0 && edgePoints(d + "/v-lost.png") == 0 && edgePoints(d + "/v-cut.png") > 30 && edgePoints(d + "/missing.png") == 0);
+            setenv("MESHKILN_FAKE_CUT", (d + "/v-cut.png").c_str(), 1);
+            setenv("MESHKILN_FAKE_LOST", (d + "/v-lost.png").c_str(), 1);
+            setenv("MESHKILN_FAKE_WHOLE", (d + "/v-front.png").c_str(), 1);
+            const std::string once = idOf(form(ann, "/api/pictures", {{"statue", "on"}, {"prompt", "cut once"}, {"picture", pic}})), ever = idOf(form(ann, "/api/pictures", {{"statue", "on"}, {"prompt", "cut always"}, {"picture", pic}})),
+                gone = idOf(form(ann, "/api/pictures", {{"statue", "on"}, {"prompt", "cut and lost"}, {"picture", pic}}));
+            CHECK(waitFor([&]() { return item(once).get("state").asString() == "done" && item(ever).get("state").asString() == "done" && item(gone).get("state").asString() == "done"; }, 30000));
+            CHECK(readFile(d + "/work/pictures/" + once + "/log.txt", log) && log.find("Zoom out a little.") != std::string::npos && edgePoints(d + "/work/pictures/" + once + "/out.png") <= 4);
+            CHECK(edgePoints(d + "/work/pictures/" + ever + "/out.png") > 30 && !exists(d + "/work/pictures/" + ever + "/out.png.first") && !exists(d + "/work/pictures/" + once + "/out.png.first"));
+            CHECK(edgePoints(d + "/work/pictures/" + gone + "/out.png") > 30 && !exists(d + "/work/pictures/" + gone + "/out.png.first") && ann.ask("DELETE", "/api/pictures/" + gone).status == 200);
+            CHECK(ann.ask("DELETE", "/api/pictures/" + once).status == 200 && ann.ask("DELETE", "/api/pictures/" + ever).status == 200);
         }
         {   // a statue full of colors is the rubbish of a chip that hung: drawn once more, then given up
             std::vector<unsigned char> loud(64 * 64 * 4, 255);

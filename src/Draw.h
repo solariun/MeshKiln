@@ -114,5 +114,7 @@ private:
 
 // True where `side`, asked for as another side of the sculpture in `front`, shows the front once more.
 bool sameView(const std::string& front, const std::string& side);
+// How many of the 96 points along one edge of the picture a statue covers, on the edge where that is most: 0 for one that is whole.
+int edgePoints(const std::string& file);
 
 }  // namespace mk

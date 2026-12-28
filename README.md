@@ -30,6 +30,7 @@ networks run in a GGML engine (the llama.cpp family) on Metal, CUDA, Vulkan or R
 - **Three ways to make a model**, picked by one click: Everyday (TRELLIS.2), Look-alike (Pixal3D, closer to
   the picture) and Sharpest (Direct3D-V3, finer surface, slowest).
 - **Sharpness**: one gauge from smooth to sharp, before or after a model is made. After, it takes seconds under the model ("Sharpness and size"), and **Save as new** keeps the first one too; that is open to everyone, also where only the owner may change or delete models. **Duplicate** copies a model as it is.
+- **A bin on every model** in the list, top right, deletes it after one question; it moves to the `.trash` folder. What is still on the way has a stop sign and a bin in the same corner. Where "Anyone may delete and rename models" is off, the bin offers to switch it on, for everyone, and says so; with a settings password it leads to the Settings page first.
 - **AI models page**: the same choice, and who draws the pictures. Sizes, downloads, files and licenses are
   under Advanced.
 - **Settings**: 82 parameters in panels, each with its own graphical control beside an explanation
@@ -101,6 +102,9 @@ A back is asked for as the sculpture seen from behind: left and right swapped, w
 others, no writing that faces the front. If the picture model gives the front once more instead, the server sees it,
 draws that side one more time, and if it is the front again it says so and hands over nothing wrong: choose As is then.
 A pile of figures that hide each other is hard to turn around: the made-up back is often wrong there, and As is does better.
+A statue that runs out of its picture (a shoulder or a branch cut at the edge) would become a model with a side sliced off:
+the server sees it and draws the statue once more, a little smaller and whole, and keeps the one of the two that touches the edge
+less, unless the second left figures out.
 **Make a colored copy** is the switch right below it: a colored GLB beside the STL, and a painted statue instead of a grey one.
 **Stand on a base** puts a flat round base under the statue.
 "Skip the statue" uses the picture as it is, for example when it already shows a statue.
