@@ -42,7 +42,7 @@ public:
     std::vector<std::string> command(const std::string& model, const std::string& prompt, int w, int h, int steps, long long seed,
                                      const std::vector<std::string>& from, const std::string& out) const;
 
-    void clear();   // out of the chip's memory, for a 3D model: the further copies always, the first unless there is room for both
+    void clear(bool all = false);   // out of the chip's memory, for a 3D model: the further copies always, the first unless there is room for both
     // The program that stays, and what it is asked for. copy: which of the copies that draw at the same time.
     std::vector<std::string> serverCommand(const std::string& model, int copy = 0) const;
     enum { kCopies = 4 };   // the most pictures at the same time, each with the model in memory once more
@@ -50,6 +50,10 @@ public:
     // For the page: {copies, each, kept}. As many as are drawn at the same time, what one holds on the graphics chip while it
     // draws, and what stays there while 3D models are made (the model's files, with "Keep it in memory" and "Stay beside 3D models").
     Json plan() const;
+    // For the page to work out what fits: {chip, painters: {id: {standard: {files, each}, full, measured}}, painter, precision, copies, beside}.
+    // `chip` is what the graphics chip may use, in bytes, 0 where the system does not say; `files` what a picture model holds
+    // there, `each` what it holds while it draws.
+    Json room() const;
     int fit() const;        // how many copies of the model the graphics chip's memory holds while they draw; 0 when the system does not say
     static Json request(const std::string& model, const std::string& prompt, int w, int h, int steps, long long seed, const std::vector<std::string>& from);
 

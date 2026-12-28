@@ -10,6 +10,7 @@
 #include <ctime>
 #include <unistd.h>
 
+#include "Memory.h"
 #include "Process.h"
 #include "Stb.h"
 #include "Util.h"
@@ -163,25 +164,12 @@ void Draw::stop() {
     for (int k = 0; k < kCopies; ++k) keepers_[k].stop();
 }
 
-void Draw::clear() {
+void Draw::clear(bool all) {
     for (int k = 1; k < kCopies; ++k) keepers_[k].stop();
-    if (!settings_.on("draw.beside")) keepers_[0].stop();
+    if (all || !settings_.on("draw.beside")) keepers_[0].stop();
 }
 
-// What the graphics chip may use, in bytes, where the system says so: an AMD chip on Linux. 0: not known.
-// At that limit Linux does not refuse: it moves what is idle aside, and trouble comes later, for everything.
-static double chipBytes() {
-    if (const char* e = std::getenv("MESHKILN_CHIP_GB")) return std::atof(e) * 1073741824.0;   // for the tests
-    static const double found = []() {
-        double most = 0;
-        for (int i = 0; i < 16; ++i) {
-            std::string t;
-            if (readFile("/sys/class/drm/card" + num(i) + "/device/mem_info_gtt_total", t, 64)) most = std::max(most, std::atof(t.c_str()));
-        }
-        return most;
-    }();
-    return found;
-}
+static double chipBytes() { return chipLimit(); }
 
 // While it draws a copy holds its files and about 7 GB of work: 20.5 GB measured for Turbo, 29.6 GB at full precision (spec.md, E56).
 static const double kWork = 7.5 * 1073741824.0;
@@ -198,6 +186,26 @@ int Draw::fit() const {
     const double chip = chipBytes();
     if (!p || chip <= 0) return 0;
     return std::max(1, (int)(chip / (filesOf(*p, s) + kWork)));
+}
+
+Json Draw::room() const {
+    const Values s = settings_.all();
+    Json all = Json::object();
+    for (size_t i = 0; i < kCount; ++i) {
+        const Painter& p = kPainters[i];
+        Json o = Json::object();
+        for (int full = 0; full < 2; ++full) {
+            if (full && !fullOf(p)) continue;
+            double files = 0;
+            for (int k = 0; k < 4 && p.files[k].name; ++k) files += fileOf(p, k, full != 0).bytes;
+            o.set(full ? "full" : "standard", Json::object().set("files", files).set("each", files + kWork));
+        }
+        // Only these were measured while they drew (spec.md, E56): the others are not turned away on a guess.
+        all.set(p.id, o.set("measured", std::string(p.id) == "turbo" || std::string(p.id) == "qwen"));
+    }
+    const Painter* now = painter(text(s, "draw.model"));
+    return Json::object().set("chip", chipBytes()).set("painters", all).set("painter", text(s, "draw.model")).set("precision", now && precise(*now, s) ? "full" : "standard")
+        .set("copies", together()).set("beside", on(s, "draw.keep") && on(s, "draw.beside"));
 }
 
 Json Draw::plan() const {

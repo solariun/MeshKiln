@@ -224,21 +224,92 @@ double Queue::expected(const Job& j, int n) const {
     return make > 0 ? make + cut : 0;
 }
 
-// "chip:512-color" is the most a model of that kind held on the graphics chip, in bytes: up at once, down slowly.
-// "chip:last" names the kind made last.
+// The most a 3D model held while it was made, on the graphics chip and in the computer's memory of its own, in GiB, by kind:
+// the largest of the models measured on an AMD chip with Vulkan (spec.md, E66). It follows the size of the thing, not the type
+// of the AI model's files: one of 7.7 million cells held 7.3 GB at grid 1024, one of 1.1 million 2.9 GB. They stand in until
+// this server has made one of that kind itself.
+struct Held { const char* kind; double chip, ram; };
+const Held kHeld[] = {{"512", 4.0, 2.2}, {"512-color", 4.1, 2.4}, {"1024", 6.9, 6.9}, {"1024-color", 7.4, 7.7}};
+
+// Beside the models, Linux, this server and the picture program's own memory take about 4 GB (spec.md, E66).
+const double kRest = 4.0 * 1073741824.0;
+
+double Queue::heldBy(const char* where, const Values& v) const {
+    const std::string sort = kind(v);
+    double most = times_.get(std::string(where) + ":" + sort).asNumber();   // what this server saw, and never below the largest measured
+    for (size_t i = 0; i < sizeof kHeld / sizeof kHeld[0]; ++i) if (sort == kHeld[i].kind) most = std::max(most, (where[0] == 'c' ? kHeld[i].chip : kHeld[i].ram) * 1073741824.0);
+    return most;
+}
+
+// Whether `n` models with `onChip` bytes on the graphics chip between them and `own` in memory of their own fit this machine,
+// beside the picture model that stays. On a chip that takes its memory from the computer's, all of it counts there too.
+static bool holds(double onChip, double own, double kept) {
+    const double chip = chipLimit(), ram = ramTotal();
+    return onChip + kept <= chip && (ram <= 0 || (chipShares() ? onChip + kept : 0) + own + kRest <= ram);
+}
+
+// One more model beside those being made: only where all are known to fit, with the picture model that stays. Where the system
+// does not tell the chip's memory the setting alone counts. A sort never measured waits until the chip is free, runs alone, and
+// is known from then on. One that does not fit beside the picture model is made without it: `crowded`, and the picture model
+// comes back when the chip is free.
+bool Queue::roomFor(const Job& next, bool& crowded) const {
+    crowded = false;
+    if (chipLimit() <= 0) return true;
+    double onChip = heldBy("chip", next.v), own = heldBy("ram", next.v), kept = kept_ ? kept_() : 0;
+    bool known = onChip > 0;
+    int others = 0;
+    for (Jobs::const_iterator i = jobs_.begin(); i != jobs_.end(); ++i) if (i->state == "running") {
+        own += heldBy("ram", i->v);
+        if (i->tail) continue;   // being finished on the processor: off the chip
+        const double c = heldBy("chip", i->v);
+        ++others; onChip += c; known = known && c > 0;
+        if (i->crowded) kept = 0;   // gone already
+    }
+    if (!others) { crowded = known && kept > 0 && !holds(onChip, own, kept); return true; }   // one has to run; the page keeps out what cannot
+    return known && holds(onChip, own, kept);
+}
+
+int Queue::fit(const Values& v) const {
+    const double c = heldBy("chip", v), r = heldBy("ram", v);
+    if (chipLimit() <= 0 || c <= 0) return 0;
+    double kept = kept_ ? kept_() : 0;
+    if (!holds(c, r, kept)) kept = 0;
+    int n = 1;
+    while (n < kMostTogether && holds((n + 1) * c, (n + 1) * r, kept)) ++n;
+    return n;
+}
+
+// "chip:512-color" and "ram:512-color" are the most a model of that kind held here, in bytes: up at once, down slowly.
 Json Queue::plan() {
     const Values s = settings_.all();
     std::lock_guard<std::mutex> lock(m_);
-    std::string k = kind(s);
-    if (times_.get("chip:" + k).asNumber() <= 0 && !times_.get("chip:last").asString().empty()) k = times_.get("chip:last").asString();
-    return Json::object().set("jobs", std::max(1, std::min(integer(s, "queue.concurrent"), (int)kMostTogether))).set("kind", k).set("each", times_.get("chip:" + k).asNumber());
+    Json chip = Json::object(), ram = Json::object(), own = Json::array();
+    for (size_t i = 0; i < sizeof kHeld / sizeof kHeld[0]; ++i) {
+        chip.set(kHeld[i].kind, kHeld[i].chip * 1073741824.0);
+        ram.set(kHeld[i].kind, kHeld[i].ram * 1073741824.0);
+    }
+    const std::vector<Json::Member>& all = times_.members();
+    for (size_t i = 0; i < all.size(); ++i) {
+        const std::string& k = all[i].first;
+        const bool onChip = k.compare(0, 5, "chip:") == 0;
+        if ((!onChip && k.compare(0, 4, "ram:") != 0) || all[i].second.asNumber() <= 0) continue;
+        const std::string sort = k.substr(onChip ? 5 : 4);
+        (onChip ? chip : ram).set(sort, std::max(all[i].second.asNumber(), (onChip ? chip : ram).get(sort).asNumber()));   // never below the largest measured
+        if (onChip) own.push(sort);
+    }
+    const std::string k = kind(s);
+    const int asked = std::max(1, std::min(integer(s, "queue.concurrent"), (int)kMostTogether)), fits = fit(s);
+    double kept = kept_ ? kept_() : 0;   // what the picture model keeps beside them: nothing where one alone does not fit beside it
+    if (fits && !holds(heldBy("chip", s), heldBy("ram", s), kept)) kept = 0;
+    return Json::object().set("jobs", fits ? std::min(asked, fits) : asked).set("asked", asked).set("kept", kept).set("kind", k)
+        .set("each", chip.get(k).asNumber()).set("peaks", chip).set("rams", ram).set("measured", own);
 }
 
-void Queue::learn(const Job& j, double seconds, double chip) {
-    if (chip > 0) {
-        const std::string k = "chip:" + kind(j.v);
-        const double old = times_.get(k).asNumber();
-        times_.set(k, old > 0 ? std::max(chip, 0.6 * old + 0.4 * chip) : chip).set("chip:last", kind(j.v));
+void Queue::learn(const Job& j, double seconds, double chip, double ram) {
+    if (chip > 0) {   // only where the system tells: then both are known
+        const std::string sort = kind(j.v);
+        const double c = times_.get("chip:" + sort).asNumber(), r = times_.get("ram:" + sort).asNumber();
+        times_.set("chip:" + sort, c > 0 ? std::max(chip, 0.6 * c + 0.4 * chip) : chip).set("ram:" + sort, r > 0 ? std::max(ram, 0.6 * r + 0.4 * ram) : ram);
     }
     const std::string what = kind(j.v) + (j.pictures.size() > 1 ? "-" + num((double)j.pictures.size()) + "v" : ""), key = j.together == 1 ? what : what + "@" + num(j.together);
     const double t = seconds * 12 / real(j.v, "shape.steps"), old = times_.get(key).asNumber();
@@ -271,7 +342,8 @@ Json Queue::list(const std::string& owner) {
     const long long t = now();
     Json out = Json::object(), run = Json::array(), waiting = Json::array(), recent = Json::array(), times = Json::object();
     const std::vector<Jobs::iterator> w = line();
-    const int limit = integer(settings_.all(), "queue.concurrent"), active = chip();
+    const Values own = settings_.all();
+    const int room = fit(own), limit = room ? std::min(integer(own, "queue.concurrent"), room) : integer(own, "queue.concurrent"), active = chip();   // no more than fit, of the server's own kind
     const int n = std::max(1, std::max(active, std::min(limit, active + (int)w.size())));   // how many will share the machine
     std::vector<double> free;   // seconds until each place is free
     bool known = true;
@@ -422,8 +494,10 @@ void Queue::loop() {
             std::unique_lock<std::mutex> lock(m_);
             while (!stopping_) {
                 const std::vector<Jobs::iterator> w = line();
-                if (!w.empty() && !guests_ && !settings_.on("queue.paused") && chip() < settings_.integer("queue.concurrent")) {
+                bool crowded = false;
+                if (!w.empty() && !guests_ && !settings_.on("queue.paused") && chip() < settings_.integer("queue.concurrent") && roomFor(*w[0], crowded)) {
                     Job& j = *w[0];
+                    j.crowded = crowded;
                     id = j.id;
                     j.state = "running"; j.started = now(); j.progress = 0; j.stage = "Starting";
                     lastOwner_ = j.owner;
@@ -665,18 +739,18 @@ void Queue::run(const std::string& id) {
     };
     // The engine can be silent for a minute, so a watcher passes on stop requests at once.
     std::atomic<bool> over(false);
-    double peak = 0;   // the most its programs held on the graphics chip, looked at every second; read when the watcher is done
+    double peak = 0, most = 0;   // the most its programs held on the graphics chip and in memory, looked at every second; read when the watcher is done
     std::thread watch([&]() {
         for (int tick = 0; !over; ++tick) {
             if (stopping_ || *j.cancel) halt = true;
-            if (!only && tick % 10 == 0) peak = std::max(peak, chipHeld("/" + id + "/"));
+            if (!only && tick % 10 == 0) { double c, r; held("/" + id + "/", c, r); peak = std::max(peak, c); most = std::max(most, r); }
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
     });
     const double limit = real(s, "engine.timeout") * 60;
     std::string error;
     ProcessResult r = {false, false, false, -1, 0};
-    if (!only && clearing_) clearing_();
+    if (!only && clearing_) clearing_(j.crowded);
     if (!only) for (size_t i = 0; i < j.pictures.size(); ++i) settleAlpha(dir + "/" + j.pictures[i].second);
     if (only) r.code = 0;
     else if (!exists(text(s, "engine.program"))) error = "The engine is not built yet. Run: make engine";
@@ -747,7 +821,7 @@ void Queue::run(const std::string& id) {
         if (!only) i->of = "";
         if (i->state == "done") {
             i->progress = 1;
-            if (!only) learn(*i, (double)(made - i->started), peak);
+            if (!only) learn(*i, (double)(made - i->started), peak, most);
             if (pieces && !halted && uncut.empty()) {
                 const std::string k = on(i->v, "parts.paint") ? "pieces" : "pieces-shape";
                 const double t = (double)(now() - (only ? i->started : made)), old = times_.get(k).asNumber();

@@ -412,7 +412,14 @@ Response Web::answer(const Request& r) {
         if (r.path == "/api/weights") return done(weights(settings_.all()));
         if (r.path == "/api/memory") {   // who holds the memory now, and what the work of all that may run at once would take
             Json m = memory();
-            m.set("plan", Json::object().set("pictures", draw_.plan()).set("shapes", queue_.plan()));
+            const Values v = settings_.all();
+            const Json shapes = queue_.plan();
+            Json room = draw_.room();
+            room.set("jobs", shapes.get("asked")).set("peaks", shapes.get("peaks")).set("rams", shapes.get("rams")).set("measured", shapes.get("measured"));
+            // Beside the models, Linux, this server and the picture program's own memory take about 4 GB (spec.md, E66).
+            room.set("ram", ramTotal()).set("shared", chipShares()).set("rest", 4.0 * 1073741824.0);   // as kRest in Queue.cpp
+            room.set("maker", text(v, "shape.model")).set("grid", text(v, "shape.resolution")).set("color", on(v, "texture.enabled"));
+            m.set("plan", Json::object().set("pictures", draw_.plan()).set("shapes", shapes)).set("room", room);
             return done(m);
         }
     }

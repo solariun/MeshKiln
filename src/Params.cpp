@@ -209,7 +209,7 @@ inix::Schema build() {
 
     s.integer("queue.concurrent", 1).label("Models at the same time").group("Together")
         .effect("Each model is ready sooner and memory use stays low.", "More people served at once, each more slowly; too many run out of memory.").range(1, 8).step(1)
-        .help("How many requests the server works on at once; the rest wait in line. Each one loads the engine and weights again: about 6 GB of memory at Detail 512 with q8 weights, more above. On one graphics card they share its speed. Lowering it lets running ones finish.");
+        .help("How many requests the server works on at once; the rest wait in line. Each one loads the engine and weights again: about 6 GB of memory at Detail 512 with q8 weights, more above. On one graphics card they share its speed. Where the server knows the chip's memory (Linux, AMD chip), it starts no more than fit, whatever this says. Lowering it lets running ones finish.");
     s.toggle("queue.overlap", true).label("Start the next while one is finished").group("Together")
         .effect("The next model starts while the processor makes the last one watertight and smaller: the graphics chip is not needed for that.", "Each model is done completely before the next starts.")
         .help("Finishing takes the processor only, 20 seconds to a few minutes, and up to a few GB of memory at Detail 1024 and above. Turn it off on a machine that runs out of memory.");
@@ -294,13 +294,13 @@ inix::Schema build() {
     s.choice("draw.precision", "standard").label("Precision").group("Model")
         .option("standard", "Standard", "The smaller files: about 12 GB in memory.")
         .option("full", "Full", "Cleaner faces and fine parts. About 21 GB in memory.")
-        .help("How exactly Qwen-Image and its Turbo are stored: twice the size at full precision. Where the full files are missing, or for another model, the standard ones are used. The installer gets and turns on the full ones from 48 GB for the graphics chip; on such a chip they are also the quicker ones.");
+        .help("How exactly Qwen-Image and its Turbo are stored: twice the size at full precision. Where the full files are missing, or for another model, the standard ones are used. The installer gets and turns on the full ones only when asked (--full-pictures); they are meant for a graphics chip with 48 GB or more, where they are also the quicker ones.");
     s.toggle("draw.keep", true).label("Keep it in memory").group("Model")
         .effect("Loaded for each picture.", "Always ready: a picture starts at once.")
         .help("The picture model stays in the graphics chip's memory while no 3D model is made. It makes room when one starts and comes back afterwards, unless it may stay beside them. Turbo takes about 12 GB.");
     s.toggle("draw.beside", false).label("Stay beside 3D models").group("Model")
         .effect("Makes room for each 3D model, and is loaded again for the next picture.", "Both stay in memory: a picture starts at once, also right after a 3D model.")
-        .help("The picture model keeps its place in memory while 3D models are made. They still take turns on the graphics chip. For a chip with 48 GB or more: the picture model needs up to 20 GB while it draws, beside what the 3D models take.")
+        .help("The picture model keeps its place in memory while 3D models are made. They still take turns on the graphics chip. For a chip with 22 GB or more: Turbo holds 14 GB at rest. Where the server knows the chip's memory (Linux, AMD chip), a 3D model that does not fit beside it is made without it, and it comes back afterwards.")
         .when("draw.keep=on");
     s.integer("draw.concurrent", 1).label("Pictures at the same time").group("Model")
         .effect("One after the other: each is ready soonest, and the model is in memory once.", "More people see their picture grow at once, each more slowly, and each one loads the model into the graphics chip's memory once more.").range(1, 4).step(1)

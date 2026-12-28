@@ -24,6 +24,39 @@
   const tell = f => async (...a) => { try { await f(...a); } catch (e) { toast(e.message); } };
   function span(s) { s = Math.max(0, Math.round(s)); if (s < 90) return s + " s"; const m = Math.round(s / 60); return m < 90 ? m + " min" : Math.floor(m / 60) + " h " + (m % 60) + " min"; }
   const nice = n => n.toLocaleString("en", { maximumFractionDigits: n < 10 ? 1 : 0 });
+  const gib = b => { const g = b / 2 ** 30; return g >= 9.95 ? String(Math.round(g)) : g.toFixed(1); };
+  // Whether a choice fits the graphics chip of this machine, with everything else as it is set now. Pictures and 3D models take
+  // turns on the chip: a picture model must fit while it draws, and the 3D models made at the same time beside the picture model that stays.
+  let room = null;
+  const gb1 = b => String(+(b / 2 ** 30).toFixed(1));
+  const has = () => ({ chip: `this machine's graphics chip has ${gb1(room.chip)} GB`, all: `this machine has ${gb1(room.ram)} GB`, mem: x => (room.shared ? x : 0) + room.rest });
+  // A picture model has to fit while it draws. One never measured is not turned away on a guess.
+  function fitsPicture(painter, precision) {
+    if (!room || !room.chip) return { ok: true, why: "" };
+    const of = room.painters[painter] || {}, pm = of[precision] || of.standard, w = has();
+    if (!pm || !of.measured) return { ok: true, why: "" };
+    if (pm.each > room.chip) return { ok: false, why: `Drawing with it takes ${gb1(pm.each)} GB; ${w.chip}.` };
+    if (room.ram && w.mem(pm.each) > room.ram) return { ok: false, why: `Drawing with it takes ${gb1(w.mem(pm.each))} GB of memory in all; ${w.all}.` };
+    return { ok: true, why: "" };
+  }
+  // A 3D model has to fit, if need be without the picture model, which then leaves the chip while it is made (`alone`). How many
+  // at the same time is the server's to work out, up to the setting (`n`). A kind never measured is let through.
+  function fits(o) {
+    if (!room || !room.chip) return { ok: true, why: "" };
+    const c = { maker: room.maker, grid: room.grid, color: room.color, jobs: room.jobs, ...o }, w = has();
+    const pm = (room.painters[room.painter] || {})[room.precision] || { files: 0 };
+    // A finer grid never takes less than a coarser one: where its own kind was not measured, the finest one below it that was counts, as the least.
+    const tail = (c.maker && c.maker !== "trellis" ? "-" + c.maker : "") + (c.color ? "-color" : ""), exact = room.peaks[c.grid + tail] !== undefined;
+    const below = exact ? +c.grid : Math.max(0, ...Object.keys(room.peaks).filter(k => k.slice(String(parseInt(k)).length) === tail && parseInt(k) < +c.grid).map(k => parseInt(k)));
+    if (!below) return { ok: true, why: "", unknown: true };
+    const peak = room.peaks[below + tail], own = room.rams[below + tail] || 0, more = exact ? "" : "more than ";
+    const onChip = (n, kept) => kept + n * peak, ok = (n, kept) => onChip(n, kept) <= room.chip && (!room.ram || w.mem(onChip(n, kept)) + n * own <= room.ram);
+    const stays = room.beside ? pm.files : 0, kept = ok(1, stays) ? stays : 0;
+    if (!ok(1, 0)) return { ok: false, why: peak > room.chip ? `It takes ${more}${gb1(peak)} GB; ${w.chip}.` : `It takes ${more}${gb1(w.mem(peak) + own)} GB of memory in all; ${w.all}.` };
+    if (!exact) return { ok: true, why: "", unknown: true };
+    let n = 1; while (n < c.jobs && ok(n + 1, kept)) ++n;
+    return { ok: true, why: "", n, alone: stays > 0 && !kept, need: onChip(n, kept) };
+  }
   const url = (id, kind, v) => `/api/models/${encodeURIComponent(id)}/${kind}` + (v ? "?v=" + v : "");
 
   let info = { view: {}, faults: [] }, schema = null, params = {}, queue = null, model = null;
@@ -123,8 +156,13 @@
   }
   function makers(live) {
     return h("div", { class: "presets makers", role: "group", "aria-label": "Made by" }, params["shape.model"].options.map(o => {
-      const b = h("button", { type: "button", disabled: !aiHere(o.value), onclick: tell(async () => { if (!live) await everyone(o); set({ "shape.model": o.value }); if (!live) drawWeights(); }) }, h("span", {}, o.label, h("small", { class: "real" }, REAL[o.value])), h("small", {}, aiHere(o.value) ? o.help : "Not downloaded"));
-      const mark = () => b.setAttribute("aria-pressed", String((live ? get("shape.model") : schema.values["shape.model"]) === o.value));
+      const says = h("small", {}), b = h("button", { type: "button", onclick: tell(async () => { if (!live) await everyone(o); set({ "shape.model": o.value }); if (!live) drawWeights(); }) }, h("span", {}, o.label, h("small", { class: "real" }, REAL[o.value])), says);
+      // On the Create page with the detail and color chosen there; on the AI models page with the server's own.
+      const mark = () => {
+        const f = fits(live ? { maker: o.value, grid: get("shape.resolution"), color: tinted() } : { maker: o.value });
+        b.setAttribute("aria-pressed", String((live ? get("shape.model") : schema.values["shape.model"]) === o.value));
+        b.disabled = !aiHere(o.value) || !f.ok; says.textContent = !aiHere(o.value) ? "Not downloaded" : f.ok ? o.help : f.why;
+      };
       if (live) updates.push(mark); else mark();
       return b;
     }));
@@ -139,7 +177,7 @@
   const tinted = () => get("texture.enabled") === "on";   // with a statue first, the statue is drawn in color then
   // What stands in the way of the chosen AI model, in words.
   const aiFault = () => get("shape.model") === "pixal3d" && tinted() && get("shape.resolution") === "512" ? "Look-alike has no colors at this detail. Choose 4K or more, or turn Color off."
-    : ((info.model_faults || {})[get("shape.model")] || {})[get("shape.resolution") + (tinted() ? "-color" : "")] || "";
+    : ((info.model_faults || {})[get("shape.model")] || {})[get("shape.resolution") + (tinted() ? "-color" : "")] || fits({ maker: get("shape.model"), grid: get("shape.resolution"), color: tinted() }).why;
   const SHORT = {
     image: () => ({ auto: "automatic cut-out", birefnet: "neural cut-out", threshold: "white background" })[get("image.background")],
     shape: () => `${get("shape.resolution")}, ${get("shape.steps")} steps`, mesh: () => (+get("mesh.faces") ? nice(+get("mesh.faces")) : "all") + " triangles",
@@ -157,15 +195,24 @@
     });
     const views = h("input", { type: "checkbox", role: "switch", class: "ix-switch", id: "many", onchange: () => { many = views.checked; drawPics(); } });
     // The size of the color image counts only when a colored copy is made. What the graphics chip or the chosen AI model cannot do is greyed.
-    const fine = h("p", { class: "sub" }), atlas = params["texture.atlas"], colored = () => get("texture.enabled") === "on";
+    const fine = h("p", { class: "sub" }), tight = h("p", { class: "sub warn", hidden: true }), atlas = params["texture.atlas"], colored = () => get("texture.enabled") === "on";
     const detail = h("section", { class: "cut", "aria-labelledby": "detail-title" }, h("h3", { id: "detail-title" }, "Detail"), h("div", { class: "presets five", role: "group", "aria-labelledby": "detail-title" }, PRESETS.map(([n, v]) => {
       const b = h("button", { type: "button", onclick: () => set(v) }, n), grid = v["shape.resolution"];
       updates.push(() => {
         b.setAttribute("aria-pressed", String(Object.entries(v).every(([k, x]) => (k === "texture.atlas" && !colored()) || get(k) === x)));
-        b.disabled = grid !== "512" && (get("shape.model") === "trellis" ? !info.high_detail : !!((info.model_faults || {})[get("shape.model")] || {})[grid]);
+        const f = fits({ maker: get("shape.model"), grid, color: tinted() });
+        b.disabled = !f.ok || (grid !== "512" && (get("shape.model") === "trellis" ? !info.high_detail : !!((info.model_faults || {})[get("shape.model")] || {})[grid]));
+        b.title = f.why;
       });
       return b;
-    })), fine);
+    })), fine, tight);
+    // Said in the open, for those without a mouse: which choices this machine's memory rules out, as things are chosen now.
+    updates.push(() => {
+      const off = color => PRESETS.filter(([, v]) => !fits({ maker: get("shape.model"), grid: v["shape.resolution"], color }).ok).map(([n]) => n);
+      const out = off(tinted()), plain = tinted() ? off(false).length : out.length;
+      tight.hidden = !out.length;
+      tight.textContent = out.length ? `${out[0]}${out.length > 1 ? " and up" : ""} ${out.length > 1 ? "do" : "does"} not fit this machine's memory.${plain < out.length ? plain ? " Without color more of them fit." : " Without color they do." : ""}` : "";
+    });
     updates.push(() => { const g = get("shape.resolution"), f = +get("mesh.faces"), a = atlas.options.find(o => o.value === get("texture.atlas"));
       fine.textContent = `Grid ${g}, ${f ? nice(f) : "all"} triangles${colored() && a ? `, ${a.label} color image` : ""}. ${{ 512: "A few minutes.", 1024: "Several times longer.", 1536: "The longest by far." }[g] || ""}`; });
     controls["shape.model"] = { set: () => {} };
@@ -817,17 +864,19 @@
     if (fresh) news(`${fresh.label} has arrived`, `It is complete on the server and ready to use. ${now.label} is in use now.`, fresh);
   }
   // How full the graphics chip and the memory are, top right, and who holds what when the mouse is over it.
-  const gib = b => { const g = b / 2 ** 30; return g >= 9.95 ? String(Math.round(g)) : g.toFixed(1); };
   function drawMem(m) {
+    const was = JSON.stringify(room);
+    room = m.room || null;
+    if (JSON.stringify(room) !== was) { if (schema) refresh(); if (was !== "null" && !$("page-model").hidden) drawWeights(); }
     const named = list => { const n = {}; return list.map(p => { n[p.kind] = (n[p.kind] || 0) + 1; return { c: p.kind, t: (p.kind === "picture" ? "Picture model" : "3D model being made") + (n[p.kind] > 1 ? ` (${n[p.kind]})` : ""), b: p.bytes }; }); };
     // What the work may take when all that is allowed runs at once. Pictures and 3D models take turns on the chip, so it is the larger of the two.
     const plan = m.plan || {}, pic = plan.pictures || {}, sh = plan.shapes || {}, tiny = 50 * 2 ** 20;
-    const drawing = (pic.copies || 0) * (pic.each || 0), making = sh.each ? (pic.kept || 0) + sh.jobs * sh.each : 0;
+    const drawing = (pic.copies || 0) * (pic.each || 0), stays = sh.kept === undefined ? pic.kept || 0 : sh.kept, making = sh.each ? stays + sh.jobs * sh.each : 0;
     const ours = m.chip ? m.chip.parts.reduce((t, p) => t + p.bytes, 0) : 0, reserve = m.chip ? Math.max(0, Math.max(drawing, making) - ours) : 0;
     const kindOf = k => { const w = k.split("-"), color = w[w.length - 1] === "color", ai = w.slice(1, color ? -1 : undefined).join("-"); return [ai ? aiName(ai) : "", "grid " + w[0], color ? "color" : ""].filter(Boolean).join(", "); };
     const why = !m.chip || !drawing ? [] : [
       pic.copies > 1 ? `${pic.copies} pictures drawn at once: ${gib(drawing)} GB` : `A picture being drawn: ${gib(drawing)} GB`,
-      sh.each ? `${sh.jobs > 1 ? sh.jobs + " 3D models made at once" : "A 3D model being made"} (${kindOf(sh.kind)}): ${gib(making)} GB` + (pic.kept ? ", the picture model kept beside" : "") : "3D models: not measured yet, the next one made here is"];
+      sh.each ? `${sh.jobs > 1 ? sh.jobs + " 3D models made at once" : "A 3D model being made"} (${kindOf(sh.kind)}): ${gib(making)} GB` + (stays ? ", the picture model kept beside" : pic.kept ? ", without the picture model, which leaves the memory meanwhile" : "") : "3D models: not measured yet, the next one made here is"];
     const all = [];
     if (m.chip) {
       const c = m.chip, short = reserve - c.free;
@@ -881,21 +930,25 @@
   const opened = new Set();   // topics stay open when the page is drawn again
   const topic = (id, title, few, ...kids) => h("details", { class: "sec", open: opened.has(id), ontoggle: e => { if (e.target.open) opened.add(id); else opened.delete(id); } }, h("summary", {}, title, h("span", {}, few)), kids);
   const drawWeights = tell(async () => {
+    await api("GET", "/memory").then(drawMem, () => {});   // what fits, as things are set now
     const w = await api("GET", "/weights"), name = id => (w.types.find(t => t.id === id) || {}).label, missing = w.files.filter(f => !f.have);
     const state = !w.installed && missing.length === w.files.length ? "No files are installed yet." : (name(w.installed) ? `${name(w.installed)} is installed` : w.installed === "mixed" ? "Files of different types are installed; that works" : "Files are installed") + (missing.length ? `, without ${missing.map(f => f.name).join(", ")}.` : ", complete.");
     // The picture model in use, stored smaller or more exact; only Qwen-Image has both.
     const exact = () => {
       const m = art && art.models.find(x => x.used);
       if (!m || !m.full) return "";
-      const pick = (full, label, bytes, have) => h("button", { type: "button", disabled: !have, "aria-pressed": String(m.precise === full), onclick: tell(async () => { if (m.precise !== full) await useArt(m, full ? "full" : "standard"); }) }, label, h("small", {}, have ? gb(bytes) : "Not downloaded"));
+      const pick = (full, label, bytes, have) => { const f = fitsPicture(m.id, full ? "full" : "standard"); return h("button", { type: "button", disabled: !have || (!f.ok && m.precise !== full), title: f.why, "aria-pressed": String(m.precise === full), onclick: tell(async () => { if (m.precise !== full) await useArt(m, full ? "full" : "standard"); }) }, label, h("small", {}, !have ? "Not downloaded" : f.ok ? gb(bytes) : "Does not fit")); };
       return [h("p", {}, "The picture model, " + m.label + ": full precision gives cleaner faces and needs about half as much memory again."),
-        h("div", { class: "presets makers" }, pick(false, "Standard", m.bytes, m.files.every(f => f.have)), pick(true, "Full precision", m.full.bytes, m.full.have))];
+        h("div", { class: "presets makers" }, pick(false, "Standard", m.bytes, m.files.every(f => f.have)), pick(true, "Full precision", m.full.bytes, m.full.have)), tight([fitsPicture(m.id, "standard"), fitsPicture(m.id, "full")])];
     };
+    // The reasons of the choices that do not fit, once each, under their row.
+    const tight = list => { const why = [...new Set(list.map(f => f.why).filter(Boolean))]; return why.length ? h("p", { class: "warn" }, why.join(" ")) : ""; };
+    const brush = m => fitsPicture(m.id, m.used && room ? room.precision : "standard");
     $("page-model").replaceChildren(h("div", {},
       h("h2", {}, "AI models"),
-      h("h3", {}, "3D models are made by"), h("p", { class: "sub" }, "For everyone, until changed."), makers(false),
+      h("h3", {}, "3D models are made by"), h("p", { class: "sub" }, "For everyone, until changed." + (fits({}).n ? ` As things are chosen now, this machine has room for ${fits({}).n === 1 ? "one at a time" : fits({}).n + " at the same time"}${fits({}).alone ? ", and the picture model leaves the memory meanwhile" : ""}.` : "")), makers(false),
       h("h3", {}, "Pictures are drawn by"),
-      h("div", { class: "presets makers" }, (art ? art.models : []).map(m => h("button", { type: "button", disabled: !m.ready, "aria-pressed": String(m.used), onclick: tell(async () => { if (!m.used) await useArt(m); }) }, h("span", {}, (PLAIN[m.id] || [m.label])[0], h("small", { class: "real" }, m.label)), h("small", {}, m.ready ? (PLAIN[m.id] || ["", m.says])[1] : "Not downloaded")))),
+      h("div", { class: "presets makers" }, (art ? art.models : []).map(m => h("button", { type: "button", disabled: !m.ready || (!brush(m).ok && !m.used), "aria-pressed": String(m.used), onclick: tell(async () => { if (!m.used) await useArt(m); }) }, h("span", {}, (PLAIN[m.id] || [m.label])[0], h("small", { class: "real" }, m.label)), h("small", {}, !m.ready ? "Not downloaded" : brush(m).ok ? (PLAIN[m.id] || ["", m.says])[1] : brush(m).why)))),
       missing.length ? h("p", { class: "err" }, state) : "",
       h("details", { class: "files", open: opened.has("all"), ontoggle: e => { if (e.target.open) opened.add("all"); else opened.delete("all"); } }, h("summary", {}, "Advanced"),
         topic("size", "Memory", "Smaller or more exact", h("p", {}, "The same model, stored smaller or more exact."),

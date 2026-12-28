@@ -187,11 +187,47 @@ Seen latest() {
 
 Json memory() { return latest().answer; }
 
-double chipHeld(const std::string& mark) {
+void held(const std::string& mark, double& chip, double& ram) {
     const Seen seen = latest();
-    double sum = 0;
-    for (size_t i = 0; i < seen.parts.size(); ++i) if (seen.parts[i].command.find(mark) != std::string::npos) sum += seen.parts[i].chip;
-    return sum;
+    chip = ram = 0;
+    for (size_t i = 0; i < seen.parts.size(); ++i) if (seen.parts[i].command.find(mark) != std::string::npos) { chip += seen.parts[i].chip; ram += seen.parts[i].ram; }
+}
+
+double chipLimit() {
+    if (const char* e = std::getenv("MESHKILN_CHIP_GB")) return std::atof(e) * 1073741824.0;   // for the tests
+    static const double found = []() {
+        double most = 0;
+        for (int i = 0; i < 16; ++i) {
+            std::string t;
+            if (readFile("/sys/class/drm/card" + num(i) + "/device/mem_info_gtt_total", t, 64)) most = std::max(most, std::atof(t.c_str()));
+        }
+        return most;
+    }();
+    return found;
+}
+
+double ramTotal() {
+    if (const char* e = std::getenv("MESHKILN_RAM_GB")) return std::atof(e) * 1073741824.0;
+    const char* e = std::getenv("MESHKILN_SYSTEM");
+    std::string t;
+    return readFile(std::string(e ? e : "") + "/proc/meminfo", t, 1 << 16) ? of(fields(t), "MemTotal") : 0;
+}
+
+bool chipShares() {
+    if (std::getenv("MESHKILN_CHIP_GB")) return true;
+    const char* e = std::getenv("MESHKILN_SYSTEM");
+    for (int i = 0; i < 16; ++i) {
+        const std::string dev = std::string(e ? e : "") + "/sys/class/drm/card" + num(i) + "/device/mem_info_";
+        std::string a, b;
+        if (readFile(dev + "gtt_total", a, 64) && std::atof(a.c_str()) > (readFile(dev + "vram_total", b, 64) ? std::atof(b.c_str()) : 0)) return true;
+    }
+    return false;
+}
+
+double chipHeld(const std::string& mark) {
+    double chip, ram;
+    held(mark, chip, ram);
+    return chip;
 }
 
 }  // namespace mk

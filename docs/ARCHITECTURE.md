@@ -76,12 +76,17 @@ A chip that hung leaves rubbish and still reports success, so a statue with colo
 `src/Memory.cpp` answers `GET /api/memory`, the indicator at the top right of every page: the chip's totals from
 `/sys/class/drm`, the memory from `/proc/meminfo`, and for each program the server started what it holds on the chip
 (`/proc/PID/fdinfo`) and in memory. It reads only; a program named `sd-*` is a picture model, any other a 3D model being made.
+It also tells what the chip may use (`chipLimit`), the computer's memory and whether the chip takes its share from it.
+With those, `Queue::roomFor` starts a 3D model beside others only where all fit (the most each kind held, learned as
+`chip:KIND` and `ram:KIND` in `work/times.json`, never below the table `kHeld`), and marks one that fits only without the
+picture model (`Job::crowded`), for which `Queue::clearing(true)` has the picture model leave the chip. The page gets the
+same figures as `room` and greys what does not fit alone (`fits` and `fitsPicture` in `web/app.js`).
 While a model is made, `Queue::run` asks `chipHeld` every second what its programs hold, and the most is kept by kind in `work/times.json`
 (`chip:512-color`). `Queue::plan` and `Draw::plan` turn that and the settings into what the work would take at once; the page shows it as "Reserved for work".
 
 `src/Keeper.cpp` keeps the model in memory: it starts `sd-server` as a child, on a socket file in
 `work/pictures/` instead of a port, and asks it for each picture. It is stopped before a 3D model is made
-(`Queue::clearing`), unless `draw.beside` says the chip has room for both, and started again with a tiny picture when nothing has wanted the chip for five seconds. If it
+(`Queue::clearing`), unless `draw.beside` says the chip has room for both and the model to be made fits beside it, and started again with a tiny picture when nothing has wanted the chip for five seconds. If it
 cannot stay, or with "Keep it in memory" off, `sd-cli` loads the model for each picture.
 Choosing another model loads it and draws a small test at once: "online" on the page means that it worked, not
 that a setting was saved. The steps on the panel come from what the program reports.

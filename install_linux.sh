@@ -20,8 +20,8 @@ Usage: ./install_linux.sh [options]
   --no-pictures        leave out drawing pictures from words: its program, and the models
                        Qwen-Image 2.1 Turbo (the default) and full, FLUX.2 klein and FLUX.3 klein (42 GB)
   --full-pictures      also get Qwen-Image and its Turbo at full precision (37 GB more), and turn that on:
-                       cleaner faces, for a graphics chip with 48 GB or more, where it happens by itself;
-                       --standard-pictures leaves it out there
+                       cleaner faces, for a graphics chip with 48 GB or more. Without it the pictures are
+                       drawn at standard precision on every machine (--standard-pictures says the same)
   --no-weights         download no weights
   --backend NAME       cuda, vulkan or cpu (default: chosen for this machine)
   --update             get the newest MeshKiln, and check every weight file against what is
@@ -196,11 +196,13 @@ if [ -n "$GPU_DEV" ]; then
     else GPU_PAGES=$(((GPU_GB - BIOS) * 262144)); fi
   fi
 fi
-# What the chip will have. From 48 GB on, the picture model is stored at full precision, and keeps its place in
-# memory while 3D models are made: it then needs up to 20 GB.
+# What the chip will have. The picture model is stored at standard precision; at full precision only when asked
+# for (--full-pictures), which is meant for 48 GB and more (spec.md, D54). From 22 GB on it keeps its
+# place in memory while 3D models are made: 14 GB at rest, 21 GB while it draws. The server then makes beside it what
+# fits, and lets it go for a model that does not (spec.md, D53): so a machine with 32 GB of memory holds both.
 CHIP=$((BIOS + GPU_HAS)); [ -z "$GPU_PAGES" ] || CHIP=$GPU_GB
 ROOMY=0; if [ -n "$GPU_DEV" ] && [ "$CHIP" -ge 48 ]; then ROOMY=1; fi
-FULL_ASKED=$FULL; [ -n "$FULL" ] || FULL=$ROOMY
+FULL_ASKED=$FULL; [ -n "$FULL" ] || FULL=0
 [ -n "$PAINT" ] || FULL=0
 # Writes the limit, and takes an older one out of GRUB's settings, where it would win. RESTART=1 if one is needed.
 set_memory() {
@@ -262,7 +264,7 @@ note "weights   ${KINDS:-none}$([ -z "$KINDS" ] || echo " (q4 6.5 GB, q8 10 GB, 
 [ -z "$EXTRAS" ] || note "models    also Direct3D-V3 (11.5 GB) and Pixal3D (11 GB), for Detail 512, 1024 and 1536"
 [ -z "$PAINT" ] || note "pictures  drawn from words by Qwen-Image 2.1 (14.5 GB) and its Turbo (7.5 GB), FLUX.2 klein (9 GB) and FLUX.3 klein (10.5 GB);"
 [ -z "$PAINT" ] || note "          Qwen-Image and FLUX.3 are not for commercial use; read their licences, or use --no-pictures"
-[ "$FULL" = 0 ] || note "          Qwen-Image and its Turbo also at full precision (37 GB more), since the graphics chip has the memory"
+[ "$FULL" = 0 ] || note "          Qwen-Image and its Turbo also at full precision (37 GB more), as asked"
 note "turned on ${USE:-f16, unless you chose another before}"
 [ "$UPDATE" = 0 ] || note "update    the newest code, and weights that changed"
 [ "$FORCE" = 0 ] || [ ! -f "$DIR/meshkiln.ini" ] || note "settings  back to the defaults, also the password; a copy of the old file stays"
@@ -421,7 +423,7 @@ NEW=1; [ ! -f meshkiln.ini ] || NEW=0
 # A built-in chip with 25 GB has room for four models at Detail 512; two where the BIOS took that much from Linux.
 if [ "$NEW" = 1 ] && [ -z "$TOGETHER" ] && [ -n "$GPU_DEV" ] && { [ $((BIOS + GPU_HAS)) -ge 25 ] || { [ -n "$GPU_PAGES" ] && [ "$GPU_GB" -ge 25 ]; }; }; then TOGETHER=4; [ "$RAM" -ge 24 ] || TOGETHER=2; fi
 # On a first run, and when asked for; a choice made later on the page stays.
-BESIDE=0; if [ "$NEW" = 1 ] && [ "$PAINTER" = 1 ] && [ "$ROOMY" = 1 ]; then BESIDE=1; fi
+BESIDE=0; if [ "$NEW" = 1 ] && [ "$PAINTER" = 1 ] && [ -n "$GPU_DEV" ] && { [ "$ROOMY" = 1 ] || { [ "$FULL" != 1 ] && [ "$CHIP" -ge 22 ]; }; }; then BESIDE=1; fi
 PRECISE=0; if [ "$FULL" = 1 ] && { [ "$NEW" = 1 ] || [ "$FULL_ASKED" = 1 ]; }; then PRECISE=1; fi
 NOW=$(./bin/meshkiln --get engine.models)
 if [ -z "$USE" ]; then

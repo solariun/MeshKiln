@@ -31,8 +31,9 @@ struct Job {
     double progress;
     int together;                               // most models made at the same time during this run
     bool tail;                                  // being finished on the processor: the graphics chip is free for the next
+    bool crowded;                               // it does not fit beside the picture model, which leaves the chip for it
     std::shared_ptr<std::atomic<bool> > cancel; // shared with the thread that makes it
-    Job() : forget(false), share(1), created(0), started(0), finished(0), progress(0), together(1), tail(false), cancel(new std::atomic<bool>(false)) {}
+    Job() : forget(false), share(1), created(0), started(0), finished(0), progress(0), together(1), tail(false), crowded(false), cancel(new std::atomic<bool>(false)) {}
 };
 
 class Queue {
@@ -64,13 +65,19 @@ public:
     // shared: others that ask so may have it at the same time, as several pictures do.
     bool takeChip(const std::function<bool()>& giveUp, bool shared = false);
     void freeChip();
-    // For the page: {jobs, kind, each}. As many models as are made at the same time, and the most one of a kind held on the
-    // graphics chip, in bytes: the kind of the server's settings where one was made, else the kind made last; 0 when none was.
+    // For the page: {jobs, asked, kept, kind, each, peaks, rams, measured}. As many models as are made at the same time: the
+    // setting (`asked`), or fewer where no more of the server's own kind fit; `kept` is what the picture model keeps on the chip
+    // beside them, 0 where it leaves for them; the kind of the server's settings and the most one of it held on the graphics chip,
+    // in bytes, 0 when not known; `peaks` and `rams` have it for every kind known, on the chip and in memory of its own;
+    // `measured` names the kinds made on this server.
     Json plan();
     int busy();
     bool wanted();                              // a model waits for the chip a guest has
     bool idle();                                // nothing being made and nothing about to start
-    void clearing(const std::function<void()>& f) { clearing_ = f; }   // called before a model is made: the chip's memory is needed                                 // models being made now
+    // What the picture model keeps on the graphics chip while 3D models are made, in bytes: asked before one starts beside another.
+    void beside(const std::function<double()>& f) { kept_ = f; }
+    // Called before a 3D model is made; with true the picture model has to leave the chip, whatever the settings say.
+    void clearing(const std::function<void(bool)>& f) { clearing_ = f; }   // called before a model is made: the chip's memory is needed                                 // models being made now
     std::vector<std::string> engineCommand(const Job& j, const std::string& dir, const Values& now) const;
     std::vector<std::string> finishCommand(const Job& j, const std::string& dir, const Values& now) const;
 
@@ -90,7 +97,10 @@ private:
     double expected(const Job& j, int n) const;
     double per12(const std::string& kind, int n) const;
     double per12(const std::string& kind, size_t views, int n) const;
-    void learn(const Job& j, double seconds, double chip);
+    void learn(const Job& j, double seconds, double chip, double ram);
+    double heldBy(const char* where, const Values& v) const;   // "chip" or "ram": the most a model like that held, 0 when not known
+    bool roomFor(const Job& next, bool& crowded) const;        // one more beside those being made; crowded: only without the picture model
+    int fit(const Values& v) const;                            // how many like that at the same time, 0: the system does not say
     int running() const;
     int chip() const;                           // those of them that use the graphics chip
     static std::string kind(const Values& v);
@@ -99,7 +109,8 @@ private:
     Settings& settings_;
     Library& library_;
     Painter painter_;
-    std::function<void()> clearing_;
+    std::function<void(bool)> clearing_;
+    std::function<double()> kept_;
     std::string work_;
     std::mutex m_;
     std::condition_variable cv_;

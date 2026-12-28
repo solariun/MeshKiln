@@ -8,6 +8,7 @@ networks run in a GGML engine (the llama.cpp family) on Metal, CUDA, Vulkan or R
   becomes a statue first, grey or in color; you say "Looks good" or "Try again", and only then the 3D model is made.
   Everything else is under Advanced: more sides, who makes the model, pieces, and every parameter.
 - **Top right**: how full the graphics chip and the memory are. With the mouse over it, or a tap, it shows who holds what: each picture model, each 3D model being made, other programs, what is free, and "Reserved for work": what the pictures and 3D models allowed at the same time would take, measured from the models made, with a warning when it does not fit. On Linux; the chip's part needs an AMD chip.
+- **What does not fit cannot be chosen**: on Linux with an AMD chip the server knows the chip's memory and the computer's. Detail choices and the picture precision that do not fit this machine are greyed, with the reason beside them, and open again when color, the AI model or the settings change. However many models "at the same time" allows, no more are started than fit. A machine with 32 GB of memory holds the picture model and 3D models together: `./install_linux.sh` gives the chip 25 GB there, `--gpu-memory 27` gives it 27.
 - **Pieces**: a page of its own for an STL from anywhere. Drop it, set the height, and it comes apart into pieces with pins, to print and paint one by one.
 - **Images**: a page of its own for drawing pictures only, from words, from up to four pictures, or both.
 - **Middle**: what you chose, in 3D, with solid, triangle, overhang and pieces views, size, weight and settings, and the original picture in the corner to compare with (click it to see it large); or, while
@@ -20,7 +21,7 @@ networks run in a GGML engine (the llama.cpp family) on Metal, CUDA, Vulkan or R
   flat for printing, with pins that click in and hold them. Made with the model, or later from a finished one.
 - **Pictures from words**: describe a picture, or say what to change in up to four of yours, and use the
   result for 3D. The picture model stays in memory while no 3D model is made, and beside them where the
-  graphics chip has 48 GB or more; there it is also stored at full precision, which draws cleaner faces. Several pictures can be drawn
+  graphics chip has 22 GB or more: a 3D model that does not fit beside it is made without it, and it comes back afterwards. It is stored at standard precision; full precision, which draws cleaner faces and needs a graphics chip with 48 GB or more, comes with `./install_linux.sh --full-pictures`. Several pictures can be drawn
   at the same time, as many as fit in the chip's memory with a copy of the model each. Four to switch
   between with one click on the AI models page, while a panel shows the new one loading.
 - **Queue**: anyone on the network can send requests, follow the line and see when theirs is due.
@@ -52,7 +53,7 @@ Open http://localhost:8080/. The first command takes a while: it builds the engi
 
 ## Install on Linux
 
-On Ubuntu 24.04 or Debian 12 and later, Fedora, Arch or openSUSE, with about 110 GB of free disk (65 with `--no-pictures`, 40 with `--no-extras` too; 37 more where the graphics chip has 48 GB or more, for the picture models at full precision):
+On Ubuntu 24.04 or Debian 12 and later, Fedora, Arch or openSUSE, with about 110 GB of free disk (65 with `--no-pictures`, 40 with `--no-extras` too; 37 more with `--full-pictures`, for the picture models at full precision):
 
 ```bash
 git clone --recursive https://github.com/solariun/MeshKiln && cd MeshKiln && ./install_linux.sh

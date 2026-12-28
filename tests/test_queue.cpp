@@ -90,6 +90,7 @@ int main() {
     writeFile(d + "/cube.glb", cube());
     setenv("MESHKILN_FAKE_GLB", (d + "/cube.glb").c_str(), 1);
     setenv("MESHKILN_FAKE_SLEEP", "0.05", 1);
+    setenv("MESHKILN_CHIP_GB", "0", 1);   // not this machine's graphics chip: unknown, so the settings alone count
     makeDirs(d + "/models");
     const char* w[] = {"birefnet", "dinov3", "ss_flow", "ss_dec", "shape_flow_512", "shape_dec", "tex_flow_512", "tex_dec"};
     for (int i = 0; i < 8; ++i) writeFile(d + "/models/" + w[i] + ".gguf", "x");
@@ -482,7 +483,8 @@ int main() {
         // The model that stays: started once, asked over its socket, and out of the way of a 3D model.
         CHECK(waitFor([&]() { return ann.get("/api/jobs").get("running").size() == 0; }));
         const std::string sock = d + "/work/pictures/painter.sock";
-        q.clearing([&]() { draw.clear(); });
+        q.clearing([&](bool all) { draw.clear(all); });
+        q.beside([&]() { return draw.plan().get("kept").asNumber(); });
         s.change({{"draw.program", engine}, {"draw.server", engine}, {"draw.model", "turbo"}}, p);
         {
             std::string all(300, ' '), back;
@@ -553,7 +555,7 @@ int main() {
                 const std::string g = idOf(draws(ann, "tight one", "", "square")), h = idOf(draws(ann, "tight two", "", "square"));
                 CHECK(waitFor([&]() { return one(g) == "done" && one(h) == "done"; }, 20000) && second.asked == before && first.asked == mine + 4 && ann.get("/api/pictures").get("together").asNumber() == 1);
                 unsetenv("MESHKILN_FAKE_FALL");
-                unsetenv("MESHKILN_CHIP_GB");
+                setenv("MESHKILN_CHIP_GB", "0", 1);
                 s.change({{"draw.concurrent", "1"}}, p);
             }
 
@@ -660,7 +662,7 @@ int main() {
             CHECK(memory().get("ram").get("total").asNumber() == 90 * gib);   // the same answer within a second
             // What the work may take: pictures by the model's files, 3D models by the most one of a kind held, learned from a model made.
             const Json before = ann.get("/api/memory").get("plan");
-            CHECK(before.get("pictures").get("copies").asNumber() >= 1 && before.get("pictures").get("each").asNumber() > 7.5 * gib && before.get("shapes").get("each").asNumber() == 0);
+            CHECK(before.get("pictures").get("copies").asNumber() >= 1 && before.get("pictures").get("each").asNumber() > 7.5 * gib && before.get("shapes").get("each").asNumber() == 4 * gib && before.get("shapes").get("measured").size() == 0);   // the largest measured stands in
             CHECK(s.change({{"queue.paused", "on"}}, p));
             const std::string held = idOf(ann.send("held", pic));
             writeFile(proc + "503/cmdline", "build/engine/trellis-cli" + std::string(1, '\0') + "--image" + std::string(1, '\0') + d + "/work/jobs/" + held + "/front.png" + std::string(1, '\0'));
@@ -670,7 +672,51 @@ int main() {
             const Json shapes = ann.get("/api/memory").get("plan").get("shapes");
             CHECK(shapes.get("each").asNumber() == 8 * gib && shapes.get("kind").asString() == before.get("shapes").get("kind").asString() && shapes.get("jobs").asNumber() >= 1);
             std::string learned2;
-            CHECK(readFile(d + "/work/times.json", learned2) && learned2.find("\"chip:" + shapes.get("kind").asString() + "\"") != std::string::npos && learned2.find("\"chip:last\"") != std::string::npos);
+            CHECK(readFile(d + "/work/times.json", learned2) && learned2.find("\"chip:" + shapes.get("kind").asString() + "\"") != std::string::npos && learned2.find("\"ram:" + shapes.get("kind").asString() + "\"") != std::string::npos);
+            // What the page works out the fit from: the chip, every picture model at rest and at work, and the most each sort of 3D model held.
+            const Json room = ann.get("/api/memory").get("room"), turbo = room.get("painters").get("turbo");
+            CHECK(room.get("jobs").asNumber() == shapes.get("jobs").asNumber() && room.get("grid").asString() == "512" && room.get("maker").asString() == "trellis");
+            CHECK(turbo.get("standard").get("each").asNumber() == turbo.get("standard").get("files").asNumber() + 7.5 * gib && turbo.get("full").get("files").asNumber() > turbo.get("standard").get("files").asNumber() && !room.get("painters").get("flux2").get("full").isObject());
+            CHECK(room.get("peaks").get("1024-color").asNumber() > 7 * gib && room.get("peaks").get(shapes.get("kind").asString()).asNumber() == 8 * gib && room.get("rams").get(shapes.get("kind").asString()).asNumber() > 2 * gib && room.get("measured").size() == 1);
+            // One more is made beside another only where both fit: 8 GB each on the chip here, and 2 GB of memory of their own.
+            CHECK(s.change({{"queue.concurrent", "3"}}, p));
+            setenv("MESHKILN_FAKE_SLEEP", "1", 1);
+            setenv("MESHKILN_RAM_GB", "64", 1);
+            setenv("MESHKILN_CHIP_GB", "20", 1);   // two fit, the third does not
+            Json fit = ann.get("/api/memory");
+            CHECK(fit.get("plan").get("shapes").get("jobs").asNumber() == 2 && fit.get("plan").get("shapes").get("asked").asNumber() == 3 && fit.get("room").get("jobs").asNumber() == 3);
+            CHECK(fit.get("room").get("chip").asNumber() == 20 * gib && fit.get("room").get("ram").asNumber() == 64 * gib && fit.get("room").get("shared").asBool() && ann.get("/api/jobs").get("concurrent").asNumber() == 2);
+            const std::string f1 = idOf(ann.send("fit one", pic)), f2 = idOf(ann.send("fit two", pic)), f3 = idOf(ann.send("fit three", pic));
+            CHECK(waitFor([&]() { const Json x = ann.get("/api/jobs"); return x.get("running").size() == 2 && x.get("waiting").size() == 1; }));
+            CHECK(waitFor([&]() { return ann.get("/api/jobs/" + f3).get("state").asString() == "done"; }, 30000));
+            setenv("MESHKILN_CHIP_GB", "12", 1);   // one at a time
+            CHECK(ann.get("/api/memory").get("plan").get("shapes").get("jobs").asNumber() == 1);
+            const std::string f4 = idOf(ann.send("fit four", pic)), f5 = idOf(ann.send("fit five", pic));
+            std::this_thread::sleep_for(std::chrono::milliseconds(400));
+            fit = ann.get("/api/jobs");
+            CHECK(fit.get("running").size() == 1 && fit.get("waiting").size() == 1 && fit.get("concurrent").asNumber() == 1);
+            CHECK(waitFor([&]() { return ann.get("/api/jobs/" + f5).get("state").asString() == "done"; }, 30000));
+            setenv("MESHKILN_CHIP_GB", "30", 1);   // three on the chip, but the chip takes its memory from the computer's:
+            setenv("MESHKILN_RAM_GB", "32", 1);    // 24 GB there, 6 GB of their own and 4 GB for the rest are more than 32
+            CHECK(ann.get("/api/memory").get("plan").get("shapes").get("jobs").asNumber() == 2);
+            setenv("MESHKILN_RAM_GB", "35", 1);
+            CHECK(ann.get("/api/memory").get("plan").get("shapes").get("jobs").asNumber() == 3);
+            // The picture model stays beside them where one fits beside it, and that many are made at once; else it leaves for them.
+            CHECK(s.change({{"draw.keep", "on"}, {"draw.beside", "on"}}, p));
+            const double stays = ann.get("/api/memory").get("plan").get("pictures").get("kept").asNumber();
+            setenv("MESHKILN_RAM_GB", "64", 1);
+            CHECK(stays > 8 * gib && stays < 14 * gib);
+            fit = ann.get("/api/memory").get("plan").get("shapes");      // 30 GB: the picture model and two of 8 GB
+            CHECK(fit.get("kept").asNumber() == stays && fit.get("jobs").asNumber() == 2);
+            setenv("MESHKILN_CHIP_GB", "20", 1);                         // 20 GB: not one beside it, two without it
+            fit = ann.get("/api/memory").get("plan").get("shapes");
+            CHECK(fit.get("kept").asNumber() == 0 && fit.get("jobs").asNumber() == 2);
+            const std::string f6 = idOf(ann.send("fit six", pic));
+            CHECK(waitFor([&]() { return ann.get("/api/jobs/" + f6).get("state").asString() == "done"; }, 30000));
+            CHECK(s.change({{"draw.beside", "off"}}, p));
+            setenv("MESHKILN_CHIP_GB", "0", 1); unsetenv("MESHKILN_RAM_GB");
+            setenv("MESHKILN_FAKE_SLEEP", "0.1", 1);
+            CHECK(s.change({{"queue.concurrent", "1"}}, p));
             setenv("MESHKILN_SYSTEM", (d + "/nothing").c_str(), 1);
         }
         ann.send("survivor", pic);

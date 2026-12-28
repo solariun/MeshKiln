@@ -63,7 +63,8 @@ int main(int argc, char** argv) {
     queue.painter([&](const std::string& sheet, bool small, const std::string& out, const std::string& log, const std::function<bool()>& halted, const std::function<void(double)>& tell) {
         return draw.colorParts(sheet, small, out, log, halted, tell);
     });
-    queue.clearing([&]() { draw.clear(); });
+    queue.clearing([&](bool all) { draw.clear(all); });
+    queue.beside([&]() { return draw.plan().get("kept").asNumber(); });
     mk::Web web(settings, queue, library, draw);
     settings.onChange([&](const std::vector<std::string>&) { library.prepare(); queue.wake(); });
 

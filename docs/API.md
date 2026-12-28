@@ -82,6 +82,12 @@ working at a detail, with and without color; choose one per request with `shape.
 and `parts`, one `{kind, bytes}` for each program the server started that holds some (`picture`: a picture model, `shape`: a 3D model being made);
 `ram` with `total`, `used`, `chip` (what the graphics chip took from it), `other`, `kept` (files Linux keeps ready and gives back), `free` and `parts` with `{kind, bytes, files}`.
 `chip` is there on Linux with an AMD chip, `ram` on Linux. At most a second old.
+`plan` is what the work may take: `pictures` `{copies, each, kept}` and `shapes` `{jobs, asked, kept, kind, each, peaks, rams, measured}`, where `jobs` is how many 3D models
+are made at the same time (`asked` is the setting; fewer where no more fit), `kept` what the picture model keeps on the chip beside them (0 where it leaves for them),
+and `peaks` and `rams` the most each kind (`512`, `1024-color`, `1024-direct3d`) holds on the chip and in memory of its own; `measured` names the kinds made on this server.
+`room` is what the page works out the fit from: `chip` (bytes the graphics chip may use, 0 where the system does not say: then nothing is greyed), `ram`, `shared`
+(the chip takes its memory from the computer's), `rest` (bytes counted for everything else), `jobs`, `beside`, `painter`, `precision`, `maker`, `grid`, `color` as set now,
+`painters` `{id: {standard: {files, each}, full, measured}}` and the same `peaks` and `rams`.
 `plan` says what the work may take on the chip: `pictures` with `copies` (drawn at the same time), `each` (bytes while one draws) and `kept` (bytes that stay while 3D models are made);
 `shapes` with `jobs` (made at the same time), `kind` (as in `times`: `512`, `1024-color`) and `each`, the most one of that kind held, 0 before any was made.
 `POST /api/weights` with `{"use": "f16"}` changes to a type that is on the server, from the next model on. `/api/settings` and
