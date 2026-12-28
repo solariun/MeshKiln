@@ -190,7 +190,7 @@
     for (const p of make) { const v = p.key === "shape.model" ? undefined : saved[p.key]; values[p.key] = v !== undefined && !fault(p, v) ? v : schema.values[p.key]; }
     controls = {}; updates = [];
     const sections = schema.sections.filter(s => s.id !== "parts" && make.some(p => p.key.startsWith(s.id + "."))).map(s => {
-      const mine = make.filter(p => p.key.startsWith(s.id + ".") && !["shape.model", "print.sharp", "print.size", "image.statue", "image.turn", "image.base"].includes(p.key)), more = mine.filter(p => p.advanced), short = h("span");
+      const mine = make.filter(p => p.key.startsWith(s.id + ".") && !["shape.model", "print.sharp", "print.size", "image.statue", "image.turn", "image.base", "texture.enabled"].includes(p.key)), more = mine.filter(p => p.advanced), short = h("span");
       updates.push(() => { short.textContent = SHORT[s.id] ? SHORT[s.id]() : ""; });
       return h("details", { class: "sec", "data-id": s.id, open: false }, h("summary", {}, s.title, short), mine.filter(p => !p.advanced).map(field), more.length ? h("details", { class: "more" }, h("summary", {}, "More"), more.map(field)) : null);
     });
@@ -243,7 +243,7 @@
       });
       return h("section", { class: "cut", "aria-labelledby": "others-title" }, h("h3", { id: "others-title" }, "Statue rendering"), h("div", { class: "presets four", role: "group", "aria-labelledby": "others-title" }, buttons), what);
     };
-    const gauge = field(params["print.sharp"]), tall = field(params["print.size"]), turn = others(), base = field(params["image.base"]);
+    const gauge = field(params["print.sharp"]), tall = field(params["print.size"]), turn = others(), color = field(params["texture.enabled"]), base = field(params["image.base"]);   // color right under the statue: it also says whether the statue is grey or painted
     updates.push(() => { base.hidden = base.hidden || !statueFirst(); });
     gauge.classList.add("main"); tall.classList.add("main");
     const cut = params["parts.cut"], why = h("p", { class: "sub" }), joints = h("details", { class: "more" }, h("summary", {}, "Joints"), make.filter(p => p.key.startsWith("parts.") && p !== cut).map(field));
@@ -252,7 +252,7 @@
     const pieces = h("section", { class: "cut", "aria-labelledby": "cut-title" }, h("h3", { id: "cut-title" }, "Print and paint in pieces"),
       h("div", { class: "presets four", role: "group", "aria-labelledby": "cut-title" }, cut.options.map(o => { const b = h("button", { type: "button", disabled: !info.splitter && o.value !== "off", onclick: () => set({ "parts.cut": o.value }) }, h("i", { class: "bits b-" + o.value, "aria-hidden": "true" }, h("u"), h("u"), h("u"), h("u")), o.label); updates.push(() => b.setAttribute("aria-pressed", String(get("parts.cut") === o.value))); return b; })), why, joints);
     if (!info.splitter) values["parts.cut"] = "off";
-    $("create").replaceChildren(h("div", { class: "fields" }, bringBox, drawBox, h("div", { id: "pics" }), h("p", { class: "sub nopic" }, "No picture? ", h("a", { href: "#images" }, "Draw one from words"), "."), turn, base, detail, tall, gauge,
+    $("create").replaceChildren(h("div", { class: "fields" }, bringBox, drawBox, h("div", { id: "pics" }), h("p", { class: "sub nopic" }, "No picture? ", h("a", { href: "#images" }, "Draw one from words"), "."), turn, color, base, detail, tall, gauge,
       h("details", { class: "advanced", open: store.get("mk-more") === "1", ontoggle: e => { if (e.target === e.currentTarget) store.set("mk-more", e.target.open ? "1" : "0"); } }, h("summary", {}, "Advanced"), h("div", { class: "toggle" }, h("label", { htmlFor: "many" }, "More sides (better backs)"), views),
       h("div", { class: "pair" }, h("div", {}, h("label", { htmlFor: "name" }, "Name of the model"), h("input", { id: "name", type: "text", maxLength: 60 })), h("div", {}, h("label", { htmlFor: "by" }, "Your name"), h("input", { id: "by", type: "text", maxLength: 40, value: store.get("mk-by") || "", placeholder: "Shown in the queue", oninput: e => store.set("mk-by", e.target.value) }))),
       maker, pieces, sections, h("button", { type: "button", class: "link", onclick: () => set(Object.fromEntries(make.map(p => [p.key, schema.values[p.key]]))) }, "Back to the server's defaults"))),

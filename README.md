@@ -97,6 +97,7 @@ picture for a new model, so that other sides, a base or other settings can be ch
 **Statue rendering**, under the picture, is one choice: **None** makes the 3D model straight from your picture, **As is** draws
 it as a statue first, **Back** also draws the back, **All sides** right, back and left. You see them all before the
 3D starts. They are made up, and each one takes as long as the front. With two people close together choose Back.
+**Make a colored copy** is the switch right below it: a colored GLB beside the STL, and a painted statue instead of a grey one.
 **Stand on a base** puts a flat round base under the statue.
 "Skip the statue" uses the picture as it is, for example when it already shows a statue.
 
