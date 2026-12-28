@@ -59,9 +59,10 @@ build/obj/stb.o: src/stb.cpp src/Stb.h
 build/test_%: tests/test_%.cpp $(OBJS) $(LIBINIX)
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS)
 # The engine's side is C++17 and its headers are not ours to warn about.
-build/test_solid: tests/test_solid.cpp engine/solid.h engine/threads.h
+build/test_solid: tests/test_solid.cpp engine/solid.h engine/threads.h $(TRELLIS)/src/tri_bvh.cpp
 	@mkdir -p $(@D)
-	$(CXX) -O2 -std=c++17 -Wall -Wextra -pthread -Iengine -isystem $(TRELLIS)/include $< -o $@ $(LDFLAGS)
+	$(CXX) -O2 -std=c++17 -w -I$(TRELLIS)/include -c $(TRELLIS)/src/tri_bvh.cpp -o build/tri_bvh.o
+	$(CXX) -O2 -std=c++17 -Wall -Wextra -pthread -Iengine -isystem $(TRELLIS)/include $< build/tri_bvh.o -o $@ $(LDFLAGS)
 
 engine:
 	$(CMAKE) -S $(TRELLIS) -B build/engine -DCMAKE_BUILD_TYPE=Release -DCMAKE_PROJECT_trellis_cpp_INCLUDE=$(CURDIR)/engine/finish.cmake $(ENGINE_FLAGS)

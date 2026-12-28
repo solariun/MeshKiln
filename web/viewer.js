@@ -221,7 +221,7 @@
       const bind = (i, b, n, type, norm) => { if (!b) { gl.disableVertexAttribArray(i); gl.vertexAttrib3f(i, 0, 0, 0); return; } gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, type || gl.FLOAT, !!norm, 0, 0); };
       const g = this.main, col = this.colors;
       gl.useProgram(g.p); gl.uniformMatrix4fv(g.u.m, false, m); gl.uniformMatrix3fv(g.u.r, false, new Float32Array([x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2]]));
-      gl.uniform3fv(g.u.clay, col.clay || [.62, .59, .56]); gl.uniform3fv(g.u.mark, col.mark || [.9, .18, .06]); gl.uniform3fv(g.u.wire, col.wire || [.05, .05, .06]); gl.uniform1i(g.u.mode, this.mode === 3 && !this.tex ? 0 : this.mode);
+      gl.uniform3fv(g.u.clay, col.clay || [.62, .59, .56]); gl.uniform3fv(g.u.mark, col.mark || [.92, .03, .03]); gl.uniform3fv(g.u.wire, col.wire || [.05, .05, .06]); gl.uniform1i(g.u.mode, this.mode === 3 && !this.tex ? 0 : this.mode);
       if (this.tex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.tex); gl.uniform1i(g.u.tex, 0); }
       bind(0, this.buf.p, 3); bind(1, this.buf.n, 3); bind(2, this.buf.t, 2); bind(3, this.buf.b, 3, gl.UNSIGNED_BYTE, true);
       const still = [0, 0, 0], reach = Math.max(...this.size) * 0.45 * (this.apart || 0);
@@ -236,7 +236,7 @@
       }
       if (this.mode === 2 && this.prop()) {
         gl.uniform1i(g.u.mode, 0);
-        this.props.sets.forEach((a, i) => { if (!a.count) return; bind(0, a.p, 3); bind(1, a.n, 3); bind(2, null); bind(3, null); gl.uniform3fv(g.u.clay, i ? [.08, .42, .95] : [1, .42, .08]); gl.drawArrays(gl.TRIANGLES, 0, a.count); });
+        this.props.sets.forEach((a, i) => { if (!a.count) return; bind(0, a.p, 3); bind(1, a.n, 3); bind(2, null); bind(3, null); gl.uniform3fv(g.u.clay, i ? [1, .42, .08] : [.08, .42, .95]); gl.drawArrays(gl.TRIANGLES, 0, a.count); });
       }
       for (let i = 1; i < 4; i++) gl.disableVertexAttribArray(i);
       gl.useProgram(this.flat.p); gl.uniformMatrix4fv(this.flat.u.m, false, m); bind(0, this.grid, 3);

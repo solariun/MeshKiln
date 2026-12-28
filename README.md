@@ -15,8 +15,10 @@ networks run in a GGML engine (the llama.cpp family) on Metal, CUDA, Vulkan or R
   it is made, its gauge and time, with Stop and Delete.
 - **Right**: what is on its way, your pictures, and the finished models, plain STL files in `CONVERTED/`. Your own
   STLs can be added. Drag the edges of both panels to make them wider; the slider sets the size of the cards.
-- **Virtual supports**: the overhang view draws an arrow from every steep underside down to the bed (orange) or to the
-  part of the model it would stand on (blue). Only for looking at; they are not in the STL.
+- **Solid inside**: the model is filled, not a shell, also where the engine's skin is open: an arm or a body cut off at the
+  edge of the picture gets a lid. A cup stays a cup.
+- **Virtual supports**: the overhang view paints every steep underside red and draws an arrow from it down to the bed (blue) or to the
+  part of the model it would stand on (orange). Only for looking at; they are not in the STL.
 - **Pieces to print and paint apart**: a model can be cut where its parts end (head, clothes, shield, tail), each laid
   flat for printing, with pins that click in and hold them. Made with the model, or later from a finished one.
 - **Pictures from words**: describe a picture, or say what to change in up to four of yours, and use the
@@ -27,7 +29,7 @@ networks run in a GGML engine (the llama.cpp family) on Metal, CUDA, Vulkan or R
 - **Queue**: anyone on the network can send requests, follow the line and see when theirs is due.
 - **Three ways to make a model**, picked by one click: Everyday (TRELLIS.2), Look-alike (Pixal3D, closer to
   the picture) and Sharpest (Direct3D-V3, finer surface, slowest).
-- **Sharpness**: one gauge from smooth to sharp, before or after a model is made. After, it takes seconds, and **Save as new** keeps the first one too. **Duplicate** copies a model as it is.
+- **Sharpness**: one gauge from smooth to sharp, before or after a model is made. After, it takes seconds under the model ("Sharpness and size"), and **Save as new** keeps the first one too; that is open to everyone, also where only the owner may change or delete models. **Duplicate** copies a model as it is.
 - **AI models page**: the same choice, and who draws the pictures. Sizes, downloads, files and licenses are
   under Advanced.
 - **Settings**: 82 parameters in panels, each with its own graphical control beside an explanation
@@ -92,7 +94,8 @@ The grid decides the time: 512 takes a few minutes, 1024 several times as long, 
 A statue that was already made 3D keeps "Make it 3D again", and "Use for new 3D" puts it on the Create page as the
 picture for a new model, so that other sides, a base or other settings can be chosen first.
 
-**Other sides** draws what your picture does not show: only the back, or right, back and left. You see them all before the
+**Statue rendering**, under the picture, is one choice: **None** makes the 3D model straight from your picture, **As is** draws
+it as a statue first, **Back** also draws the back, **All sides** right, back and left. You see them all before the
 3D starts. They are made up, and each one takes as long as the front. With two people close together choose Back.
 **Stand on a base** puts a flat round base under the statue.
 "Skip the statue" uses the picture as it is, for example when it already shows a statue.

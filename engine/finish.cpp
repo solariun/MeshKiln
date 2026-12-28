@@ -93,7 +93,7 @@ static int run(int argc, char** argv) {
         const int cells = std::min(res, 1024);
         std::vector<float> v;
         std::vector<int32_t> f;
-        closed = mk::solidify(m.verts, m.faces, cells, cells * 6 / 100, drop, v, f);
+        closed = mk::solidify(m.verts, m.faces, cells, cells * 6 / 100, drop, v, f, 2);   // here the model stands along +Z, the engine's own way
         if (closed) { m.verts.swap(v); m.faces.swap(f); }
         else std::printf("      nothing solid found; keeping the skin\n");
     } else if (remesh) {

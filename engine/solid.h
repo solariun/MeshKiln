@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <mutex>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -174,8 +175,13 @@ inline int dropCrumbs(const std::vector<float>& V, std::vector<int32_t>& F, doub
 }
 
 // verts/faces: the skin. maxGap: widest leak, in cells, that may be closed. False if there is nothing.
+// up: the axis that points away from the bed (0, 1 or 2), or -1. A skin that is open, as a bust cut off at the chest or at an
+// arm is, has no inside for the outside to stay out of, and only its wall would be left. Such a model is filled by count
+// (see "Inside by count" below), and with `up` given one that is open underneath is closed flat where it stands: the bed counts
+// as a wall when that finds half as much inside again. A model that is closed already comes out as before, and a hollow with
+// walls of its own, a bowl or a mouth, stays a hollow.
 inline bool solidify(const std::vector<float>& V, const std::vector<int32_t>& F, int cells, int maxGap, double drop,
-                     std::vector<float>& outV, std::vector<int32_t>& outF) {
+                     std::vector<float>& outV, std::vector<int32_t>& outF, int up = -1) {
     if (F.empty()) return false;
     const trellis::TriBvh bvh = trellis::TriBvh::build(V.data(), (int64_t)V.size() / 3, F.data(), (int64_t)F.size() / 3);
     const int steps = std::max(1, (maxGap + 1) / 2);
@@ -227,47 +233,156 @@ inline bool solidify(const std::vector<float>& V, const std::vector<int32_t>& F,
         ring.swap(next);
     }
 
+    // Inside by count. A line from a node out of the grid crosses the skin an odd number of times when the node is inside, and
+    // an even number when it is outside, also in a hollow of a model with thick walls: a mouth, a bowl. Where the skin is open
+    // (an arm or a body cut off at the edge of the picture, a sleeve with nothing in it) the lines through the opening say
+    // "outside" and the others still say "inside". Six lines along the axes vote, and four make a node inside: a lid then
+    // lies where the opening is, and what the outside could reach through it is filled all the same. With `up` given, a line
+    // down that meets nothing ends on the bed and counts as crossed once.
+    const uint8_t enough = 4;
     const int64_t side[6] = {sx, -sx, sy, -sy, 1, -1};
-    std::vector<uint8_t> out((size_t)N, 0);
-    // Marks what the outside reaches past a wall k rings thick; returns the enclosed core, in cells.
-    auto flood = [&](int k) -> int64_t {
+    std::vector<uint8_t> vote((size_t)N, 0), out((size_t)N, 0);
+    int64_t counted = 0;
+    if (X < 8192 && Y < 8192 && Z < 8192) {
+        const double off[2] = {0.00137, 0.00291};   // beside the nodes, so that no line runs along an edge of the skin
+        const int64_t stride[3] = {sx, sy, 1};
+        for (int a = 0; a < 3; ++a) {
+            const int u = a == 0 ? 1 : 0, v = a == 2 ? 1 : 2;
+            std::vector<uint64_t> hits;   // column * 8192 + the first node past the crossing
+            std::mutex lock;
+            parallel((int64_t)F.size() / 3, [&](int64_t b, int64_t e) {
+                std::vector<uint64_t> mine;
+                for (int64_t f = b; f < e; ++f) {
+                    const int32_t* t = &F[(size_t)(3 * f)];
+                    double p[3][3];
+                    for (int c = 0; c < 3; ++c) for (int k = 0; k < 3; ++k) p[c][k] = ((double)V[(size_t)(3 * t[c] + k)] - (double)lo[k]) / (double)h;
+                    const double area = (p[1][u] - p[0][u]) * (p[2][v] - p[0][v]) - (p[1][v] - p[0][v]) * (p[2][u] - p[0][u]);
+                    if (area == 0) continue;
+                    const int64_t i0 = std::max<int64_t>(0, (int64_t)std::ceil(std::min(p[0][u], std::min(p[1][u], p[2][u])) - off[0]));
+                    const int64_t i1 = std::min<int64_t>(n[u] - 1, (int64_t)std::floor(std::max(p[0][u], std::max(p[1][u], p[2][u])) - off[0]));
+                    const int64_t j0 = std::max<int64_t>(0, (int64_t)std::ceil(std::min(p[0][v], std::min(p[1][v], p[2][v])) - off[1]));
+                    const int64_t j1 = std::min<int64_t>(n[v] - 1, (int64_t)std::floor(std::max(p[0][v], std::max(p[1][v], p[2][v])) - off[1]));
+                    for (int64_t i = i0; i <= i1; ++i) for (int64_t j = j0; j <= j1; ++j) {
+                        const double x = (double)i + off[0], y = (double)j + off[1];
+                        // Each edge from its lower point to its higher one: two faces that share it then get the same number,
+                        // and a line near the edge crosses one of them, never both and never neither.
+                        auto edge = [&](int c, int d) -> double {
+                            const bool turn = t[c] > t[d];
+                            const double* q = p[turn ? d : c]; const double* r = p[turn ? c : d];
+                            const double w = (q[u] - x) * (r[v] - y) - (q[v] - y) * (r[u] - x);
+                            return turn ? -w : w;
+                        };
+                        const double w0 = edge(1, 2), w1 = edge(2, 0), w2 = edge(0, 1);
+                        if (!((w0 > 0 && w1 > 0 && w2 > 0) || (w0 < 0 && w1 < 0 && w2 < 0))) continue;
+                        const double depth = (w0 * p[0][a] + w1 * p[1][a] + w2 * p[2][a]) / (w0 + w1 + w2);
+                        const int64_t node = std::min<int64_t>(n[a], std::max<int64_t>(0, (int64_t)std::floor(depth) + 1));
+                        mine.push_back(((uint64_t)(i * n[v] + j) << 13) | (uint64_t)node);
+                    }
+                }
+                std::lock_guard<std::mutex> hold(lock);
+                hits.insert(hits.end(), mine.begin(), mine.end());
+            });
+            std::sort(hits.begin(), hits.end());
+            std::vector<size_t> first;
+            for (size_t i = 0; i < hits.size(); ++i) if (i == 0 || (hits[i] >> 13) != (hits[i - 1] >> 13)) first.push_back(i);
+            first.push_back(hits.size());
+            parallel((int64_t)first.size() - 1, [&](int64_t b, int64_t e) {
+                for (int64_t c = b; c < e; ++c) {
+                    const size_t from = first[(size_t)c], to = first[(size_t)c + 1];
+                    const int64_t column = (int64_t)(hits[from] >> 13), base = column / n[v] * stride[u] + column % n[v] * stride[v];
+                    size_t at = from;
+                    for (int64_t d = 0; d < n[a]; ++d) {
+                        while (at < to && (int64_t)(hits[at] & 8191u) <= d) ++at;
+                        const size_t before = at - from, after = to - at;
+                        const uint8_t add = (uint8_t)(((before & 1) || (a == up && before == 0) ? 1 : 0) + (after & 1));
+                        if (add) vote[(size_t)(base + d * stride[a])] += add;
+                    }
+                }
+            });
+        }
+        // Loose sheets of the skin, as in hair, make thin flakes of "inside" beside it. What is thinner than a few cells is
+        // taken away again: shrunk by `thin` cells and grown back as far as it was. Thin parts of the model lose nothing by
+        // that, since the wall keeps them.
+        const int thin = std::max(2, cells / 256);
+        parallel(N, [&](int64_t b, int64_t e) { for (int64_t i = b; i < e; ++i) vote[(size_t)i] = vote[(size_t)i] >= enough ? 3 : 0; });   // 1 = was, 2 = is
+        for (int pass = 0; pass < 2 * thin; ++pass) {
+            const bool shrink = pass < thin;
+            parallel(X - 2, [&](int64_t b, int64_t e) {
+                for (int64_t x = b + 1; x < e + 1; ++x) for (int64_t y = 1; y + 1 < Y; ++y) for (int64_t z = 1; z + 1 < Z; ++z) {
+                    const size_t i = (size_t)(x * sx + y * sy + z);
+                    int around = 0;
+                    for (int d = 0; d < 6; ++d) around += (vote[(size_t)((int64_t)i + side[d])] >> 1) & 1;
+                    out[i] = shrink ? (vote[i] & 2) && around == 6 : (vote[i] & 1) && ((vote[i] & 2) || around > 0);
+                }
+            });
+            parallel(N, [&](int64_t b, int64_t e) { for (int64_t i = b; i < e; ++i) vote[(size_t)i] = (uint8_t)((vote[(size_t)i] & 1) | (out[(size_t)i] ? 2 : 0)); });
+        }
+        parallel(N, [&](int64_t b, int64_t e) { for (int64_t i = b; i < e; ++i) vote[(size_t)i] = (vote[(size_t)i] & 2) ? enough : 0; });
+        for (int64_t i = 0; i < N; ++i) counted += vote[(size_t)i] >= enough && layer[(size_t)i] == 255;
+    }
+    // The bed: everything below the lowest of the skin, and a few cells of it, so that an uneven rim still stands on it.
+    const int64_t bed = steps + 4 + std::max(2, cells / 256);
+    // Marks what the outside reaches past a wall k rings thick; returns the enclosed core, in cells. With `floor` the outside
+    // does not come up through the bed: what is under it is outside (2) without spreading.
+    auto flood = [&](int k, bool floor) -> int64_t {
         std::fill(out.begin(), out.end(), (uint8_t)0);
+        if (floor) parallel(X, [&](int64_t b, int64_t e) {
+            for (int64_t x = b; x < e; ++x) for (int64_t y = 0; y < Y; ++y) for (int64_t z = 0; z < Z; ++z)
+                if ((up == 0 ? x : up == 1 ? y : z) < bed) out[(size_t)(x * sx + y * sy + z)] = 2;
+        });
         // The rim of the grid is outside by construction; seeding it keeps the loop free of bounds checks.
         std::vector<int64_t> q;
         for (int64_t x = 0; x < X; ++x) for (int64_t y = 0; y < Y; ++y) {
             const bool edge = x == 0 || y == 0 || x == X - 1 || y == Y - 1;
             for (int64_t z = 0; z < Z; z += (edge || z == Z - 1) ? 1 : Z - 1) out[(size_t)(x * sx + y * sy + z)] = 1;
         }
-        const int64_t s = sx + sy + 1;
+        const int64_t s = (X - 2) * sx + (Y - 2) * sy + Z - 2;   // a corner above the model: outside by the grid's margin
         out[(size_t)s] = 1; q.push_back(s);
         while (!q.empty()) {
             const int64_t i = q.back(); q.pop_back();
-            for (int d = 0; d < 6; ++d) { const size_t j = (size_t)(i + side[d]); if (!out[j] && layer[j] > k) { out[j] = 1; q.push_back((int64_t)j); } }
+            for (int d = 0; d < 6; ++d) { const size_t j = (size_t)(i + side[d]); if (!out[j] && layer[j] > k && vote[j] < enough) { out[j] = 1; q.push_back((int64_t)j); } }
         }
         int64_t core = 0;
         for (int64_t i = 0; i < N; ++i) core += !out[(size_t)i] && layer[(size_t)i] == 255;
         return core;
     };
-    const int64_t most = flood(steps);
+    int64_t most = flood(steps, false);
+    bool floor = false;
+    if (up >= 0 && up <= 2) {
+        const int64_t stood = flood(steps, true);
+        floor = stood > most + most / 2 && stood - most >= N / 500;
+        if (floor) most = stood;
+    }
     int k = 0;
-    int64_t core = most ? flood(0) : 0;
-    while (most && k < steps && core < most - most / 10) core = flood(++k);
-    if (!most) flood(0);
+    int64_t core = most ? flood(0, floor) : 0;
+    // Where the count holds the outside back there is a lid, so the skin is open, and such a skin has pinholes too: through
+    // them the outside would reach the little that the count left out beside the skin, and leave bubbles there. Those are
+    // closed from the start, up to a fifth of a percent of the model to each side. A skin that is whole has no lid.
+    int64_t lid = 0;
+    if (counted && most) {
+        for (int64_t i = 0; i < N; ++i) if (vote[(size_t)i] >= enough && layer[(size_t)i] && !out[(size_t)i])
+            for (int d = 0; d < 6; ++d) if (out[(size_t)(i + side[d])] == 1) { ++lid; break; }
+        if (lid) core = flood(k = std::min(steps, std::max(1, cells / 512)), floor);
+    }
+    while (most && k < steps && core < most - most / 10) core = flood(++k, floor);
+    if (!most) flood(0, false);
     if (k) {
         ring.clear();
-        for (int64_t i = 0; i < N; ++i) if (out[(size_t)i] && layer[(size_t)i] <= k + 1) ring.push_back(i);
+        for (int64_t i = 0; i < N; ++i) if (out[(size_t)i] == 1 && layer[(size_t)i] <= k + 1) ring.push_back(i);   // not from under the bed
         for (int g = 0; g < 2 * k + 1; ++g) {
             next.clear();
             for (size_t r = 0; r < ring.size(); ++r) for (int d = 0; d < 6; ++d) {
                 const int64_t j = ring[r] + side[d];
-                if (layer[(size_t)j] == 0 || layer[(size_t)j] == 255 || out[(size_t)j]) continue;
+                if (layer[(size_t)j] == 0 || layer[(size_t)j] == 255 || out[(size_t)j] || vote[(size_t)j] >= enough) continue;
                 out[(size_t)j] = 1; next.push_back(j);
             }
             ring.swap(next);
         }
     }
-    std::printf("      solid: grid %lldx%lldx%lld, core %lld cells, closed gaps up to %d cells\n",
-                (long long)X, (long long)Y, (long long)Z, (long long)core, 2 * k);
+    if (floor) parallel(N, [&](int64_t b, int64_t e) { for (int64_t i = b; i < e; ++i) if (out[(size_t)i]) out[(size_t)i] = 1; });
+    std::vector<uint8_t>().swap(vote);
+    std::printf("      solid: grid %lldx%lldx%lld, core %lld cells (%lld inside by count, a lid of %lld), closed gaps up to %d cells%s\n",
+                (long long)X, (long long)Y, (long long)Z, (long long)core, (long long)counted, (long long)lid, 2 * k, floor ? ", closed flat underneath" : "");
 
     // Up to 4% of a unit away is "not quite touching"; the rod is 1.5% thick to each side.
     joinLoose(out, X, Y, Z, drop, cells * 4 / 100, std::max(2.0, 0.015 * cells));

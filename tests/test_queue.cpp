@@ -295,6 +295,8 @@ int main() {
         const size_t trashed = listDir(d + "/CONVERTED/.trash").size();
         CHECK(ann.ask("DELETE", "/api/models/dropped").status == 200 && !exists(d + "/CONVERTED/dropped.stl") && listDir(d + "/CONVERTED/.trash").size() > trashed);
         s.change({{"access.anyone_deletes", "off"}}, p);
+        // Smoother, sharper or another size stays open to everyone as a new model; writing the model itself again does not.
+        CHECK(ann.ask("POST", "/api/models/mine/print", "{\"print.sharp\":\"-20\"}").status == 403 && ann.ask("POST", "/api/models/mine/copy", "{\"title\":\"Mine smooth\",\"print.sharp\":\"-20\"}").status == 201);
         CHECK(ann.ask("DELETE", "/api/models/mine").status == 403 && host.ask("DELETE", "/api/models/mine").status == 200);
 
         // Who may change settings.

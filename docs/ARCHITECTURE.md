@@ -28,14 +28,20 @@ calls it watertight, yet it is an eggshell: the test goblin at 100 mm held 9.9 c
 `engine/solid.h` finds the inside first:
 
 1. distance from every grid node to the skin; nodes nearer than one voxel are wall;
-2. flood from outside. While the flood leaks in, thicken the wall by a voxel, up to 6% of the
-   model, then let the outside grow back by as much so that real hollows stay open;
-3. `joinLoose`: a part that does not touch the body, such as a wheel, is joined to it with a rod through its middle, or at
+2. inside by count: along each axis a line through the node crosses the skin, to either side, an odd number of times when
+   the node is inside. Six such lines vote, and four make the node inside. A skin with a large opening, an arm or a body cut
+   off at the edge of the picture, has no inside for a flood to find, and this gives it one, with a lid where the opening
+   is. Thin flakes of it beside loose sheets (hair) are taken away again. With the bed known, a line down that meets
+   nothing counts as crossed (spec.md, D56);
+3. flood from outside, which stops at the wall and at what the count found. While the flood leaks in, thicken the wall by
+   a voxel, up to 6% of the model, then let the outside grow back by as much so that real hollows stay open;
+4. `joinLoose`: a part that does not touch the body, such as a wheel, is joined to it with a rod through its middle, or at
    the nearest point; crumbs go, and parts far away stay apart (spec.md, D38);
-4. marching tetrahedra around everything that is not outside: closed by construction;
-5. pull the vertices 90% of the way back onto the skin, which restores sharp detail.
+5. marching tetrahedra around everything that is not outside: closed by construction;
+6. pull the vertices 90% of the way back onto the skin, which restores sharp detail.
 
-A cup stays a cup: its inside is reached by the flood. An opening narrower than 6% of the model
+A cup stays a cup: its inside is reached by the flood, and a line from it crosses the cup's wall twice, in and out, so the
+count says outside too. An opening narrower than 6% of the model
 counts as damage and is closed only if the inside cannot be held otherwise. Settings, Surface,
 Solid inside turns this off.
 
