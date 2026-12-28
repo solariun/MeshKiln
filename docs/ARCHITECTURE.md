@@ -73,6 +73,12 @@ the server, and the standard ones otherwise, so the setting never stops a drawin
 
 A chip that hung leaves rubbish and still reports success, so a statue with colors in it is drawn again once, with the program started anew.
 
+`src/Memory.cpp` answers `GET /api/memory`, the indicator at the top right of every page: the chip's totals from
+`/sys/class/drm`, the memory from `/proc/meminfo`, and for each program the server started what it holds on the chip
+(`/proc/PID/fdinfo`) and in memory. It reads only; a program named `sd-*` is a picture model, any other a 3D model being made.
+While a model is made, `Queue::run` asks `chipHeld` every second what its programs hold, and the most is kept by kind in `work/times.json`
+(`chip:512-color`). `Queue::plan` and `Draw::plan` turn that and the settings into what the work would take at once; the page shows it as "Reserved for work".
+
 `src/Keeper.cpp` keeps the model in memory: it starts `sd-server` as a child, on a socket file in
 `work/pictures/` instead of a port, and asks it for each picture. It is stopped before a 3D model is made
 (`Queue::clearing`), unless `draw.beside` says the chip has room for both, and started again with a tiny picture when nothing has wanted the chip for five seconds. If it
@@ -94,8 +100,9 @@ idle memory aside, so nothing falls until the whole machine is short (E56).
 
 ## The subject first
 
-On the Create page a picture is first drawn again as a grey statue (`Draw::add` with `statue`, the fixed words in
-`Draw::statueWords`). It waits in `work/pictures/ID/` until the person says it is good; `POST /api/jobs` with `statue=ID`
+On the Create page a picture is first drawn again as a statue (`Draw::add` with `statue`, the fixed words in
+`Draw::statueWords`): grey clay, or with `color` painted in the picture's colors, which is what the page asks for when a
+colored copy is wanted. It waits in `work/pictures/ID/` until the person says it is good; `POST /api/jobs` with `statue=ID`
 then uses it as the front picture.
 
 A picture with several views of one thing is found by `web/views.js` in the page (spec.md, D37), which sends them as one

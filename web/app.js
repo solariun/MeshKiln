@@ -30,7 +30,9 @@
 
   // --- new model -----------------------------------------------------------------------------
   const SIDES = ["front", "right", "back", "left"], pics = {};
-  const PRESETS = [["Quick", "rough, fastest", { "shape.resolution": "512", "shape.steps": "8", "mesh.faces": "100000" }], ["Balanced", "good prints", { "shape.resolution": "512", "shape.steps": "12", "mesh.faces": "200000" }], ["Fine", "slow, big", { "shape.resolution": "1024", "shape.steps": "12", "mesh.faces": "500000" }]];
+  // One choice for how fine the model is. Each sets the grid of the surface, its triangles and the size of the color image, which stay settings of their own under Advanced.
+  const PRESETS = [["1K", { "shape.resolution": "512", "mesh.faces": "100000", "texture.atlas": "1024" }], ["2K", { "shape.resolution": "512", "mesh.faces": "200000", "texture.atlas": "2048" }], ["4K", { "shape.resolution": "1024", "mesh.faces": "500000", "texture.atlas": "4096" }],
+    ["8K", { "shape.resolution": "1024", "mesh.faces": "1000000", "texture.atlas": "8192" }], ["16K", { "shape.resolution": "1536", "mesh.faces": "2000000", "texture.atlas": "8192" }]];
   let values = {}, controls = {}, updates = [], many = false, sending = false;
   const get = k => k in values ? values[k] : "";
 
@@ -88,14 +90,17 @@
   addEventListener("dragover", e => e.preventDefault());
   addEventListener("drop", e => e.preventDefault());
 
-  // Smooth to sharp: one slider with words at its ends. Everything else uses the settings screen's own controls.
+  // Smooth to sharp, less to highly detailed: one slider with words at its ends and the value between them. Everything else uses the settings screen's own controls.
+  const GAUGES = { "print.sharp": { ends: ["Smooth", "Sharp"], name: x => +x === 0 ? "As made" : `${Math.abs(x)} ${x < 0 ? "smoother" : "sharper"}` },
+    "mesh.faces": { ends: ["Less", "Highly detailed"], name: x => nice(+x) } };
   const knob = (p, v, put, how) => {
-    if (p.key !== "print.sharp") return control(p, v, put, how);
-    const id = "sharp-" + Math.random().toString(36).slice(2), say = h("b"), name = x => +x === 0 ? "As made" : `${Math.abs(x)} ${x < 0 ? "smoother" : "sharper"}`;
-    const r = h("input", { type: "range", id, min: p.min, max: p.max, step: 1, oninput: () => { show(); put(r.value); } }), show = () => { say.textContent = name(r.value); r.setAttribute("aria-valuetext", name(r.value)); };
+    const g = GAUGES[p.key];
+    if (!g) return control(p, v, put, how);
+    const id = "gauge-" + Math.random().toString(36).slice(2), say = h("b");
+    const r = h("input", { type: "range", id, min: p.min, max: p.max, step: p.step || 1, oninput: () => { show(); put(r.value); } }), show = () => { say.textContent = g.name(r.value); r.setAttribute("aria-valuetext", g.name(r.value)); };
     const set = x => { r.value = x === undefined || x === "" ? p.default : x; show(); };
     set(v);
-    return { id, set, el: h("div", { class: "gauge" }, r, h("div", {}, h("span", {}, "Smooth"), say, h("span", {}, "Sharp"))) };
+    return { id, set, el: h("div", { class: "gauge" }, r, h("div", {}, h("span", {}, g.ends[0]), say, h("span", {}, g.ends[1]))) };
   };
   function field(p) {
     const err = h("p", { class: "err", role: "alert" }), help = h("p", { hidden: true }, p.help || "");
@@ -131,9 +136,9 @@
   const turning = () => get("shape.model") === "trellis" && !sheet() && statueFirst() && { back: 2, all: 4 }[get("image.turn")] || 0;   // how many sides are drawn
   const based = () => get("image.base") === "on" && statueFirst();
   // Grey clay has no colors to find, so a statue gets no colored copy.
-  const tinted = () => get("texture.enabled") === "on" && !statueFirst();
+  const tinted = () => get("texture.enabled") === "on";   // with a statue first, the statue is drawn in color then
   // What stands in the way of the chosen AI model, in words.
-  const aiFault = () => get("shape.model") === "pixal3d" && tinted() && get("shape.resolution") === "512" ? "Look-alike has no colors at this quality. Choose Fine, or turn Color off."
+  const aiFault = () => get("shape.model") === "pixal3d" && tinted() && get("shape.resolution") === "512" ? "Look-alike has no colors at this detail. Choose 4K or more, or turn Color off."
     : ((info.model_faults || {})[get("shape.model")] || {})[get("shape.resolution") + (tinted() ? "-color" : "")] || "";
   const SHORT = {
     image: () => ({ auto: "automatic cut-out", birefnet: "neural cut-out", threshold: "white background" })[get("image.background")],
@@ -151,16 +156,23 @@
       return h("details", { class: "sec", "data-id": s.id, open: false }, h("summary", {}, s.title, short), mine.filter(p => !p.advanced).map(field), more.length ? h("details", { class: "more" }, h("summary", {}, "More"), more.map(field)) : null);
     });
     const views = h("input", { type: "checkbox", role: "switch", class: "ix-switch", id: "many", onchange: () => { many = views.checked; drawPics(); } });
-    const presets = h("div", { class: "presets", role: "group", "aria-label": "Quality" }, PRESETS.map(([n, s, v]) => {
-      const b = h("button", { type: "button", onclick: () => set(v) }, n, h("small", {}, s));
-      updates.push(() => { b.setAttribute("aria-pressed", Object.entries(v).every(([k, x]) => get(k) === x)); b.disabled = v["shape.resolution"] !== "512" && get("shape.model") === "trellis" && !info.high_detail; });
+    // The size of the color image counts only when a colored copy is made. What the graphics chip or the chosen AI model cannot do is greyed.
+    const fine = h("p", { class: "sub" }), atlas = params["texture.atlas"], colored = () => get("texture.enabled") === "on";
+    const detail = h("section", { class: "cut", "aria-labelledby": "detail-title" }, h("h3", { id: "detail-title" }, "Detail"), h("div", { class: "presets five", role: "group", "aria-labelledby": "detail-title" }, PRESETS.map(([n, v]) => {
+      const b = h("button", { type: "button", onclick: () => set(v) }, n), grid = v["shape.resolution"];
+      updates.push(() => {
+        b.setAttribute("aria-pressed", String(Object.entries(v).every(([k, x]) => (k === "texture.atlas" && !colored()) || get(k) === x)));
+        b.disabled = grid !== "512" && (get("shape.model") === "trellis" ? !info.high_detail : !!((info.model_faults || {})[get("shape.model")] || {})[grid]);
+      });
       return b;
-    }));
+    })), fine);
+    updates.push(() => { const g = get("shape.resolution"), f = +get("mesh.faces"), a = atlas.options.find(o => o.value === get("texture.atlas"));
+      fine.textContent = `Grid ${g}, ${f ? nice(f) : "all"} triangles${colored() && a ? `, ${a.label} color image` : ""}. ${{ 512: "A few minutes.", 1024: "Several times longer.", 1536: "The longest by far." }[g] || ""}`; });
     controls["shape.model"] = { set: () => {} };
     let maker0 = get("shape.model");
     updates.push(() => { if (maker0 !== get("shape.model")) { maker0 = get("shape.model"); if (pics.front && pics.front.views) drawPics(); } });
     updates.push(() => { const off = get("shape.model") !== "trellis"; if (views.disabled !== off) { views.disabled = off; views.checked = !off && many; drawPics(); } });
-    const maker = h("section", { class: "cut", "aria-labelledby": "maker-title" }, h("h3", { id: "maker-title" }, "Made by"), makers(true)), quality = h("h3", { class: "over" }, "Quality");
+    const maker = h("section", { class: "cut", "aria-labelledby": "maker-title" }, h("h3", { id: "maker-title" }, "Made by"), makers(true));
     const others = () => {   // three plain buttons, and what the chosen one means
       const p = params["image.turn"], what = h("p", { class: "sub" });
       controls[p.key] = { set: () => {} };
@@ -178,10 +190,10 @@
     const pieces = h("section", { class: "cut", "aria-labelledby": "cut-title" }, h("h3", { id: "cut-title" }, "Print and paint in pieces"),
       h("div", { class: "presets four", role: "group", "aria-labelledby": "cut-title" }, cut.options.map(o => { const b = h("button", { type: "button", disabled: !info.splitter && o.value !== "off", onclick: () => set({ "parts.cut": o.value }) }, h("i", { class: "bits b-" + o.value, "aria-hidden": "true" }, h("u"), h("u"), h("u"), h("u")), o.label); updates.push(() => b.setAttribute("aria-pressed", String(get("parts.cut") === o.value))); return b; })), why, joints);
     if (!info.splitter) values["parts.cut"] = "off";
-    $("create").replaceChildren(h("div", { class: "fields" }, bringBox, drawBox, h("div", { id: "pics" }), h("p", { class: "sub nopic" }, "No picture? ", h("a", { href: "#images" }, "Draw one from words"), "."), turn, base, tall, gauge,
+    $("create").replaceChildren(h("div", { class: "fields" }, bringBox, drawBox, h("div", { id: "pics" }), h("p", { class: "sub nopic" }, "No picture? ", h("a", { href: "#images" }, "Draw one from words"), "."), turn, base, detail, tall, gauge,
       h("details", { class: "advanced", open: store.get("mk-more") === "1", ontoggle: e => { if (e.target === e.currentTarget) store.set("mk-more", e.target.open ? "1" : "0"); } }, h("summary", {}, "Advanced"), clay, h("div", { class: "toggle" }, h("label", { htmlFor: "many" }, "More sides (better backs)"), views),
       h("div", { class: "pair" }, h("div", {}, h("label", { htmlFor: "name" }, "Name of the model"), h("input", { id: "name", type: "text", maxLength: 60 })), h("div", {}, h("label", { htmlFor: "by" }, "Your name"), h("input", { id: "by", type: "text", maxLength: 40, value: store.get("mk-by") || "", placeholder: "Shown in the queue", oninput: e => store.set("mk-by", e.target.value) }))),
-      quality, presets, maker, pieces, sections, h("button", { type: "button", class: "link", onclick: () => set(Object.fromEntries(make.map(p => [p.key, schema.values[p.key]]))) }, "Back to the server's defaults"))),
+      maker, pieces, sections, h("button", { type: "button", class: "link", onclick: () => set(Object.fromEntries(make.map(p => [p.key, schema.values[p.key]]))) }, "Back to the server's defaults"))),
       h("div", { class: "send" }, h("p", { id: "cost" }), h("button", { id: "send", class: "go", type: "submit" }, "Make the model"), h("button", { id: "asis", class: "link", type: "button", onclick: () => send(null, true) }, "Skip the statue, use my picture as it is")));
     $("create").onsubmit = send;
     drawPics();
@@ -196,7 +208,7 @@
     const last = queue ? queue.next_in : 0, clay = statueFirst(), brush = art && art.models.find(m => m.used), draws = brush && brush.seconds, before = clay ? queue && queue.running.length ? ", after the 3D model being made" : "" : "";
     const wait = !n ? "" : n === 1 ? ", after 1 other" : `, after ${n} others`;
     $("cost").className = bad || ai0 ? "err" : "";
-    $("cost").textContent = bad ? "Fix the marked settings first." : ai0 ? ai0 : !pics.front ? "Add a picture to begin." : clay ? `First a grey statue${sheet() ? " with all its views" : turning() === 2 ? " from the front and back" : turning() ? " from all sides" : ""}${based() ? " on a base" : ""}${draws ? `, about ${span(turning() ? (turning() === 2 ? brush.back_seconds : brush.turn_seconds) || turning() * draws : sheet() ? brush.sheet_seconds || 2 * draws : draws)}` : ""}${before}. You check it, then the 3D${own ? ` takes about ${span(own)}` : " starts"}.${get("texture.enabled") === "on" ? " No colored copy: grey clay has no colors." : ""}` : own ? `About ${span(own)}${wait}${n && last !== undefined ? `, ready in about ${span(last + own)}` : ""}.` : `No estimate yet: nothing like this has run here${wait}.`;
+    $("cost").textContent = bad ? "Fix the marked settings first." : ai0 ? ai0 : !pics.front ? "Add a picture to begin." : clay ? `First a ${tinted() ? "colored" : "grey"} statue${sheet() ? " with all its views" : turning() === 2 ? " from the front and back" : turning() ? " from all sides" : ""}${based() ? " on a base" : ""}${draws ? `, about ${span(turning() ? (turning() === 2 ? brush.back_seconds : brush.turn_seconds) || turning() * draws : sheet() ? brush.sheet_seconds || 2 * draws : draws)}` : ""}${before}. You check it, then the 3D${own ? ` takes about ${span(own)}` : " starts"}.` : own ? `About ${span(own)}${wait}${n && last !== undefined ? `, ready in about ${span(last + own)}` : ""}.` : `No estimate yet: nothing like this has run here${wait}.`;
     $("send").disabled = bad || !!ai0 || !pics.front || sending || info.faults.length > 0;
     $("send").textContent = clay ? "Make the statue" : "Make the model"; $("asis").hidden = !clay || !pics.front;
     $("asis").disabled = $("send").disabled;
@@ -215,6 +227,7 @@
       f.append("statue", "on"); f.append("name", $("name").value);
       if (turning()) f.append("turn", get("image.turn"));
       if (based()) f.append("base", "on");
+      if (tinted()) f.append("color", "on");   // painted, so that the colored copy has colors to find
       if (sheet()) { const s = Views.sheet(sheet().sort((a, b) => (b.side === "front") - (a.side === "front"))); f.append("picture", new File([await asBlob(s.canvas)], "views.png", { type: "image/png" })); f.append("sides", s.sides.join(",")); f.append("cols", s.cols); f.append("original", pics.front.file); }
       else f.append("picture", pics.front.file);
       try { const j = await api("POST", "/pictures", f); await pollArt(); choose("pic:" + j.id); toast("Your statue is on its way. You can close this page; it waits here for your OK."); }
@@ -369,7 +382,7 @@
         from: j.of ? url(j.of, "thumb") : "", line: j.position === 1 ? "Next in line" : `Number ${j.position} in line`, starts: j.starts_in });
     if (art) for (const i of art.items) {
       const m = art.models.find(m => m.label === i.model) || {}, gone = at - i.started, own = m.seconds ? Math.max(0, m.seconds - gone) : undefined;
-      out.push({ key: "pic:" + i.id, kind: "pic", id: i.id, title: i.statue ? i.name || "Grey statue" : i.prompt, what: i.statue ? "Step 1 of 2: the grey statue" : "Picture", check: i.statue && i.state === "done" && !i.used, state: i.state, stage: i.stage, progress: i.progress, elapsed: gone, left: i.progress > 0.3 ? gone * (1 - i.progress) / i.progress : own, error: i.error, may: true, mine: true,
+      out.push({ key: "pic:" + i.id, kind: "pic", id: i.id, title: i.statue ? i.name || (i.color ? "Colored statue" : "Grey statue") : i.prompt, what: i.statue ? `Step 1 of 2: the ${i.color ? "colored" : "grey"} statue` : "Picture", check: i.statue && i.state === "done" && !i.used, state: i.state, stage: i.stage, progress: i.progress, elapsed: gone, left: i.progress > 0.3 ? gone * (1 - i.progress) / i.progress : own, error: i.error, may: true, mine: true,
         line: i.models ? "After the 3D model being made" : i.ahead ? `After ${i.ahead} other${i.ahead > 1 ? "s" : ""}` : "Starting", item: i, png: i.state === "done" ? `/api/pictures/${i.id}/png` : "" });
     }
     return out;
@@ -459,7 +472,7 @@
     });
     more.onclick = once(more, async () => { const j = await api("POST", `/pictures/${i.id}/again`, { prompt: wish.value }); await pollArt(); choose("pic:" + j.id); });
     wish.onkeydown = e => { if (e.key === "Enter") more.click(); };
-    $("about").replaceChildren(h("div", { class: "statue" }, h("figure", {}, was, h("figcaption", {}, "Your picture")), h("div", {}, h("h2", {}, i.used ? t.title : "Does it look good?"), h("p", { class: "sub" }, i.used ? "The grey statue of this picture." : i.sides ? "The 3D model will look like this, seen from " + (i.sides === "front,back" ? "the front and back" : "all sides") + ". Check that every view shows the same figure." + (i.turn !== "off" ? " What your picture does not show is made up." : "") : "The 3D model will look like this statue. Check the face, the hands, and that nothing is missing."), h("div", { class: "answer" }, good, more, i.used ? fresh : ""), wish)),
+    $("about").replaceChildren(h("div", { class: "statue" }, h("figure", {}, was, h("figcaption", {}, "Your picture")), h("div", {}, h("h2", {}, i.used ? t.title : "Does it look good?"), h("p", { class: "sub" }, i.used ? `The ${i.color ? "colored" : "grey"} statue of this picture.` : i.sides ? "The 3D model will look like this, seen from " + (i.sides === "front,back" ? "the front and back" : "all sides") + ". Check that every view shows the same figure." + (i.turn !== "off" ? " What your picture does not show is made up." : "") : "The 3D model will look like this statue. Check the face, the hands, and that nothing is missing."), h("div", { class: "answer" }, good, more, i.used ? fresh : ""), wish)),
       h("div", { class: "under" }, h("button", { type: "button", class: "link", onclick: () => h("a", { href: t.png, download: (t.title.slice(0, 40).trim() || "statue") + ".png" }).click() }, "Download"), h("button", { type: "button", class: "link", onclick: halt(t, true) }, "Delete"), h("span", { class: "sub" }, `${i.model}, ${span(i.finished - i.started)}`)), i.used ? "" : will(i));
   }
   // While it is being made: what it is made with, and what can be done with it later, not to be pressed yet.
@@ -637,7 +650,7 @@
   // Everything a model was made with: written below it, those without effect left out.
   // What the 3D model of a statue will be made with: the settings on the left, until it is approved.
   function will(i) {
-    const n = i.sides && get("shape.model") === "trellis" ? i.sides.split(",").length : 1, el = made({ views: n, params: Object.fromEntries(Object.entries(values).map(([k, v]) => [k, k === "image.statue" ? "on" : k === "image.turn" ? i.turn : k === "image.base" ? (i.base ? "on" : "off") : k === "texture.enabled" ? "off" : k === "image.stages" && n > 1 && v === schema.values[k] ? "shape,tex" : v])) }, "The 3D model will use", "Change these on the left until you press \u201cLooks good\u201d.");
+    const n = i.sides && get("shape.model") === "trellis" ? i.sides.split(",").length : 1, el = made({ views: n, params: Object.fromEntries(Object.entries(values).map(([k, v]) => [k, k === "image.statue" ? "on" : k === "image.turn" ? i.turn : k === "image.base" ? (i.base ? "on" : "off") : k === "texture.enabled" ? (i.color ? v : "off") : k === "image.stages" && n > 1 && v === schema.values[k] ? "shape,tex" : v])) }, "The 3D model will use", "Change these on the left until you press \u201cLooks good\u201d.");
     el.id = "will"; el.now = i;
     return el;
   }
@@ -748,7 +761,7 @@
   let seen = null;
   const what = j => [j.ai && j.ai !== "trellis" ? aiName(j.ai) : "", j.detail, j.steps + " steps", j.color ? "color" : "", j.views > 1 ? j.views + " sides" : "", j.by ? "by " + j.by : ""].filter(Boolean).join(", ");
   // What sort of task it is, in words anybody knows.
-  const sort = t => t.statue === undefined ? (t.of ? "Cut into pieces" : t.cut ? "3D model, cut into pieces" : "3D model") : t.statue ? "Grey statue" + (t.sides ? `, ${t.sides} views` : "") : t.from ? "Changed picture" : "Picture from words";
+  const sort = t => t.statue === undefined ? (t.of ? "Cut into pieces" : t.cut ? "3D model, cut into pieces" : "3D model") : t.statue ? (t.color ? "Colored statue" : "Grey statue") + (t.sides ? `, ${t.sides} views` : "") : t.from ? "Changed picture" : "Picture from words";
   const tag = t => h("span", { class: "sort " + (t.statue === undefined ? t.of ? "cut" : "solid" : t.statue ? "clay" : "") }, sort(t));
   const called = t => t.name ? t.name + (t.mine ? " (yours)" : "") : t.mine ? "Yours" : "Somebody else\u2019s";
   const dropPic = (p, t, link) => h("button", { type: "button", class: link ? "link" : "", onclick: tell(async () => { await api("DELETE", "/pictures/" + p.id); await poll(); pollArt(); }) }, t);
@@ -803,7 +816,44 @@
     const fresh = now.types.find(t => t.id !== now.id && !has(was, t.id));
     if (fresh) news(`${fresh.label} has arrived`, `It is complete on the server and ready to use. ${now.label} is in use now.`, fresh);
   }
+  // How full the graphics chip and the memory are, top right, and who holds what when the mouse is over it.
+  const gib = b => { const g = b / 2 ** 30; return g >= 9.95 ? String(Math.round(g)) : g.toFixed(1); };
+  function drawMem(m) {
+    const named = list => { const n = {}; return list.map(p => { n[p.kind] = (n[p.kind] || 0) + 1; return { c: p.kind, t: (p.kind === "picture" ? "Picture model" : "3D model being made") + (n[p.kind] > 1 ? ` (${n[p.kind]})` : ""), b: p.bytes }; }); };
+    // What the work may take when all that is allowed runs at once. Pictures and 3D models take turns on the chip, so it is the larger of the two.
+    const plan = m.plan || {}, pic = plan.pictures || {}, sh = plan.shapes || {}, tiny = 50 * 2 ** 20;
+    const drawing = (pic.copies || 0) * (pic.each || 0), making = sh.each ? (pic.kept || 0) + sh.jobs * sh.each : 0;
+    const ours = m.chip ? m.chip.parts.reduce((t, p) => t + p.bytes, 0) : 0, reserve = m.chip ? Math.max(0, Math.max(drawing, making) - ours) : 0;
+    const kindOf = k => { const w = k.split("-"), color = w[w.length - 1] === "color", ai = w.slice(1, color ? -1 : undefined).join("-"); return [ai ? aiName(ai) : "", "grid " + w[0], color ? "color" : ""].filter(Boolean).join(", "); };
+    const why = !m.chip || !drawing ? [] : [
+      pic.copies > 1 ? `${pic.copies} pictures drawn at once: ${gib(drawing)} GB` : `A picture being drawn: ${gib(drawing)} GB`,
+      sh.each ? `${sh.jobs > 1 ? sh.jobs + " 3D models made at once" : "A 3D model being made"} (${kindOf(sh.kind)}): ${gib(making)} GB` + (pic.kept ? ", the picture model kept beside" : "") : "3D models: not measured yet, the next one made here is"];
+    const all = [];
+    if (m.chip) {
+      const c = m.chip, short = reserve - c.free;
+      all.push({ short: "GPU", title: "Graphics chip (GPU)", used: c.used, total: c.total, reserve: Math.min(reserve, c.free), rows: [...named(c.parts), { c: "other", t: "Other programs", b: c.other }, { c: "held", t: "Reserved for work", b: Math.min(reserve, c.free), why }, { c: "free", t: "Free", b: Math.max(0, c.free - reserve), keep: true }],
+        warn: short > tiny ? `All of it at once needs ${gib(short)} GB more than this chip has. Fewer at the same time would fit.` : "" });
+    }
+    if (m.ram) {
+      const r = m.ram, shared = r.chip >= tiny, want = shared ? Math.min(reserve, r.kept + r.free) : 0, fromFree = Math.min(want, r.free);
+      all.push({ short: "RAM", title: "Memory (RAM)", used: r.used, total: r.total, reserve: want, rows: [{ c: "chip", t: "Held by the graphics chip", b: r.chip }, ...named(r.parts), { c: "other", t: "Other programs", b: r.other }, { c: "held", t: "Reserved for work on the chip", b: want }, { c: "kept", t: "Files kept ready", b: r.kept - (want - fromFree) }, { c: "free", t: "Free", b: r.free - fromFree, keep: true }] });
+    }
+    $("mem").hidden = !all.length;
+    if (!all.length) return;
+    for (const a of all) a.rows = a.rows.filter(r => r.keep || r.b >= tiny);
+    const share = (a, b) => Math.min(100, b / a.total * 100);
+    $("mem").replaceChildren(...all.map(a => h("span", { class: a.used >= a.total * 0.9 ? "full" : "" }, a.short, h("i", {}, h("b", { style: `width:${share(a, a.used)}%` }), h("u", { style: `width:${share(a, a.reserve)}%` })), h("small", { class: "long" }, `${gib(a.used)} of ${gib(a.total)} GB`), h("small", { class: "short" }, Math.round(a.used / a.total * 100) + "%"))));
+    $("mem").setAttribute("aria-label", all.map(a => `${a.title}: ${gib(a.used)} of ${gib(a.total)} GB in use` + (a.reserve >= tiny ? `, ${gib(a.reserve)} GB reserved for work` : "")).join(". "));
+    $("mem-box").replaceChildren(...all.map(a => h("section", {}, h("h3", {}, a.title, h("small", {}, `${gib(a.used)} of ${gib(a.total)} GB in use`)),
+      h("div", { class: "lay", "aria-hidden": "true" }, a.rows.map(r => h("i", { class: "c-" + r.c, style: `flex:${Math.max(r.b, a.total / 200)} 0 0` }))),
+      h("ul", {}, a.rows.flatMap(r => [h("li", {}, h("i", { class: "c-" + r.c }), h("span", {}, r.t), h("b", {}, gib(r.b) + " GB")), ...(r.why || []).map(w => h("li", { class: "why" }, w))])),
+      a.warn ? h("p", { class: "bad" }, a.warn) : "")),
+      m.ram ? h("p", {}, (m.ram.chip >= tiny ? "This graphics chip takes its memory from the RAM. " : "") + (reserve >= tiny ? "Reserved is what the work would take with everything allowed running at once; pictures and 3D models take turns, so it is the larger of the two. " : "") + "Files kept ready are given back as soon as something needs the room.") : "");
+  }
+  $("mem").onclick = () => $("mem").setAttribute("aria-expanded", String($("mem").classList.toggle("open")));
+  document.addEventListener("click", e => { if (!$("mem").contains(e.target)) { $("mem").classList.remove("open"); $("mem").setAttribute("aria-expanded", "false"); } });
   async function poll() {
+    api("GET", "/memory").then(drawMem, () => {});
     let q;
     try { q = await api("GET", "/jobs"); } catch (e) { $("mini").textContent = e.message; return; }
     // Pictures are drawn before the next 3D model, so they stand in front of it in the line.

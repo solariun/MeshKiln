@@ -15,8 +15,9 @@ public:
     // `from`: pictures to start from, 0 to 4. shape: portrait, square or landscape.
     std::string add(const std::string& prompt, const std::string& owner, const std::string& shape, long long seed,
                     const std::vector<Picture>& from, std::string& err, bool statue = false, const std::string& name = "",
-                    const std::string& sides = "", int cols = 0, const std::string& turn = "off", bool base = false);
+                    const std::string& sides = "", int cols = 0, const std::string& turn = "off", bool base = false, bool color = false);
     // turn: "back" or "all", the other sides that are drawn from the one picture. base: with a flat round base under it.
+    // color: the statue is painted in the colors of the picture instead of grey, so that a colored copy can be made from it.
     // A statue of several views: the picture is a sheet of equal cells, read like a page, `cols` in a row. sides: "front,right,back,left".
     // The finished sheet cut along its cells, each called by its side; empty when the statue has one view.
     std::vector<Picture> views(const std::string& id, const std::string& owner, std::string& err) const;
@@ -25,9 +26,9 @@ public:
     std::string start(const std::string& id, const std::string& owner) const;    // the picture it started from, for its owner only
     std::string statue(const std::string& id, const std::string& owner, std::string& name) const;   // a finished one of theirs: its PNG, or empty
     void approved(const std::string& id);
-    void how(const std::string& id, std::string& turn, bool& base) const;   // what was asked for a statue
-    static std::string statueWords(const std::string& more, const std::string& sides = "", int cols = 0, bool base = false);   // what is asked for a grey statue of the picture
-    static std::string turnWords(const std::string& side, const std::string& more, bool base);   // and for another side of it: right, back or left
+    void how(const std::string& id, std::string& turn, bool& base, bool& color) const;   // what was asked for a statue
+    static std::string statueWords(const std::string& more, const std::string& sides = "", int cols = 0, bool base = false, bool color = false);   // what is asked for a statue of the picture, grey or painted
+    static std::string turnWords(const std::string& side, const std::string& more, bool base, bool color = false);   // and for another side of it: right, back or left
     // {now, model, state: {...}, models: [...], items: [...]}; the items are those of `owner` only.
     Json list(const std::string& owner);
     Json line(const std::string& owner);   // everybody's pictures being drawn or waiting, in order; name and id for the owner only
@@ -46,6 +47,9 @@ public:
     std::vector<std::string> serverCommand(const std::string& model, int copy = 0) const;
     enum { kCopies = 4 };   // the most pictures at the same time, each with the model in memory once more
     int together() const;   // how many are drawn at the same time now: the setting, or fewer when no more fit
+    // For the page: {copies, each, kept}. As many as are drawn at the same time, what one holds on the graphics chip while it
+    // draws, and what stays there while 3D models are made (the model's files, with "Keep it in memory" and "Stay beside 3D models").
+    Json plan() const;
     int fit() const;        // how many copies of the model the graphics chip's memory holds while they draw; 0 when the system does not say
     static Json request(const std::string& model, const std::string& prompt, int w, int h, int steps, long long seed, const std::vector<std::string>& from);
 
@@ -56,9 +60,9 @@ private:
         int cols, fell;   // fell: how often the server died while drawing it
         long long seed, created, started, finished;
         double progress;
-        bool cancel, forget, statue, used, turn, base;   // used: its 3D model was asked for, or another one was drawn instead
+        bool cancel, forget, statue, used, turn, base, color;   // used: its 3D model was asked for, or another one was drawn instead
         bool taken;   // one of the hands has it, though it may still wait for the chip
-        Item() : cols(0), fell(0), seed(0), created(0), started(0), finished(0), progress(0), cancel(false), forget(false), statue(false), used(false), turn(false), base(false), taken(false) {}
+        Item() : cols(0), fell(0), seed(0), created(0), started(0), finished(0), progress(0), cancel(false), forget(false), statue(false), used(false), turn(false), base(false), color(false), taken(false) {}
     };
     typedef std::list<Item> Items;
     void load();

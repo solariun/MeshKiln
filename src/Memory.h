@@ -1,0 +1,22 @@
+// MeshKiln - who holds the memory of the graphics chip and of the computer now, for the page.
+// SPDX-License-Identifier: MIT
+#pragma once
+#include <string>
+
+#include "inix/Json.h"
+
+namespace mk {
+
+// {chip: {total, used, other, free, parts: [{kind, bytes}]},
+//  ram:  {total, used, chip, other, kept, free, parts: [{kind, bytes, files}]}}, all in bytes.
+// `parts` are the programs this server started: kind "picture" holds a picture model, "shape" makes a 3D model.
+// `chip` is there for an AMD chip on Linux, `ram` on Linux; elsewhere they are left out.
+// ram.chip is what the graphics chip took from the computer's memory, ram.kept files that Linux keeps ready
+// and gives back when something needs the room. Answers from at most a second ago.
+inix::Json memory();
+
+// What the programs this server started hold on the graphics chip now, in bytes, counting those that were started
+// with `mark` among their words: the folder of one request, to learn how much a model of its kind takes. 0: not known.
+double chipHeld(const std::string& mark);
+
+}  // namespace mk

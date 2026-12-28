@@ -11,6 +11,7 @@
 #include <sys/un.h>
 #include <thread>
 #include <unistd.h>
+#include "Memory.h"
 #include "Stb.h"
 #include "Util.h"
 #include "Web.h"
@@ -170,6 +171,7 @@ int main() {
         CHECK(ann.get("/api/info").get("model_faults").get("direct3d").get("512").asString().empty() && !ann.get("/api/info").get("model_faults").get("direct3d").get("1024").asString().empty());
         s.change({{"shape.model", "pixal3d"}}, p);   // as the server's default
         CHECK(ann.send("d", pic, "texture.enabled", "on").status == 422 && ann.send("d", pic, "shape.resolution", "1024").status == 503);
+        CHECK(ann.send("d", pic, "mesh.faces", "99999").status == 422 && ann.send("d", pic, "mesh.faces", "2000001").status == 422);   // triangles: 100,000 to 2,000,000
         s.change({{"shape.model", "trellis"}}, p);
         CHECK(ann.get("/api/weights").get("extras").size() == 2 && !ann.get("/api/weights").get("extras").at(0).get("ready").asBool());
 
@@ -374,9 +376,29 @@ int main() {
             CHECK(waitFor([&]() { return item(always).get("state").asString() == "failed"; }) && item(always).get("error").asString().find("broken twice") != std::string::npos);
             CHECK(item(once).get("state").asString() == "done" && exists(d + "/work/pictures/" + once + "/out.png.hung"));
             CHECK(ann.ask("DELETE", "/api/pictures/" + once).status == 200 && ann.ask("DELETE", "/api/pictures/" + always).status == 200);
+            // a painted statue has colors of its own; rubbish fills its corners too
+            const std::string loudly = idOf(form(ann, "/api/pictures", {{"statue", "on"}, {"color", "on"}, {"prompt", "hang always"}, {"picture", pic}}));
+            CHECK(waitFor([&]() { return item(loudly).get("state").asString() == "failed"; }) && item(loudly).get("error").asString().find("broken twice") != std::string::npos && ann.ask("DELETE", "/api/pictures/" + loudly).status == 200);
         }
         const std::string rex = idOf(form(ann, "/api/jobs", {{"statue", st2}, {"image.statue", "off"}}));
         CHECK(!rex.empty() && item(st2).get("used").asBool() && ann.ask("DELETE", "/api/jobs/" + rex + "?forget").status == 200);
+        {   // with a colored copy asked for the statue is painted, another try stays painted, and its 3D model keeps the colored copy; a grey statue has no colors to find
+            std::vector<unsigned char> bust(64 * 64 * 4, 255);   // white around a red middle
+            for (int y = 16; y < 64; ++y) for (int x = 16; x < 48; ++x) bust[4 * (y * 64 + x) + 1] = bust[4 * (y * 64 + x) + 2] = 0;
+            CHECK(pictureWritePng((d + "/bust.png").c_str(), 64, 64, bust.data()));
+            const char* const usual = getenv("MESHKILN_FAKE_PNG");
+            const std::string before = usual ? usual : "";
+            setenv("MESHKILN_FAKE_PNG", (d + "/bust.png").c_str(), 1);
+            const std::string col = idOf(form(ann, "/api/pictures", {{"statue", "on"}, {"color", "on"}, {"name", "Tint"}, {"picture", pic}}));
+            CHECK(item(col).get("color").asBool() && waitFor([&]() { return item(col).get("state").asString() == "done"; }) && readFile(d + "/work/pictures/" + col + "/log.txt", log));
+            CHECK(log.find("painted sculpture") != std::string::npos && log.find("true colour") != std::string::npos && log.find("grey clay sculpture") == std::string::npos);
+            const std::string col2 = idOf(ann.ask("POST", "/api/pictures/" + col + "/again", "{}"));
+            CHECK(item(col2).get("color").asBool() && waitFor([&]() { return item(col2).get("state").asString() == "done"; }));
+            setenv("MESHKILN_FAKE_PNG", before.c_str(), 1);
+            const std::string tint = idOf(form(ann, "/api/jobs", {{"statue", col2}, {"texture.enabled", "on"}})), plain = idOf(form(ann, "/api/jobs", {{"statue", st2}, {"texture.enabled", "on"}}));
+            CHECK(ann.get("/api/jobs/" + tint).get("params").get("texture.enabled").asString() == "on" && ann.get("/api/jobs/" + plain).get("params").get("texture.enabled").asString() == "off");
+            CHECK(ann.ask("DELETE", "/api/jobs/" + tint + "?forget").status == 200 && ann.ask("DELETE", "/api/jobs/" + plain + "?forget").status == 200 && ann.ask("DELETE", "/api/pictures/" + col).status == 200 && ann.ask("DELETE", "/api/pictures/" + col2).status == 200);
+        }
         CHECK(ann.ask("DELETE", "/api/pictures/" + st).status == 200 && ann.ask("DELETE", "/api/pictures/" + st2).status == 200);
         {   // one picture drawn from all four sides, on a base; another try keeps both, and the 3D model gets four views
             const std::string all = idOf(form(ann, "/api/pictures", {{"statue", "on"}, {"picture", pic}, {"turn", "all"}, {"base", "on"}}));
@@ -604,6 +626,53 @@ int main() {
         }
         draw.stop();
 
+        {   // who holds the memory: a made-up system in which this program started a picture model and an engine
+            const std::string sys = d + "/system", proc = sys + "/proc/", dev = sys + "/sys/class/drm/card0/device/", me = num((double)getpid());
+            const double gib = 1073741824.0;
+            makeDirs(dev); makeDirs(proc);
+            writeFile(dev + "mem_info_gtt_total", "68719476736\n"); writeFile(dev + "mem_info_gtt_used", "34359738368\n");
+            writeFile(dev + "mem_info_vram_total", "536870912\n"); writeFile(dev + "mem_info_vram_used", "536870912\n");
+            writeFile(proc + "meminfo", "MemTotal:       94371840 kB\nMemFree:        20971520 kB\nMemAvailable:   52428800 kB\n");
+            const auto program = [&](const std::string& id, const std::string& name, const std::string& parent, const std::string& command, const std::string& status) {
+                makeDirs(proc + id + "/fdinfo");
+                writeFile(proc + id + "/stat", id + " (" + name + ") S " + parent + " 1 1 0 -1 4194304\n");
+                writeFile(proc + id + "/cmdline", command + std::string(1, '\0') + "--more" + std::string(1, '\0'));
+                writeFile(proc + id + "/status", "Name:\t" + name + "\n" + status);
+            };
+            program("501", "sd-server", me, "build/painter/bin/sd-server", "RssAnon:\t 1048576 kB\nRssFile:\t 2097152 kB\nRssShmem:\t       0 kB\n");
+            const std::string handle = "pos:\t0\ndrm-driver:\tamdgpu\ndrm-client-id:\t7\ndrm-pdev:\t0000:c4:00.0\ndrm-total-gtt:\t31457280 KiB\ndrm-resident-gtt:\t20971520 KiB\ndrm-resident-vram:\t0\ndrm-memory-gtt:\t31457280 KiB\n";
+            writeFile(proc + "501/fdinfo/3", "pos:\t0\nflags:\t02\n");
+            writeFile(proc + "501/fdinfo/5", handle); writeFile(proc + "501/fdinfo/9", handle);   // one handle held twice counts once
+            program("502", "sh", me, "/bin/sh", "RssAnon:\t    1024 kB\n");
+            program("503", "trellis (x) cli", "502", "build/engine/trellis-cli", "RssAnon:\t 2097152 kB\nRssFile:\t 1048576 kB\n");   // started by the shell: the same part
+            writeFile(proc + "503/fdinfo/4", "drm-driver:\tamdgpu\ndrm-client-id:\t9\ndrm-memory-vram:\t0 KiB\ndrm-memory-gtt:\t8388608 KiB\ndrm-memory-cpu:\t99 KiB\n");   // an older system
+            program("504", "helper", me, "/bin/helper", "RssAnon:\t   10240 kB\n");   // too small to name
+            program("600", "other", "1", "/usr/bin/other", "RssAnon:\t 5242880 kB\n");
+            writeFile(proc + "600/fdinfo/4", "drm-client-id:\t3\ndrm-resident-gtt:\t4194304 KiB\n");
+            setenv("MESHKILN_SYSTEM", sys.c_str(), 1);
+            const Json m = ann.get("/api/memory"), c = m.get("chip"), r = m.get("ram");
+            CHECK(c.get("total").asNumber() == 64.5 * gib && c.get("used").asNumber() == 32.5 * gib && c.get("free").asNumber() == 32 * gib && c.get("other").asNumber() == 4.5 * gib);
+            CHECK(c.get("parts").size() == 2 && c.get("parts").at(0).get("kind").asString() == "picture" && c.get("parts").at(0).get("bytes").asNumber() == 20 * gib);
+            CHECK(c.get("parts").at(1).get("kind").asString() == "shape" && c.get("parts").at(1).get("bytes").asNumber() == 8 * gib);
+            CHECK(r.get("total").asNumber() == 90 * gib && r.get("used").asNumber() == 40 * gib && r.get("chip").asNumber() == 32 * gib && r.get("kept").asNumber() == 30 * gib && r.get("free").asNumber() == 20 * gib);
+            CHECK(r.get("parts").size() == 2 && r.get("parts").at(0).get("bytes").asNumber() == gib && r.get("parts").at(0).get("files").asNumber() == 2 * gib);
+            CHECK(r.get("parts").at(1).get("bytes").asNumber() == 2 * gib + 1048576 && r.get("other").asNumber() == 40 * gib - 32 * gib - 3 * gib - 1048576);
+            CHECK(memory().get("ram").get("total").asNumber() == 90 * gib);   // the same answer within a second
+            // What the work may take: pictures by the model's files, 3D models by the most one of a kind held, learned from a model made.
+            const Json before = ann.get("/api/memory").get("plan");
+            CHECK(before.get("pictures").get("copies").asNumber() >= 1 && before.get("pictures").get("each").asNumber() > 7.5 * gib && before.get("shapes").get("each").asNumber() == 0);
+            CHECK(s.change({{"queue.paused", "on"}}, p));
+            const std::string held = idOf(ann.send("held", pic));
+            writeFile(proc + "503/cmdline", "build/engine/trellis-cli" + std::string(1, '\0') + "--image" + std::string(1, '\0') + d + "/work/jobs/" + held + "/front.png" + std::string(1, '\0'));
+            std::this_thread::sleep_for(std::chrono::milliseconds(1100));   // past the answer of a second ago
+            CHECK(chipHeld("/" + held + "/") == 8 * gib && chipHeld("/nobody/") == 0);
+            CHECK(s.change({{"queue.paused", "off"}}, p) && waitFor([&]() { return ann.get("/api/jobs/" + held).get("state").asString() == "done"; }));
+            const Json shapes = ann.get("/api/memory").get("plan").get("shapes");
+            CHECK(shapes.get("each").asNumber() == 8 * gib && shapes.get("kind").asString() == before.get("shapes").get("kind").asString() && shapes.get("jobs").asNumber() >= 1);
+            std::string learned2;
+            CHECK(readFile(d + "/work/times.json", learned2) && learned2.find("\"chip:" + shapes.get("kind").asString() + "\"") != std::string::npos && learned2.find("\"chip:last\"") != std::string::npos);
+            setenv("MESHKILN_SYSTEM", (d + "/nothing").c_str(), 1);
+        }
         ann.send("survivor", pic);
         CHECK(waitFor([&]() { return ann.get("/api/jobs").get("running").size() > 0; }));
         const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();

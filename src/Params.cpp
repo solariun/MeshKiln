@@ -25,9 +25,9 @@ inix::Schema build() {
     s.section("view", "Page", "How the page looks and what the print estimate assumes.", "This server");
     s.section("server", "Server", "Network address and limits.", "This server");
 
-    s.toggle("image.statue", true).label("Grey statue first").group("Statue")
-        .effect("The 3D model is made straight from your picture.", "Your picture is drawn as a grey statue first, and you say if it looks good.")
-        .help("Photos and drawings carry color and lines that a model cannot have. As a statue the form is clear, and you see it before the long wait. Skipped with several pictures.")
+    s.toggle("image.statue", true).label("Statue first").group("Statue")
+        .effect("The 3D model is made straight from your picture.", "Your picture is drawn as a statue first, and you say if it looks good.")
+        .help("Photos and drawings carry light and lines that a model cannot have. As a statue the form is clear, and you see it before the long wait. It is grey clay, or painted in the picture's colors when a colored copy is made. Skipped with several pictures.")
         .tag("generate");
     s.choice("image.turn", "off").label("Other sides").group("Statue")
         .option("off", "None", "The 3D step makes up the back by itself.")
@@ -112,9 +112,9 @@ inix::Schema build() {
         .effect("A thin eggshell with an empty inside.", "A full body. The slicer chooses walls and infill.")
         .help("The networks make a thin skin. On fills it, so the slicer decides walls and infill. Off keeps an eggshell about 0.5% thick.")
         .when("mesh.remesh=on").tag("generate");
-    s.integer("mesh.faces", 200000).label("Triangles").group("Detail")
-        .effect("Smaller file, visible flat spots.", "Smoother curves, bigger file, slower slicer.").range(0, 2000000).step(1000)
-        .help("Simplifies the surface to about this many triangles. 0 keeps every one (files can pass 200 MB).")
+    s.integer("mesh.faces", 200000).label("Triangles (details)").group("Detail")
+        .effect("Smaller file, visible flat spots.", "Smoother curves, bigger file, slower slicer.").range(100000, 2000000).step(10000)
+        .help("Simplifies the surface to about this many triangles. An STL takes 50 bytes for each, so 2,000,000 make a file of 100 MB.")
         .tag("generate");
     s.integer("mesh.smooth", 0).label("Smoothing").group("Detail")
         .effect("Every detail and every stair-step stays.", "Softer surface, less fine detail.").range(0, 30).step(1)
@@ -182,7 +182,7 @@ inix::Schema build() {
 
     s.toggle("texture.enabled", false).label("Make a colored copy").group("Colored copy")
         .effect("Only the STL is made.", "A colored GLB is made as well; takes clearly longer.")
-        .help("Runs two more networks and adds a GLB with color. The STL is made from the same surface. Not made from a grey statue, which has no colors.")
+        .help("Runs two more networks and adds a GLB with color. The STL is made from the same surface. With a statue first, the statue is painted in the colors of your picture.")
         .tag("generate");
     s.choice("texture.atlas", "1024").label("Color image size").group("Color image")
         .option("1024", "1K")

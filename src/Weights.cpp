@@ -91,7 +91,7 @@ std::string modelFault(const std::string& folder, const std::string& model, cons
     for (size_t i = 0; i < kExtraCount; ++i) if (model == kExtras[i].id) label = kExtras[i].label;
     const int cells = std::atoi(detail.c_str());
     if (pictures > 1) return label + " uses the front picture only. Turn \"More sides\" off, or choose Everyday.";
-    if (model == "pixal3d" && color && cells < 1024) return "Look-alike has no colors at Detail 512. Choose Fine, or turn Color off.";
+    if (model == "pixal3d" && color && cells < 1024) return "Look-alike has no colors at Detail 512. Choose 4K or more, or turn Color off.";
     for (size_t i = 0; i < kExtraFileCount; ++i) {
         const ExtraFile& f = kExtraFiles[i];
         struct stat st;

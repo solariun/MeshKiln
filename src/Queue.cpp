@@ -9,6 +9,7 @@
 #include <ctime>
 #include <set>
 
+#include "Memory.h"
 #include "Process.h"
 #include "Util.h"
 
@@ -223,7 +224,22 @@ double Queue::expected(const Job& j, int n) const {
     return make > 0 ? make + cut : 0;
 }
 
-void Queue::learn(const Job& j, double seconds) {
+// "chip:512-color" is the most a model of that kind held on the graphics chip, in bytes: up at once, down slowly.
+// "chip:last" names the kind made last.
+Json Queue::plan() {
+    const Values s = settings_.all();
+    std::lock_guard<std::mutex> lock(m_);
+    std::string k = kind(s);
+    if (times_.get("chip:" + k).asNumber() <= 0 && !times_.get("chip:last").asString().empty()) k = times_.get("chip:last").asString();
+    return Json::object().set("jobs", std::max(1, std::min(integer(s, "queue.concurrent"), (int)kMostTogether))).set("kind", k).set("each", times_.get("chip:" + k).asNumber());
+}
+
+void Queue::learn(const Job& j, double seconds, double chip) {
+    if (chip > 0) {
+        const std::string k = "chip:" + kind(j.v);
+        const double old = times_.get(k).asNumber();
+        times_.set(k, old > 0 ? std::max(chip, 0.6 * old + 0.4 * chip) : chip).set("chip:last", kind(j.v));
+    }
     const std::string what = kind(j.v) + (j.pictures.size() > 1 ? "-" + num((double)j.pictures.size()) + "v" : ""), key = j.together == 1 ? what : what + "@" + num(j.together);
     const double t = seconds * 12 / real(j.v, "shape.steps"), old = times_.get(key).asNumber();
     times_.set(key, old > 0 ? 0.6 * old + 0.4 * t : t);
@@ -649,7 +665,14 @@ void Queue::run(const std::string& id) {
     };
     // The engine can be silent for a minute, so a watcher passes on stop requests at once.
     std::atomic<bool> over(false);
-    std::thread watch([&]() { while (!over) { if (stopping_ || *j.cancel) halt = true; std::this_thread::sleep_for(std::chrono::milliseconds(100)); } });
+    double peak = 0;   // the most its programs held on the graphics chip, looked at every second; read when the watcher is done
+    std::thread watch([&]() {
+        for (int tick = 0; !over; ++tick) {
+            if (stopping_ || *j.cancel) halt = true;
+            if (!only && tick % 10 == 0) peak = std::max(peak, chipHeld("/" + id + "/"));
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+    });
     const double limit = real(s, "engine.timeout") * 60;
     std::string error;
     ProcessResult r = {false, false, false, -1, 0};
@@ -724,7 +747,7 @@ void Queue::run(const std::string& id) {
         if (!only) i->of = "";
         if (i->state == "done") {
             i->progress = 1;
-            if (!only) learn(*i, (double)(made - i->started));
+            if (!only) learn(*i, (double)(made - i->started), peak);
             if (pieces && !halted && uncut.empty()) {
                 const std::string k = on(i->v, "parts.paint") ? "pieces" : "pieces-shape";
                 const double t = (double)(now() - (only ? i->started : made)), old = times_.get(k).asNumber();

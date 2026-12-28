@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include "Assets.h"
+#include "Memory.h"
 #include "Util.h"
 #include "Weights.h"
 
@@ -169,11 +170,11 @@ Response Web::jobs(const Request& r) {
         }
         v["image.statue"] = statue.empty() ? "off" : "on";   // kept with the model: what was done, not what was meant
         std::string turned = "off";
-        bool based = false;
-        if (!statue.empty()) draw_.how(statue, turned, based);
+        bool based = false, painted = false;
+        if (!statue.empty()) draw_.how(statue, turned, based, painted);
         v["image.turn"] = turned;
         v["image.base"] = based ? "on" : "off";
-        if (!statue.empty()) v["texture.enabled"] = "off";   // grey clay has no colors to find
+        if (!statue.empty() && !painted) v["texture.enabled"] = "off";   // grey clay has no colors to find; a painted statue has
         name = cleanText(name, 80);
         const std::vector<std::string> faults = engineFaults(settings_.all());
         if (!faults.empty()) return Response::error(503, faults[0]);
@@ -237,7 +238,7 @@ Response Web::pictures(const Request& r) {
         std::vector<Picture> from;
         std::string prompt, shape, name, sides;
         int cols = 0;
-        bool statue = false, base = false;
+        bool statue = false, base = false, color = false;
         std::string turn = "off";
         double wide = 0;
         long long seed = 0;
@@ -249,6 +250,7 @@ Response Web::pictures(const Request& r) {
             else if (parts[i].name == "statue") statue = parts[i].data == "on";
             else if (parts[i].name == "turn") turn = parts[i].data;
             else if (parts[i].name == "base") base = parts[i].data == "on";
+            else if (parts[i].name == "color") color = parts[i].data == "on";
             else if (parts[i].name == "sides") sides = parts[i].data;
             else if (parts[i].name == "cols") cols = std::atoi(parts[i].data.c_str());
             else if (parts[i].name == "seed") seed = std::atoll(parts[i].data.c_str());
@@ -266,7 +268,7 @@ Response Web::pictures(const Request& r) {
         }
         if (shape.empty()) shape = !statue || wide < 0.85 ? "portrait" : wide > 1.18 ? "landscape" : "square";   // a statue is as wide as its picture
         if (seed < 0 || seed > 2147483647LL) return Response::error(422, "The seed is a number from 0 to 2147483647.");
-        id = draw_.add(prompt, owner, shape, seed, from, err, statue, name, sides, cols, turn, base);
+        id = draw_.add(prompt, owner, shape, seed, from, err, statue, name, sides, cols, turn, base, color);
         Json j = Json::object();
         return id.empty() ? Response::error(422, err) : Response::json(j.set("id", id), 202);
     }
@@ -408,6 +410,11 @@ Response Web::answer(const Request& r) {
         if (r.path == "/inix-editor.css") return inix::Editor::style();
         if (r.path == "/api/info") return info(r);
         if (r.path == "/api/weights") return done(weights(settings_.all()));
+        if (r.path == "/api/memory") {   // who holds the memory now, and what the work of all that may run at once would take
+            Json m = memory();
+            m.set("plan", Json::object().set("pictures", draw_.plan()).set("shapes", queue_.plan()));
+            return done(m);
+        }
     }
     // Choosing among the types that are here is for everyone who may change settings. The folder
     // itself stays "local": nobody can point the server anywhere else this way.

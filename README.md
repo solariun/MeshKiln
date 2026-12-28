@@ -4,9 +4,10 @@ Turns a picture into a solid, printable STL on your own machine. Nothing is sent
 C++11 program serves the page, the API, a shared queue and a graphical settings editor; the
 networks run in a GGML engine (the llama.cpp family) on Metal, CUDA, Vulkan or ROCm.
 
-- **Left**: a picture, its size and sharpness, and one button. The picture becomes a grey statue first; you say
-  "Looks good" or "Try again", and only then the 3D model is made. Everything else is under Advanced: more sides,
-  quality, who makes the model, pieces, and every parameter.
+- **Left**: a picture, how fine it is made (Detail, 1K to 16K), its size and sharpness, and one button. The picture
+  becomes a statue first, grey or in color; you say "Looks good" or "Try again", and only then the 3D model is made.
+  Everything else is under Advanced: more sides, who makes the model, pieces, and every parameter.
+- **Top right**: how full the graphics chip and the memory are. With the mouse over it, or a tap, it shows who holds what: each picture model, each 3D model being made, other programs, what is free, and "Reserved for work": what the pictures and 3D models allowed at the same time would take, measured from the models made, with a warning when it does not fit. On Linux; the chip's part needs an AMD chip.
 - **Pieces**: a page of its own for an STL from anywhere. Drop it, set the height, and it comes apart into pieces with pins, to print and paint one by one.
 - **Images**: a page of its own for drawing pictures only, from words, from up to four pictures, or both.
 - **Middle**: what you chose, in 3D, with solid, triangle, overhang and pieces views, size, weight and settings, and the original picture in the corner to compare with (click it to see it large); or, while
@@ -72,6 +73,21 @@ or base", which needs no new run.
 
 A photo or a flat drawing is drawn as a grey statue first, which makes a much better model. Look at the face, the
 hands and the number of legs before you say "Looks good"; "Try again" draws it anew, with what you want changed.
+With "Make a colored copy" on, the statue is painted in the colors of your picture instead, so that the copy has colors.
+
+**Detail** is one choice of five. Each sets three things that stay settings of their own under Advanced, and every
+gauge and number there follows it:
+
+| Detail | Grid of the surface | Triangles | Color image |
+|---|---|---|---|
+| 1K | 512 | 100,000 | 1K |
+| 2K | 512 | 200,000 | 2K |
+| 4K | 1024 | 500,000 | 4K |
+| 8K | 1024 | 1,000,000 | 8K |
+| 16K | 1536 | 2,000,000 | 8K, the largest the engine makes |
+
+The grid decides the time: 512 takes a few minutes, 1024 several times as long, and 1536 has not been run here yet.
+"Triangles (details)" is a gauge from 100,000 to 2,000,000; an STL of 2,000,000 is a file of 100 MB.
 A statue that was already made 3D keeps "Make it 3D again", and "Use for new 3D" puts it on the Create page as the
 picture for a new model, so that other sides, a base or other settings can be chosen first.
 
@@ -104,7 +120,7 @@ At detail 512 with 12 steps, one picture took 2 minutes 34 seconds on a Ryzen AI
 built-in graphics and q4 weights, 3 minutes 18 with color, and 2 minutes with 8 steps. With f16, the installer's choice,
 it took 3 minutes 10. An M2 with
 16 GB takes roughly 10 minutes. Several at a time share the graphics chip: four together took 9 minutes. Detail 1024 and 1536 are meant for a strong graphics card. An STL
-has no color; with Color on, a colored GLB is kept beside it, except for a grey statue, which has no colors. More views take longer: four at
+has no color; with Color on, a colored GLB is kept beside it, and the statue is then drawn in color. More views take longer: four at
 Detail 1024 about an hour.
 
 ## Settings
@@ -138,7 +154,7 @@ There is no encryption and there are no accounts. Keep it on a network you trust
 | `make painter` | the program that draws pictures; `PAINTER_FLAGS=-DSD_VULKAN=ON` or `-DSD_CUDA=ON` on Linux |
 | `make splitter` | the program that cuts a model into pieces |
 | `make models WEIGHTS=q8` | weights; `q4` is smaller, `f16` larger; see Advanced on the AI models page |
-| `make test` | 371 checks, with a stand-in engine |
+| `make test` | 392 checks, with a stand-in engine |
 
 Submodules update by themselves; `UPDATE=0` leaves them alone.
 

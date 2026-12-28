@@ -42,7 +42,7 @@ curl -H "X-Browser: my-secret-1234" -F picture=@cat.png -F "prompt=The same cat 
 |---|---|
 | `POST /api/pictures` | Form fields: `prompt` (required), `shape` (`portrait`, `square`, `landscape`), `seed`, and `picture` up to four times. Answers 202 `{"id"}` |
 | `GET /api/pictures` | `items`: only those sent with your `X-Browser`, with `state, stage, progress, ahead, error`. `models`: the picture models, which are `ready` and `used`; `full` (`bytes`, `have`, `command`) where a model has files at full precision, and `precise` when those are the ones drawn with. `precision` is the setting, `standard` or `full`. `together`: how many pictures are drawn at the same time now, the setting `draw.concurrent` or fewer when no more copies of the model fit; `fit`: how many do fit in the graphics chip's memory, 0 where the system does not say. `state`: below |
-| `POST /api/pictures` with `statue=on` | One `picture`, drawn as a grey statue. `prompt` is then optional and says what to change, `name` names the model, `shape` follows the picture. The item has `statue`, `name` and `used` (its model was asked for, or another one was drawn) |
+| `POST /api/pictures` with `statue=on` | One `picture`, drawn as a grey statue, or with `color=on` as one painted in the picture's colors. `prompt` is then optional and says what to change, `name` names the model, `shape` follows the picture. The item has `statue`, `name`, `color` and `used` (its model was asked for, or another one was drawn). A model made from a grey statue gets no colored copy, whatever `texture.enabled` says; one from a painted statue does |
 | `POST /api/pictures` with `sides` and `cols` | The `picture` of a statue holds several views in equal cells, `cols` in a row: `sides=front,right,back,left`, the front first. `original` is the picture as the person sent it, kept to show. A model of such a statue uses all its sides |
 | `POST /api/pictures` with `turn` and `base` | For a statue. `turn=back` also draws the back, `turn=all` right, back and left, each from the finished front; `off` is the default, and it is ignored with `sides`. `base=on` puts a flat round base under it. The item has both, and `sides` |
 | `POST /api/pictures/ID/again` | Yours once more from the same picture, with a new seed. For a statue `{"prompt": "without the hat"}` says what to change. Answers 202 `{"id"}` |
@@ -78,5 +78,11 @@ lists the AI model's files: types, sizes, links, which are installed (`ready`) a
 and in `extras` the other AI models. `model_faults` in `/api/info` says, for each of those, what keeps it from
 working at a detail, with and without color; choose one per request with `shape.model`.
 `GET /api/jobs` says in `ai` which type is in use, whether it works, and which are complete.
+`GET /api/memory` says how full the graphics chip and the memory are, in bytes, for everyone: `chip` with `total`, `used`, `other`, `free`
+and `parts`, one `{kind, bytes}` for each program the server started that holds some (`picture`: a picture model, `shape`: a 3D model being made);
+`ram` with `total`, `used`, `chip` (what the graphics chip took from it), `other`, `kept` (files Linux keeps ready and gives back), `free` and `parts` with `{kind, bytes, files}`.
+`chip` is there on Linux with an AMD chip, `ram` on Linux. At most a second old.
+`plan` says what the work may take on the chip: `pictures` with `copies` (drawn at the same time), `each` (bytes while one draws) and `kept` (bytes that stay while 3D models are made);
+`shapes` with `jobs` (made at the same time), `kind` (as in `times`: `512`, `1024-color`) and `each`, the most one of that kind held, 0 before any was made.
 `POST /api/weights` with `{"use": "f16"}` changes to a type that is on the server, from the next model on. `/api/settings` and
 below is INIx: see `external/INIx/docs/SCHEMA.md`.

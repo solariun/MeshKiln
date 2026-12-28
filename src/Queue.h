@@ -64,6 +64,9 @@ public:
     // shared: others that ask so may have it at the same time, as several pictures do.
     bool takeChip(const std::function<bool()>& giveUp, bool shared = false);
     void freeChip();
+    // For the page: {jobs, kind, each}. As many models as are made at the same time, and the most one of a kind held on the
+    // graphics chip, in bytes: the kind of the server's settings where one was made, else the kind made last; 0 when none was.
+    Json plan();
     int busy();
     bool wanted();                              // a model waits for the chip a guest has
     bool idle();                                // nothing being made and nothing about to start
@@ -87,7 +90,7 @@ private:
     double expected(const Job& j, int n) const;
     double per12(const std::string& kind, int n) const;
     double per12(const std::string& kind, size_t views, int n) const;
-    void learn(const Job& j, double seconds);
+    void learn(const Job& j, double seconds, double chip);
     int running() const;
     int chip() const;                           // those of them that use the graphics chip
     static std::string kind(const Values& v);
