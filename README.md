@@ -30,7 +30,7 @@ networks run in a GGML engine (the llama.cpp family) on Metal, CUDA, Vulkan or R
 - **Three ways to make a model**, picked by one click: Everyday (TRELLIS.2), Look-alike (Pixal3D, closer to
   the picture) and Sharpest (Direct3D-V3, finer surface, slowest).
 - **Sharpness**: one gauge from smooth to sharp, before or after a model is made. After, it takes seconds under the model ("Sharpness and size"), and **Save as new** keeps the first one too; that is open to everyone, also where only the owner may change or delete models. **Duplicate** copies a model as it is.
-- **A bin on every model** in the list, top right, deletes it after one question; it moves to the `.trash` folder. What is still on the way has a stop sign and a bin in the same corner. Where "Anyone may delete and rename models" is off, the bin offers to switch it on, for everyone, and says so; with a settings password it leads to the Settings page first.
+- **A bin on every model** in the list, top right, deletes it after one question; it moves to the `.trash` folder. Pictures and statues in the list have the same bin; they are deleted for good, and the 3D models made from them stay. What is still on the way has a stop sign and a bin in the same corner. Where "Anyone may delete and rename models" is off, the bin offers to switch it on, for everyone, and says so; with a settings password it leads to the Settings page first.
 - **AI models page**: the same choice, and who draws the pictures. Sizes, downloads, files and licenses are
   under Advanced.
 - **Settings**: 82 parameters in panels, each with its own graphical control beside an explanation
