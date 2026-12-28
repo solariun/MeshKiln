@@ -11,6 +11,7 @@
 #include <sys/un.h>
 #include <thread>
 #include <unistd.h>
+#include "Draw.h"
 #include "Memory.h"
 #include "Stb.h"
 #include "Util.h"
@@ -100,6 +101,12 @@ int main() {
     readFile(d + "/p.png", pic);
 
     setenv("MESHKILN_FAKE_PNG", (d + "/p.png").c_str(), 1);
+    {   // what the stand-in draws for another side of a statue: not the front
+        std::vector<unsigned char> side(128 * 128 * 4, 255);
+        for (int y = 30; y < 110; ++y) for (int x = 70; x < 120; ++x) side[4 * (y * 128 + x)] = side[4 * (y * 128 + x) + 1] = side[4 * (y * 128 + x) + 2] = 90;
+        pictureWritePng((d + "/side.png").c_str(), 128, 128, side.data());
+        setenv("MESHKILN_FAKE_SIDE", (d + "/side.png").c_str(), 1);
+    }
 
     const std::vector<std::string> mistakes = schema().selfCheck();
     for (size_t i = 0; i < mistakes.size(); ++i) std::printf("  %s\n", mistakes[i].c_str());
@@ -370,6 +377,21 @@ int main() {
         const std::string st2 = idOf(ann.ask("POST", "/api/pictures/" + st + "/again", "{\"prompt\":\"without the hat\"}"));
         CHECK(st2 != st && item(st).get("used").asBool() && item(st2).get("name").asString() == "Rex" && item(st2).get("seed").asNumber() != item(st).get("seed").asNumber());
         CHECK(waitFor([&]() { return item(st2).get("state").asString() == "done"; }) && readFile(d + "/work/pictures/" + st2 + "/log.txt", log) && log.find("Change this: without the hat") != std::string::npos);
+        {   // asked for the back, the picture model may give the front once more: that is told apart from another side
+            auto figure = [](int head, int left, int grey) {   // a head on a body, on white; 128 x 128
+                std::vector<unsigned char> p(128 * 128 * 4, 255);
+                for (int y = 0; y < 128; ++y) for (int x = 0; x < 128; ++x) {
+                    const bool in = (y >= 20 && y < 50 && x >= head && x < head + 30) || (y >= 50 && y < 110 && x >= left && x < left + 50);
+                    if (in) { unsigned char* c = &p[4 * ((size_t)y * 128 + x)]; c[0] = (unsigned char)(grey + (x + y) % 5); c[1] = (unsigned char)grey; c[2] = (unsigned char)(grey / 2); }
+                }
+                return p;
+            };
+            const std::vector<unsigned char> front = figure(40, 30, 150), again = figure(40, 30, 156), other = figure(70, 50, 150), dark = figure(40, 30, 60);
+            CHECK(pictureWritePng((d + "/v-front.png").c_str(), 128, 128, front.data()) && pictureWritePng((d + "/v-again.png").c_str(), 128, 128, again.data()) &&
+                  pictureWritePng((d + "/v-other.png").c_str(), 128, 128, other.data()) && pictureWritePng((d + "/v-dark.png").c_str(), 128, 128, dark.data()));
+            CHECK(sameView(d + "/v-front.png", d + "/v-again.png") && sameView(d + "/v-front.png", d + "/v-front.png"));
+            CHECK(!sameView(d + "/v-front.png", d + "/v-other.png") && !sameView(d + "/v-front.png", d + "/v-dark.png") && !sameView(d + "/v-front.png", d + "/missing.png"));
+        }
         {   // a statue full of colors is the rubbish of a chip that hung: drawn once more, then given up
             std::vector<unsigned char> loud(64 * 64 * 4, 255);
             for (size_t i = 0; i < loud.size(); i += 4) loud[i] = loud[i + 1] = 0;
@@ -422,6 +444,13 @@ int main() {
                 CHECK(!two.empty() && waitFor([&]() { return item(two).get("state").asString() == "done"; }));
                 CHECK(item(two).get("turn").asString() == "back" && item(two).get("sides").asString() == "front,back" && exists(d + "/work/pictures/" + two + "/one-back.png") && !exists(d + "/work/pictures/" + two + "/one-left.png"));
                 CHECK(form(ann, "/api/pictures", {{"statue", "on"}, {"picture", pic}, {"turn", "up"}}).status == 422 && ann.ask("DELETE", "/api/pictures/" + two).status == 200);
+            }
+            {   // the front once more for a back: one more try in other words and from another seed, and after two the person is told
+                const std::string once = idOf(form(ann, "/api/pictures", {{"statue", "on"}, {"picture", pic}, {"turn", "back"}, {"prompt", "copy once"}})), ever = idOf(form(ann, "/api/pictures", {{"statue", "on"}, {"picture", pic}, {"turn", "back"}, {"prompt", "copy always"}}));
+                CHECK(waitFor([&]() { return item(once).get("state").asString() == "done" && item(ever).get("state").asString() == "failed"; }, 30000));
+                CHECK(readFile(d + "/work/pictures/" + once + "/log.txt", log) && log.find("Turn the sculpture around.") != std::string::npos && exists(d + "/work/pictures/" + once + "/one-back.png"));
+                CHECK(item(ever).get("error").asString().find("came out as the front again, twice") != std::string::npos && item(ever).get("error").asString().find("As is") != std::string::npos);
+                CHECK(ann.ask("DELETE", "/api/pictures/" + once).status == 200 && ann.ask("DELETE", "/api/pictures/" + ever).status == 200);
             }
             CHECK(made.get("views").asNumber() == 4 && made.get("params").get("image.turn").asString() == "all" && made.get("params").get("image.base").asString() == "on" && made.get("params").get("image.stages").asString() == "shape,tex");
             const std::string plain = idOf(form(ann, "/api/pictures", {{"statue", "on"}, {"picture", pic}, {"base", "on"}}));

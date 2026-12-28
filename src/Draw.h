@@ -112,4 +112,7 @@ private:
     std::string drawing_[kCopies];   // the model each hand draws with
 };
 
+// True where `side`, asked for as another side of the sculpture in `front`, shows the front once more.
+bool sameView(const std::string& front, const std::string& side);
+
 }  // namespace mk

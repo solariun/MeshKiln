@@ -91,12 +91,16 @@ gauge and number there follows it:
 
 The grid decides the time: 512 takes a few minutes, 1024 several times as long, and 1536 has not been run here yet.
 "Triangles (details)" is a gauge from 100,000 to 2,000,000; an STL of 2,000,000 is a file of 100 MB.
-A statue that was already made 3D keeps "Make it 3D again", and "Use for new 3D" puts it on the Create page as the
-picture for a new model, so that other sides, a base or other settings can be chosen first.
+A statue that was already made 3D keeps "Make it 3D again", which uses it as it is. "Use for new 3D" reuses only the picture: it
+goes to the Create page, the statue is put away, and you choose the settings for it anew, other sides and a base included.
 
-**Statue rendering**, under the picture, is one choice: **None** makes the 3D model straight from your picture, **As is** draws
+**Draw as a statue first**, under the picture, is one choice: **None** makes the 3D model straight from your picture, **As is** draws
 it as a statue first, **Back** also draws the back, **All sides** right, back and left. You see them all before the
 3D starts. They are made up, and each one takes as long as the front. With two people close together choose Back.
+A back is asked for as the sculpture seen from behind: left and right swapped, who stood in front now behind the
+others, no writing that faces the front. If the picture model gives the front once more instead, the server sees it,
+draws that side one more time, and if it is the front again it says so and hands over nothing wrong: choose As is then.
+A pile of figures that hide each other is hard to turn around: the made-up back is often wrong there, and As is does better.
 **Make a colored copy** is the switch right below it: a colored GLB beside the STL, and a painted statue instead of a grey one.
 **Stand on a base** puts a flat round base under the statue.
 "Skip the statue" uses the picture as it is, for example when it already shows a statue.

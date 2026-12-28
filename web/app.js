@@ -241,7 +241,7 @@
         all.forEach((o, i) => { buttons[i].setAttribute("aria-pressed", String(now() === o.id)); buttons[i].disabled = !!shut(o); });
         what.textContent = all.find(o => o.id === now()).help + (why ? " " + why : "");
       });
-      return h("section", { class: "cut", "aria-labelledby": "others-title" }, h("h3", { id: "others-title" }, "Statue rendering"), h("div", { class: "presets four", role: "group", "aria-labelledby": "others-title" }, buttons), what);
+      return h("section", { class: "cut", "aria-labelledby": "others-title" }, h("h3", { id: "others-title" }, "Draw as a statue first"), h("div", { class: "presets four", role: "group", "aria-labelledby": "others-title" }, buttons), what);
     };
     const gauge = field(params["print.sharp"]), tall = field(params["print.size"]), turn = others(), color = field(params["texture.enabled"]), base = field(params["image.base"]);   // color right under the statue: it also says whether the statue is grey or painted
     updates.push(() => { base.hidden = base.hidden || !statueFirst(); });
@@ -525,8 +525,9 @@
     let busy = false;
     const once = (b, f) => tell(async () => { if (busy) return; busy = b.disabled = true; try { await f(); } finally { busy = b.disabled = false; } });
     const good = h("button", { type: "button", class: "go" }, i.used ? "Make it 3D again" : "Looks good, make it 3D"), more = h("button", { type: "button" }, "Try again"), fresh = h("button", { type: "button" }, "Use for new 3D");
-    // Nothing starts: the statue becomes the picture on the Create page, where other settings can be chosen first.
-    fresh.onclick = once(fresh, async () => { const f = await artFile(i); if (images()) location.hash = "create"; await setPic("front", f); $("pics").scrollIntoView({ block: "center" }); toast("It is the picture for the next 3D model. Choose its settings, then make it."); });
+    // Nothing starts: the statue becomes the picture on the Create page, where its settings are chosen anew. The statue is
+    // put away, so that its own "Make it 3D again", which would use it as it is and draw no other side, is not the button at hand.
+    fresh.onclick = once(fresh, async () => { const f = await artFile(i); if (images()) location.hash = "create"; await setPic("front", f); chosen = ""; drawStand(); about(); marks(); $("pics").scrollIntoView({ block: "center" }); toast("Only the picture is reused. Choose its settings on the left, then press the button under them."); });
     good.onclick = once(good, async () => {
       const f = new FormData();
       f.append("statue", i.id); f.append("by", $("by").value); wishes(f, !!i.sides);

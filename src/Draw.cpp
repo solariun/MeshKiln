@@ -101,6 +101,42 @@ bool colorful(const std::string& file, bool painted) {
     pictureFree(p);
     return all;
 }
+// Asked for another side, the picture model at times gives the front once more (E73). Both pictures are looked at on 96 by 96
+// points: what differs from the corner's white is the sculpture. A front drawn again covers the same points (0.98 and 0.99 of
+// them, measured) in nearly the same colors (4 and 6 of 255 apart); a true other side covers at most 0.82 and is 40 to 80 apart.
+bool frontAgain(const std::string& front, const std::string& side) {
+    int w = 0, h = 0, a = 0, b = 0;
+    unsigned char* const p = pictureLoad(front.c_str(), w, h);
+    unsigned char* const q = pictureLoad(side.c_str(), a, b);
+    bool same = false;
+    if (p && q && w == a && h == b && w >= 96 && h >= 96) {
+        const int n = 96;
+        std::vector<double> c[2];
+        for (int k = 0; k < 2; ++k) {
+            const unsigned char* const from = k ? q : p;
+            c[k].assign((size_t)n * n * 3, 0);
+            for (int y = 0; y < n; ++y) for (int x = 0; x < n; ++x) {
+                const int x0 = x * w / n, x1 = (x + 1) * w / n, y0 = y * h / n, y1 = (y + 1) * h / n;
+                double sum[3] = {0, 0, 0};
+                for (int v = y0; v < y1; ++v) for (int u = x0; u < x1; ++u) for (int j = 0; j < 3; ++j) sum[j] += from[4 * ((size_t)v * w + u) + j];
+                for (int j = 0; j < 3; ++j) c[k][((size_t)y * n + x) * 3 + j] = sum[j] / ((double)(x1 - x0) * (y1 - y0));
+            }
+        }
+        long both = 0, either = 0;
+        double apart = 0;
+        for (int i = 0; i < n * n; ++i) {
+            bool on[2];
+            double d = 0;
+            for (int k = 0; k < 2; ++k) { double far = 0; for (int j = 0; j < 3; ++j) far = std::max(far, std::fabs(c[k][(size_t)i * 3 + j] - c[k][j])); on[k] = far > 24; }
+            for (int j = 0; j < 3; ++j) d += std::fabs(c[0][(size_t)i * 3 + j] - c[1][(size_t)i * 3 + j]) / 3;
+            both += on[0] && on[1]; either += on[0] || on[1];
+            if (on[0] || on[1]) apart += d;
+        }
+        same = either > 0 && (double)both / either > 0.9 && apart / either < 20;
+    }
+    pictureFree(p); pictureFree(q);
+    return same;
+}
 // Pictures of one size in equal cells, read like a page.
 bool join(const std::vector<std::string>& files, int cols, const std::string& out) {
     int w = 0, h = 0;
@@ -146,6 +182,8 @@ bool goodSides(const std::string& list, int cols) {
     return true;
 }
 }  // namespace
+
+bool sameView(const std::string& front, const std::string& side) { return frontAgain(front, side); }
 
 Draw::Draw(Settings& s, Queue& q) : settings_(s), queue_(q), work_(s.get("folders.work") + "/pictures"), room_(kCopies), step_(0), progress_(0), since_(0), ended_(0), stopping_(false) {
     for (int k = 0; k < kCopies; ++k) busy_[k] = false;
@@ -447,7 +485,12 @@ std::string Draw::turnWords(const std::string& side, const std::string& more, bo
     const std::string same = "Nothing is added to the sculpture and nothing is left out: it ends where it ends in the picture, so a bust that stops at the chest stays a bust, with no body, legs or feet under it, "
         "and it is as large in the new picture as in this one. There are exactly as many figures as the picture shows, each of them once. ";
     if (side == "back") all += "behind, as if the camera had walked half way around it. " + same + "Every person, animal and thing is seen from behind with its own head, hair and clothes, "
-        "and who stood on the left now stands on the right. No face is seen. ";
+        "and who stood on the left now stands on the right. No face is seen. "
+        // From behind the order in depth turns around too, and a name plate at the front is not seen. With these two sentences a scene
+        // that had come back as its own front twice came back turned, and a group of five lost its mirrored logo; a third one, that the
+        // outline is the picture's mirrored, gave the group a face and the whole logo back, so it is not here (E73).
+        "Who stood nearest the camera is now farthest away, and is hidden wholly or in part by those who stood behind, who are now nearest and seen whole. "
+        "Writing, signs and name plates that face the front are not seen from behind. ";
     else all += "its side, as if the camera had walked a quarter of the way around it to the " + near + ". What looked at the camera before now looks towards the " + far + " edge of the picture and is seen in profile. " + same +
         "Every person, animal and thing is seen from the side with its own head, hair and clothes: who stood on the " + near + " is now nearest and covers part of who stood on the " + far + ", who shows behind. ";
     return all + "The same pose, sizes, hair, clothes and things held. Everybody has two arms, and they stay where the picture shows them: a hand that is seen in front stays in front, "
@@ -746,13 +789,14 @@ void Draw::paint(Item i, int copy) {
     std::remove((dir + "/out.png").c_str());
     // A statue full of colors means that the chip hung: once more then, with the program started anew.
     // `at` and `share`: where this picture is in the whole task, from 0 to 1.
+    long long seed = i.seed;
     const std::function<std::string(const std::string&, const std::string&, const std::string&, double, double)> draw = [&](const std::string& words, const std::string& out, const std::string& what, double at, double share) {
         for (int go = 0; ; ++go) {
             // With the model in memory nothing is loaded. Words are read in no time; a picture takes 11 s, and the
             // program tells of no step until the first is done, so that one is under the same words (E58).
             const bool there = keeps(i.model) && keepers_[copy].up(serverCommand(i.model, copy));
             const std::string before = !there ? "Loading the model" : from.empty() ? what : from.size() > 1 ? "Reading your pictures" : "Reading your picture";
-            const std::string bad = make(i.model, words, w, h, 0, i.seed, from, out, dir + "/log.txt", gone, [&](int step, double part) {
+            const std::string bad = make(i.model, words, w, h, 0, seed, from, out, dir + "/log.txt", gone, [&](int step, double part) {
                 show(step < 4 ? at > 0 ? what : before : part >= 1 && at + share > 0.99 ? "Finishing" : what, at + share * (step == 2 ? 0.1 * part : step == 3 ? 0.1 + 0.05 * part : 0.15 + 0.8 * part), false);
             }, copy);
             if (!i.statue || !bad.empty() || !colorful(out, i.color)) return bad;
@@ -768,7 +812,18 @@ void Draw::paint(Item i, int copy) {
         for (size_t k = 0; k < v.size() && fault.empty(); ++k) {
             const std::string f = dir + "/one-" + v[k] + ".png";
             std::remove(f.c_str());
-            fault = draw(k ? turnWords(v[k], i.prompt, i.base, i.color) : statueWords(i.prompt, "", 0, i.base, i.color), f, v[k] == "front" ? "Drawing the front" : v[k] == "back" ? "Drawing the back" : "Drawing the " + v[k] + " side", (double)k / v.size(), 1.0 / v.size());
+            const std::string what = v[k] == "front" ? "Drawing the front" : v[k] == "back" ? "Drawing the back" : "Drawing the " + v[k] + " side";
+            fault = draw(k ? turnWords(v[k], i.prompt, i.base, i.color) : statueWords(i.prompt, "", 0, i.base, i.color), f, what, (double)k / v.size(), 1.0 / v.size());
+            // The front once more is no other side: one more try, told so and from another seed, and then the person is told.
+            if (k && fault.empty() && frontAgain(all[0], f)) {
+                std::remove(f.c_str());
+                seed = 1 + (i.seed + 7919) % 2147483646LL;
+                fault = draw("Turn the sculpture around. The new picture must not look like the picture given: it shows the side that the picture given hides. " + turnWords(v[k], i.prompt, i.base, i.color),
+                             f, what + " again", (double)k / v.size(), 1.0 / v.size());
+                seed = i.seed;
+                if (fault.empty() && frontAgain(all[0], f))
+                    fault = "The " + std::string(v[k] == "back" ? "back" : v[k] + " side") + " came out as the front again, twice. This picture is hard to turn around: choose \"As is\", and the 3D step makes up the other sides.";
+            }
             if (fault.empty() && fileSize(f) <= 0) fault = "The program that draws made no picture.";
             all.push_back(f);
             from.assign(1, all[0]);
