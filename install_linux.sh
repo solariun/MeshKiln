@@ -16,7 +16,7 @@ Usage: ./install_linux.sh [options]
 
   --use q4|q8|f16      weights to turn on (default: f16, the most exact)
   --only q4|q8|f16     download only this type, and turn it on; q16 also means f16
-  --no-extras          leave out the other AI models, Direct3D-V3 and Pixal3D (23 GB)
+  --no-extras          leave out the other AI models, Direct3D-V3 and Pixal3D (34 GB)
   --no-pictures        leave out drawing pictures from words: its program, and the models
                        Qwen-Image 2.1 Turbo (the default) and full, FLUX.2 klein and FLUX.3 klein (42 GB)
   --full-pictures      also get Qwen-Image and its Turbo at full precision (37 GB more), and turn that on:
@@ -39,7 +39,10 @@ Usage: ./install_linux.sh [options]
   --no-service         build and set up only; start it yourself with: make run
   --no-packages        do not install system packages
   --dir FOLDER         where to clone to, when this script stands alone (/opt/meshkiln)
-  --uninstall          stop and remove the service; files and models stay
+  --uninstall          stop and remove the services, the firewall's opening and the GPU memory
+                       setting; the program, your settings, the AI models and finished models stay
+  --uninstall-all      that, and delete the downloaded AI models too (models-q4, -q8, -f16, -extra
+                       and -image); your settings, finished models and pictures stay. Asks first
   -y, --yes            do not ask
 EOF
 }
@@ -52,7 +55,7 @@ have() { command -v "$1" >/dev/null 2>&1; }
 
 REPO=https://github.com/solariun/MeshKiln
 UNIT=${MESHKILN_UNIT_DIR:-/etc/systemd/system}/meshkiln.service
-USE=""; KINDS="q4 q8 f16"; EXTRAS="direct3d pixal3d"; PAINT="qwen-image qwen-turbo flux2-klein flux3-klein"; PAINTER=1; FULL=""; BACKEND=""; PORT=""; HOST=0.0.0.0; HOST_GIVEN=0; SERVICE=1; PACKAGES=1; DIR=""; YES=0; UNINSTALL=0
+USE=""; KINDS="q4 q8 f16"; EXTRAS="direct3d pixal3d pixal3d-views"; PAINT="qwen-image qwen-turbo flux2-klein flux3-klein"; PAINTER=1; FULL=""; BACKEND=""; PORT=""; HOST=0.0.0.0; HOST_GIVEN=0; SERVICE=1; PACKAGES=1; DIR=""; YES=0; UNINSTALL=0
 UPDATE=0; FORCE=0; TOGETHER=""; NAME=mesh; GPU_GB=""; POWER=1; ARGS=("$@")
 UNITS=$(dirname "$UNIT"); LIB=${MESHKILN_LIB_DIR:-/usr/local/lib/meshkiln}; MODCONF=${MESHKILN_MODPROBE_DIR:-/etc/modprobe.d}/meshkiln-gpu.conf
 SYS=${MESHKILN_SYS:-/sys}; CPUINFO=${MESHKILN_CPUINFO:-/proc/cpuinfo}; MEMINFO=${MESHKILN_MEMINFO:-/proc/meminfo}; CMDLINE=${MESHKILN_CMDLINE:-/proc/cmdline}
@@ -85,6 +88,7 @@ while [ $# -gt 0 ]; do
     --no-packages)   PACKAGES=0 ;;
     --dir)           value "$@"; DIR=$2; shift ;;
     --uninstall)     UNINSTALL=1 ;;
+    --uninstall-all) UNINSTALL=2 ;;
     -y|--yes)        YES=1 ;;
     -h|--help)       usage; exit 0 ;;
     *)               usage >&2; die "unknown option $1" ;;
@@ -115,16 +119,51 @@ boot_image() {
   else warn "could not renew the start-up image; the GPU memory setting may not take effect"; fi
 }
 
-if [ "$UNINSTALL" = 1 ]; then
-  [ -e "$UNIT" ] || die "the service is not installed"
-  $SUDO systemctl disable --now meshkiln
-  for u in meshkiln-name.service meshkiln-power.timer; do
-    if [ -e "$UNITS/$u" ]; then $SUDO systemctl disable --now "$u"; fi
-  done
-  $SUDO rm -f "$UNIT" "$UNITS/meshkiln-name.service" "$UNITS/meshkiln-power.service" "$UNITS/meshkiln-power.timer" "$LIB/power.sh" "$LIB/ryzenadj"
-  if [ -e "$MODCONF" ]; then $SUDO rm -f "$MODCONF"; boot_image; echo "The GPU memory setting goes back at the next restart."; fi
-  $SUDO systemctl daemon-reload
-  echo "The service is gone. The program, settings, weights and finished models are where they were."
+if [ "$UNINSTALL" != 0 ]; then
+  # Where it is installed: the service says so, else this copy, else --dir.
+  AT=$({ sed -n 's/^WorkingDirectory=//p' "$UNIT" 2>/dev/null || true; } | head -n 1)
+  HERE=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)
+  if [ -z "$AT" ]; then if [ -f "$HERE/src/Params.cpp" ]; then AT=$HERE; else AT=${DIR:-/opt/meshkiln}; fi; fi
+  GONE=""
+  if [ "$UNINSTALL" = 2 ]; then
+    [ -f "$AT/src/Params.cpp" ] || die "there is no MeshKiln in $AT; name its folder with --dir"
+    for m in models-q4 models-q8 models-f16 models-extra models-image; do [ ! -d "$AT/$m" ] || GONE="$GONE $m"; done
+    if [ -n "$GONE" ] && [ "$YES" != 1 ]; then
+      echo "This removes the service and deletes the downloaded AI models in $AT:"
+      note "$GONE, $(cd "$AT" && du -shc $GONE 2>/dev/null | tail -n 1 | cut -f1) in all"
+      echo "Your settings, finished models and pictures stay. The AI models are a long download to get again."
+      [ -t 0 ] || die "nobody is here to answer; add --yes"
+      printf '\nDelete them? [y/N] '
+      read -r answer
+      case "$answer" in [yY]*) ;; *) echo "Nothing was changed."; exit 0 ;; esac
+    fi
+  fi
+  if [ -e "$UNIT" ] || [ -e "$MODCONF" ] || [ -d "$LIB" ]; then
+    if [ -e "$UNIT" ]; then $SUDO systemctl disable --now meshkiln; fi
+    for u in meshkiln-name.service meshkiln-power.timer; do
+      if [ -e "$UNITS/$u" ]; then $SUDO systemctl disable --now "$u"; fi
+    done
+    $SUDO rm -f "$UNIT" "$UNITS/meshkiln-name.service" "$UNITS/meshkiln-power.service" "$UNITS/meshkiln-power.timer" "$LIB/power.sh" "$LIB/ryzenadj"
+    if [ -d "$LIB" ]; then $SUDO rmdir "$LIB" 2>/dev/null || true; fi
+    # What the firewall was told to let in carries our name; the highest number first, as the others move up.
+    if have ufw; then
+      for r in $($SUDO ufw status numbered 2>/dev/null | sed -n 's/^\[ *\([0-9]*\)\].*# MeshKiln.*/\1/p' | sort -rn); do $SUDO ufw --force delete "$r" > /dev/null; done
+    fi
+    if [ -e "$MODCONF" ]; then $SUDO rm -f "$MODCONF"; boot_image; echo "The GPU memory setting goes back at the next restart."; fi
+    $SUDO systemctl daemon-reload
+    echo "The service is gone."
+  else
+    echo "The service was not installed."
+  fi
+  if [ -n "$GONE" ]; then
+    for m in $GONE; do rm -rf "${AT:?}/$m" || die "$AT/$m could not be deleted; it belongs to another user"; done
+    echo "The AI models are deleted:$GONE. ./install_linux.sh downloads them again."
+    echo "The program, your settings, finished models and pictures are where they were."
+  elif [ "$UNINSTALL" = 2 ]; then
+    echo "There were no AI models to delete. The program, your settings, finished models and pictures are where they were."
+  else
+    echo "The program, settings, weights and finished models are where they were."
+  fi
   exit 0
 fi
 
@@ -261,7 +300,7 @@ echo "MeshKiln for Linux"
 note "folder    $DIR$([ "$CLONE" = 0 ] || echo ", cloned from $REPO")"
 note "graphics  $BACKEND"
 note "weights   ${KINDS:-none}$([ -z "$KINDS" ] || echo " (q4 6.5 GB, q8 10 GB, f16 16.5 GB; all together 31 GB; only what is missing)")"
-[ -z "$EXTRAS" ] || note "models    also Direct3D-V3 (11.5 GB) and Pixal3D (11 GB), for Detail 512, 1024 and 1536"
+[ -z "$EXTRAS" ] || note "models    also Direct3D-V3 (11.5 GB) and Pixal3D (11 GB, and 11 GB more to build from several pictures), for Detail 512, 1024 and 1536"
 [ -z "$PAINT" ] || note "pictures  drawn from words by Qwen-Image 2.1 (14.5 GB) and its Turbo (7.5 GB), FLUX.2 klein (9 GB) and FLUX.3 klein (10.5 GB);"
 [ -z "$PAINT" ] || note "          Qwen-Image and FLUX.3 are not for commercial use; read their licences, or use --no-pictures"
 [ "$FULL" = 0 ] || note "          Qwen-Image and its Turbo also at full precision (37 GB more), as asked"
@@ -347,7 +386,8 @@ for k in $KINDS; do
 done
 if [ -n "$EXTRAS" ]; then
   HAS=$({ find models-extra -name '*.gguf' -size +0 2>/dev/null || true; } | wc -l)
-  [ "$HAS" -ge 10 ] || NEED=$((NEED + (23 * (10 - HAS) + 9) / 10))
+  # 14 files, 34 GB; those for several pictures are downloaded twice as large, one at a time, and written smaller
+  [ "$HAS" -ge 14 ] || NEED=$((NEED + (34 * (14 - HAS) + 13) / 14 + 6))
 fi
 if [ -n "$PAINT" ]; then   # 10 files, 42 GB
   HAS=$({ find models-image -type f ! -name '*.part' -size +0 2>/dev/null || true; } | wc -l)

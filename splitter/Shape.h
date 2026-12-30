@@ -108,11 +108,28 @@ inline std::vector<int> shapes(const Surface& s, const Neighbours& n, const Pain
         for (size_t k = 0; k < K; ++k) both += std::min(shows[a * K + k] / x, shows[b * K + k] / y);
         return both;
     };
+    // A small part that holds a good share of a colour is a thing the painter named, a spear or a horn, and no crumb.
+    std::vector<double> used(K, 0.0);
+    if (painted) for (int i = 0; i < P; ++i) for (size_t k = 0; k < K; ++k) used[k] += shows[i * K + k];
+    const auto named = [&](int a) {   // the colour's number plus one, or 0
+        if (!painted) return 0;
+        double x = 0; size_t m = 0;
+        for (size_t k = 0; k < K; ++k) { x += shows[a * K + k]; if (shows[a * K + k] > shows[a * K + m]) m = k; }
+        return x > 0.2 * area[a] && shows[a * K + m] > 0.6 * x && shows[a * K + m] > 0.15 * used[m] ? (int)m + 1 : 0;
+    };
     const double crumb = painted ? 0.012 : 0.008;
     // Rounds: 0 both sides of thin things, 1 one colour, 2 the rest. In each the cheapest pair first.
+    // Where there are too many parts, those the painter did not part go together before a thing he named does.
     for (int round = painted ? 0 : 2; round < 3; ++round) for (;;) {
+        int plain = -1, plainTo = -1;
+        double plainBest = 1e30;
+        bool bestOwn = false;
         int a = -1, b = -1, big = 0;
-        for (int i = 0; i < P; ++i) big += area[i] > crumb * whole;
+        std::vector<uint8_t> counted(K + 1, 0);   // small named things of one colour count as one: three spears are "the spears"
+        for (int i = 0; i < P; ++i) {
+            if (area[i] > crumb * whole) ++big;
+            else if (round == 2 && area[i] > 0) { const int c = named(i); if (c && !counted[c]) { counted[c] = 1; ++big; } }
+        }
         double best = 1e30;
         for (int i = 0; i < P; ++i) for (const auto& e : side[i]) if (e.first > i) {
             const Side& x = e.second;
@@ -134,12 +151,16 @@ inline std::vector<int> shapes(const Surface& s, const Neighbours& n, const Pain
                 around = around > 0 ? x.len / around : 1;
                 const double unlike = painted ? 0.3 + 0.2 * d + 0.2 * std::min(2.0, c) + says : 0.25 + d + 0.6 * std::min(2.0, c);
                 cost = unlike * std::pow(small, painted ? 1 : 0.35) / (0.05 + neck * (painted ? 0.5 + 0.5 * around : 1)) * (back > 0.5 ? 0.1 : 1);
-                if (big <= most && small > crumb && !band) continue;
-                if (small < crumb || band) cost *= 0.02;   // crumbs first: they must not count as parts
+                const bool own = small <= crumb && named(area[i] < area[e.first] ? i : e.first);
+                if (big <= most && (small > crumb || own) && !band) continue;
+                if ((small < crumb && !own) || band) cost *= 0.02;   // crumbs first: they must not count as parts
+                else if (says <= 0.5 && cost < plainBest) { plainBest = cost; plain = i; plainTo = e.first; }
+                if (cost < best) bestOwn = own;
             }
             if (cost < best) { best = cost; a = i; b = e.first; }
         }
         if (a < 0) break;
+        if (round == 2 && bestOwn && plain >= 0) { a = plain; b = plainTo; }
         join(a, b);
         if (painted) for (size_t k = 0; k < K; ++k) { shows[a * K + k] += shows[b * K + k]; shows[b * K + k] = 0; }
     }

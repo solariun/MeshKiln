@@ -101,6 +101,8 @@ Response Web::info(const Request& r) const {
         blocked.set(others[m], f);
     }
     j.set("model_faults", blocked);
+    // Look-alike from several pictures: the engine can, and the files for Detail 512 are here.
+    j.set("look_sides", lookSides(v) && modelFault(text(v, "engine.models"), "pixal3d", "512", false, 2, true).empty());
     j.set("splitter", access(text(v, "parts.program").c_str(), X_OK) == 0);
     j.set("neural_background", exists(dir + "birefnet.gguf"));
     j.set("password", !text(v, "access.password").empty()).set("admin", admin(r)).set("anyone_deletes", on(v, "access.anyone_deletes"));
@@ -131,8 +133,19 @@ Response Web::jobs(const Request& r) {
             // to the last finger, and a pose taken from all of them gets limbs twice.
             const std::vector<Picture> all = draw_.views(statue, owner, err);
             if (!err.empty()) return Response::error(500, err);
-            for (size_t i = 0; i < parts.size(); ++i) if (parts[i].name == "shape.model") model = parts[i].data;
-            if (all.size() > 1 && (model.empty() ? settings_.get("shape.model") : model) == "trellis") { pics = all; v["image.stages"] = "shape,tex"; }
+            // Look-alike takes them all as they are, where its files for several pictures are here; else the front alone.
+            std::string ask[3] = {"shape.model", "shape.resolution", "texture.enabled"};
+            for (int k = 0; k < 3; ++k) {
+                const std::string key = ask[k];
+                ask[k] = settings_.get(key);
+                for (size_t i = 0; i < parts.size(); ++i) if (parts[i].name == key) ask[k] = parts[i].data;
+            }
+            model = ask[0];
+            std::string turned;
+            bool based = false, painted = false;
+            draw_.how(statue, turned, based, painted);
+            if (all.size() > 1 && model == "trellis") { pics = all; v["image.stages"] = "shape,tex"; }
+            else if (all.size() > 1 && model == "pixal3d" && modelFault(settings_.get("engine.models"), model, ask[1], painted && ask[2] == "on", all.size(), lookSides(settings_.all())).empty()) pics = all;
             else if (all.size() > 1) pics.assign(1, all[0]);
         }
         const size_t limit = (size_t)settings_.integer("server.upload_mb") << 20;
@@ -189,7 +202,7 @@ Response Web::jobs(const Request& r) {
         const char* const about[] = {"shape.model", "shape.resolution", "texture.enabled"};
         std::string will[3];   // what this request asks for, or the server's default
         for (int i = 0; i < 3; ++i) will[i] = v.count(about[i]) ? v[about[i]] : settings_.get(about[i]);
-        const std::string wrong = modelFault(settings_.get("engine.models"), will[0], will[1], will[2] == "on", pics.size());
+        const std::string wrong = modelFault(settings_.get("engine.models"), will[0], will[1], will[2] == "on", pics.size(), lookSides(settings_.all()));
         if (!wrong.empty()) return Response::error(wrong.find(".gguf") != std::string::npos ? 503 : 422, wrong);
         if (!sent.ext.empty()) { sent.side = "original"; pics.push_back(sent); }
         id = queue_.add(name.empty() ? "Model" : name, cleanText(by, 40), owner, v, pics, err);

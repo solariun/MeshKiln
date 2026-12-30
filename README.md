@@ -29,6 +29,8 @@ networks run in a GGML engine (the llama.cpp family) on Metal, CUDA, Vulkan or R
 - **Queue**: anyone on the network can send requests, follow the line and see when theirs is due.
 - **Three ways to make a model**, picked by one click: Everyday (TRELLIS.2), Look-alike (Pixal3D, closer to
   the picture) and Sharpest (Direct3D-V3, finer surface, slowest).
+- **Look-alike builds from several pictures too**: front and back, or all four sides, drawn by "Back" and "All sides" or given under "More sides". It follows the drawn sides more closely than Everyday and was faster in every comparison here. It uses Pixal3D's own networks for several pictures, which the installer downloads from their makers and writes as the engine reads them (11 GB more); without them, or with an engine built without `engine/views.patch`, Look-alike takes the front picture as before.
+- **Look-alike stands straight**: it builds a model through the camera that took the picture, and is now told that camera's lens ("Lens of the picture" under Advanced, 20°, right for the statues drawn here; a phone photo from close by is 50 to 70). Before, every picture counted as a close-up, and models leaned back with a slanted underside. A model that still leans is turned until what it stands on lies level; "Stand upright" under Advanced switches that off, and an added STL is left as it came.
 - **Sharpness**: one gauge from smooth to sharp, before or after a model is made. After, it takes seconds under the model ("Sharpness and size"), and **Save as new** keeps the first one too; that is open to everyone, also where only the owner may change or delete models. **Duplicate** copies a model as it is.
 - **A bin on every model** in the list, top right, deletes it after one question; it moves to the `.trash` folder. Pictures and statues in the list have the same bin; they are deleted for good, and the 3D models made from them stay. What is still on the way has a stop sign and a bin in the same corner. Where "Anyone may delete and rename models" is off, the bin offers to switch it on, for everyone, and says so; with a settings password it leads to the Settings page first.
 - **AI models page**: the same choice, and who draws the pictures. Sizes, downloads, files and licenses are
@@ -56,17 +58,18 @@ Open http://localhost:8080/. The first command takes a while: it builds the engi
 
 ## Install on Linux
 
-On Ubuntu 24.04 or Debian 12 and later, Fedora, Arch or openSUSE, with about 110 GB of free disk (65 with `--no-pictures`, 40 with `--no-extras` too; 37 more with `--full-pictures`, for the picture models at full precision):
+On Ubuntu 24.04 or Debian 12 and later, Fedora, Arch or openSUSE, with about 125 GB of free disk (80 with `--no-pictures`, 40 with `--no-extras` too; 37 more with `--full-pictures`, for the picture models at full precision):
 
 ```bash
 git clone --recursive https://github.com/solariun/MeshKiln && cd MeshKiln && ./install_linux.sh
 ```
 
-It installs what is needed, builds for your graphics card, downloads the q4, q8 and f16 weights, the two other AI models and the four that draw pictures, turns
+It installs what is needed, builds for your graphics card, downloads the q4, q8 and f16 weights, the two other AI models (one of them also for several pictures) and the four that draw pictures, turns
 on **f16**, the most exact, tunes the machine for speed, and starts a service that everyone on your network can open
 at **http://mesh.local:8080** (`--port 80` makes it just http://mesh.local/). Later, `./install_linux.sh --update` gets the newest code and weights,
 and `--force` goes back to the default settings. Switch types under Advanced on the AI models page, or with `--use q4`. Running it
-again downloads any weight file that is missing. Options, uninstalling and trouble:
+again downloads any weight file that is missing. `--uninstall` removes the service and leaves every file; `--uninstall-all` also deletes the
+downloaded AI models, after asking, and keeps your settings, finished models and pictures. Options and trouble:
 [deploy/README.md](deploy/README.md).
 
 ## Good pictures
@@ -119,6 +122,8 @@ is done, the picture model marks its parts from four sides, as a model kit would
 or tail, what is held, stand), and the cuts follow, which takes about 5 minutes more on a built-in AMD chip; turn "Find
 the parts by colour" off, under Joints, to go by shape alone in seconds. "Download pieces" gives a ZIP: the pieces,
 numbered in the order they go together, the pins, one more of each size than needed, and a list of what goes where.
+What the map shows in a colour of its own is a piece of its own however thin: a spear, a horn, a staff. With "Few" the
+smallest of them go back into what they touch; "Normal" and "Many" keep more of them apart.
 
 Each pin has two prongs with a bulge at both ends: they close on the way in and open in a chamber inside the hole, which
 holds the piece. A piece too thin for a hole, such as a shield,

@@ -60,9 +60,22 @@ refuses a request whose files are missing or that asks for what the model cannot
 - **Direct3D-V3** makes the TRELLIS.2 shape at 512, then works out the surface anew at 512, 1024 and
   1536 in turn. Without color it writes `raw.glb`, not `raw.ply`. Above 20,000 blocks of surface the
   engine shrinks the object in its grid, which costs detail.
-- **Pixal3D** is TRELLIS.2 trained further, with its own three networks. No colors at 512.
+- **Pixal3D** is TRELLIS.2 trained further, with its own three networks. No colors at 512. It builds the
+  shape through the camera of the picture, so it is told the lens (`shape.fov`, `--fov`).
 
-Both see the front picture only. The solid remesh after them is the same.
+Direct3D-V3 sees the front picture only. Pixal3D takes several where `lookSides` (`src/Weights.cpp`) finds the
+folder `meshkiln-views` beside the engine, which `engine/finish.cmake` leaves when `engine/views.patch` was applied,
+and where the four `pixal3d_mv_*` files are in the weights folder (the extra `pixal3d-views`). The patch lets
+`--model pixal3d` take `--view`: every view projects the grid through its own camera, the front one turned around
+the upright axis, and the projected features and the overall description are averaged, as Pixal3D's own
+multi-view pipeline does; the networks trained for that are read instead of the single-picture ones. One
+description for all views, so a step costs what it costs with one picture. Everyday's blending settings
+(`image.blend`, `image.yaw`, `image.turns`, `image.stages`) do not apply.
+
+Those networks are published as safetensors only. `src/Convert.cpp` (`meshkiln --weights`) writes one as the
+engine's GGUF: names kept, tables of two sides and more at 16 bits, rows at 32, the makers' JSON inside. Its
+output is the same to the byte as that of the engine's own Python converter. `tools/get-models.sh pixal3d-views`
+downloads, converts and deletes. The solid remesh after all of them is the same.
 
 ## Pictures from words
 
@@ -146,7 +159,8 @@ STL, after the model is in the library, so a failure never costs the model.
    divided. The colours are read back onto the triangles (`Labels.h`).
 2. `Shape.h` starts from 1500 patches. First the two sides of anything thin become one, then what has one colour,
    whatever its shape; then the least separate parts join until few enough are left. Without paint, thickness
-   and creases decide.
+   and creases decide. A small part that holds a good share of one colour is a thing the painter named (a spear,
+   a horn) and no crumb; it is joined only when there are too many parts, and after borders nobody painted.
 3. `Plan.h` fills a grid with the parts. A thin part lying on a body owns only its own thickness of the inside, two
    areas of one colour that meet inside become one part, and thin films of one piece on another go (`fins`). Then it
    finds an order in which each slides out in a straight line. A part that is caught gives cells to its neighbours;
@@ -207,6 +221,10 @@ in seconds:
 | in all | 154 | 198 |
 
 ## Speed
+
+`engine/views.patch` is a second patch of the same kind, on four files, one of them a header (its copy's folder
+goes in front of the engine's `include`) and two of them sources of `trellis-cli` itself. Each patch is applied
+alone: one that no longer fits is left out with a warning, and the other stays.
 
 `engine/speed.patch` changes copies of nine engine files at build time (spec.md, D16). To change it:
 edit the copies in `build/engine/meshkiln-speed/`, and write the difference from the originals with paths

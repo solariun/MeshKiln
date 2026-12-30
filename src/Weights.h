@@ -14,7 +14,11 @@ Json weights(const Values& settings);
 Json online(const Values& settings, bool works);
 // The other AI models (shape.model) that a request may name. Empty if its files are here, else
 // a sentence saying what is missing or cannot be combined.
-std::string modelFault(const std::string& folder, const std::string& model, const std::string& detail, bool color, size_t pictures);
+// `sides`: Look-alike may take several pictures (lookSides); the files for that are then asked for too.
+std::string modelFault(const std::string& folder, const std::string& model, const std::string& detail, bool color, size_t pictures, bool sides = false);
+// Whether the engine in use takes several pictures for Look-alike: it was built with engine/views.patch, which
+// leaves the folder meshkiln-views beside it.
+bool lookSides(const Values& settings);
 // Where a type (q4, q8, f16) is on this server, ready to use; empty if it is not.
 std::string weightsFolder(const Values& settings, const std::string& type);
 

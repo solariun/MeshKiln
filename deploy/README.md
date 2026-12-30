@@ -20,13 +20,14 @@ version and any weights that changed.
 | `--memory`, `--memory 27`, `--memory auto` | only the chip's memory, nothing else: show it, try another number, go back |
 | `--no-power` | leave the processor's speed and power settings alone |
 | `--only q4` | download one type only, and no other AI models |
-| `--no-extras` | leave out Direct3D-V3 and Pixal3D, 23 GB |
+| `--no-extras` | leave out Direct3D-V3 and Pixal3D, 34 GB |
 | `--no-pictures` | leave out drawing pictures from words: its program and four models, 42 GB |
 | `--full-pictures`, `--standard-pictures` | Qwen-Image and its Turbo at full precision too, 37 GB more, and turned on: cleaner faces, about 18 GB in memory instead of 12. By itself where the graphics chip has 48 GB or more; the second leaves it out there |
 | `--backend cuda`, `vulkan`, `cpu` | instead of what was found |
 | `--port 80`, `--this-computer` | another port; not open to the network. With 80 the address is just http://mesh.local/ |
 | `--no-service`, `--no-weights`, `--no-packages` | leave that part out |
-| `--uninstall` | removes the services and the GPU setting; files and models stay |
+| `--uninstall` | removes the services, what the firewall was told to let in and the GPU setting; the program, your settings, the AI models and finished models stay. Run twice, it finds nothing to do |
+| `--uninstall-all` | that, and deletes the downloaded AI models: `models-q4`, `models-q8`, `models-f16`, `models-extra` and `models-image`. It names them with their size and asks first (`--yes` does not ask). Your settings, finished models, pictures and the built program stay; running the installer again downloads the models again |
 
 ## What it does
 
@@ -37,8 +38,10 @@ version and any weights that changed.
 3. Downloads q4, q8 and f16 to `models-q4`, `models-q8` and `models-f16`, checked against their
    checksums. Files that are the same in all are stored once: 31 GB in all. Every run downloads what
    is missing; `--update` also replaces what was published anew.
-   Direct3D-V3 (Detail 512, 1024 and 1536) and Pixal3D go to `models-extra`, 23 GB more, and are
-   linked into each type's folder. The four picture models go to `models-image`, 42 GB, and their
+   Direct3D-V3 (Detail 512, 1024 and 1536) and Pixal3D go to `models-extra`, 34 GB more, and are
+   linked into each type's folder. Of that, 11 GB let Pixal3D build from several pictures: its makers publish
+   those four networks as safetensors only, so each is downloaded (5.5 GB), written as the engine reads it by
+   `bin/meshkiln --weights`, and deleted; `NAME.gguf.from` keeps its checksum for `--update`. The four picture models go to `models-image`, 42 GB, and their
    program is built like the engine. Where the graphics chip has 48 GB or more, Qwen-Image and its Turbo
    are also stored at full precision, 37 GB more.
 4. Sets `[engine] models = models-f16` unless you chose a type before, and on a new installation

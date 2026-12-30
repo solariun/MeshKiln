@@ -41,7 +41,7 @@ public:
 private:
     // The shape of a model with its print settings changed: v is every value, m the placed shape.
     bool shape(const std::string& id, const Json& j, const Values& changes, Values& v, Mesh& m, std::string& err);
-    void picture(const std::string& id, const Mesh& m, const Values& v);
+    Json picture(const std::string& id, const Mesh& m, const Values& v);
     std::string meta(const std::string& id, const std::string& ext) const { return dir() + "/.meshkiln/" + id + ext; }
     bool has(const std::string& id) const;
     std::string freeName(const std::string& title) const;

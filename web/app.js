@@ -84,10 +84,10 @@
     if (file) { const f = await toPng(file); pics[side] = { file: f, url: URL.createObjectURL(f) }; if (side === "front" && !$("name").value) $("name").value = f.name.replace(/\.png$/, "").replace(/[_-]+/g, " ").slice(0, 60); if (side === "front") await lookFor(pics.front); }
     drawPics();
   });
-  // One picture with several views of the same thing: they are found here, shown, and all used. Only Everyday can use them.
+  // One picture with several views of the same thing: they are found here, shown, and all used. Sharpest cannot use them.
   async function lookFor(p) {
     try { p.views = Views.find(await createImageBitmap(p.file)); } catch (e) { p.views = null; }
-    if (p.views && get("shape.model") !== "trellis") set({ "shape.model": "trellis" });
+    if (p.views && !several()) set({ "shape.model": "trellis" });
   }
   const sheet = () => pics.front && pics.front.views && !pics.front.single ? pics.front.views.filter(v => v.side) : null;
   const asBlob = c => new Promise(r => c.toBlob(r, "image/png"));
@@ -96,7 +96,7 @@
     const p = pics.front;
     if (!p || !p.views) return "";
     if (p.single) return h("p", { class: "sub" }, "Used as one picture. ", h("button", { type: "button", class: "link", onclick: () => { p.single = false; drawPics(); } }, `Use its ${p.views.length} views`));
-    const all = get("shape.model") === "trellis";
+    const all = several();
     return h("div", { class: "views" + (p.edit ? " edit" : "") }, h("b", {}, `${p.views.length} views of the same thing found`), h("p", { class: all ? "sub" : "warn" }, all ? "All sides will be used." + (p.edit ? " Right and left are as you see them from the front." : "") : `${aiName(get("shape.model"))} sees only the front. Everyday, under Advanced, uses all sides.`),
       h("ul", {}, p.views.map((v, i) => {
         const c = Views.turned(v), im = h("canvas", { width: Math.round(120 * c.width / c.height), height: 120, role: "img", "aria-label": NAMES[v.side] });
@@ -145,7 +145,9 @@
     return el;
   }
   // The other AI models see the front picture only.
-  const sides = () => many && get("shape.model") === "trellis", aiName = id => (params["shape.model"].options.find(o => o.value === id) || {}).label || id, REAL = { trellis: "TRELLIS.2", pixal3d: "Pixal3D", direct3d: "Direct3D-V3" };
+  // Everyday takes several pictures, and Look-alike where its files for that are installed.
+  const several = () => get("shape.model") === "trellis" || (get("shape.model") === "pixal3d" && !!info.look_sides);
+  const sides = () => many && several(), aiName = id => (params["shape.model"].options.find(o => o.value === id) || {}).label || id, REAL = { trellis: "TRELLIS.2", pixal3d: "Pixal3D", "pixal3d-views": "Pixal3D, multi-view", direct3d: "Direct3D-V3" };
   // The three ways to make the shape: the same cards on the Create page and on the AI models page.
   const aiHere = id => id === "trellis" || ["512", "1024", "1536"].some(d => !((info.model_faults || {})[id] || {})[d]);
   // On the AI models page the choice is the server's, so every phone and computer starts with it.
@@ -167,12 +169,12 @@
       return b;
     }));
   }
-  const count = () => sheet() && get("shape.model") === "trellis" ? sheet().length : SIDES.filter(s => pics[s] && (sides() || s === "front")).length;
+  const count = () => sheet() && several() ? sheet().length : SIDES.filter(s => pics[s] && (sides() || s === "front")).length;
   // The picture becomes a grey statue first, which is looked at before the long wait. Real pictures of more sides stay as they are.
   const canStatue = () => (sheet() || count() < 2) && !!art && (art.state.online || art.state.changing);
   const statueFirst = () => get("image.statue") === "on" && canStatue();
   // The one picture drawn from all four sides; a picture that has its views already keeps them.
-  const turning = () => get("shape.model") === "trellis" && !sheet() && statueFirst() && { back: 2, all: 4 }[get("image.turn")] || 0;   // how many sides are drawn
+  const turning = () => several() && !sheet() && statueFirst() && { back: 2, all: 4 }[get("image.turn")] || 0;   // how many sides are drawn
   const based = () => get("image.base") === "on" && statueFirst();
   // Grey clay has no colors to find, so a statue gets no colored copy.
   const tinted = () => get("texture.enabled") === "on";   // with a statue first, the statue is drawn in color then
@@ -219,7 +221,7 @@
     controls["shape.model"] = { set: () => {} };
     let maker0 = get("shape.model");
     updates.push(() => { if (maker0 !== get("shape.model")) { maker0 = get("shape.model"); if (pics.front && pics.front.views) drawPics(); } });
-    updates.push(() => { const off = get("shape.model") !== "trellis"; if (views.disabled !== off) { views.disabled = off; views.checked = !off && many; drawPics(); } });
+    updates.push(() => { const off = !several(); if (views.disabled !== off) { views.disabled = off; views.checked = !off && many; drawPics(); } });
     const maker = h("section", { class: "cut", "aria-labelledby": "maker-title" }, h("h3", { id: "maker-title" }, "Made by"), makers(true));
     const others = () => {   // one choice for the statue and its sides: four plain buttons, and what the chosen one means
       const first = params["image.statue"], p = params["image.turn"], what = h("p", { class: "sub" });
@@ -233,7 +235,7 @@
       // Why a choice cannot be made now, or "".
       const shut = o => o.id === "none" ? "" : !art || !(art.state.online || art.state.changing) ? "The picture model is not running, so no statue can be drawn."
         : !sheet() && count() > 1 ? "With several pictures there is no statue."
-        : o.id === "asis" ? "" : sheet() ? "Your picture already shows its sides." : get("shape.model") !== "trellis" ? "Back and All sides are only for Everyday." : "";
+        : o.id === "asis" ? "" : sheet() ? "Your picture already shows its sides." : !several() ? `${aiName(get("shape.model"))} uses the front picture only.` : "";
       const now = () => !statueFirst() ? "none" : turning() === 2 ? "back" : turning() === 4 ? "all" : "asis";
       const buttons = all.map(o => h("button", { type: "button", onclick: () => set(o.set) }, o.label));
       updates.push(() => {
@@ -261,7 +263,7 @@
     drawPics();
   }
   function set(v) { for (const [k, x] of Object.entries(v)) if (k in controls) { values[k] = x; controls[k].set(x); } refresh(); }
-  function expected() { const views = turning() || count(), t = queue && queue.times && queue.times[get("shape.resolution") + (get("shape.model") === "trellis" ? "" : "-" + get("shape.model")) + (tinted() ? "-color" : "") + (get("shape.model") === "trellis" && views > 1 ? `-${views}v` : "")]; return t ? t * get("shape.steps") / 12 + (get("parts.cut") === "off" ? 0 : queue.times[get("parts.paint") === "on" ? "pieces" : "pieces-shape"] || 0) : 0; }
+  function expected() { const views = turning() || count(), t = queue && queue.times && queue.times[get("shape.resolution") + (get("shape.model") === "trellis" ? "" : "-" + get("shape.model")) + (tinted() ? "-color" : "") + (several() && views > 1 ? `-${views}v` : "")]; return t ? t * get("shape.steps") / 12 + (get("parts.cut") === "off" ? 0 : queue.times[get("parts.paint") === "on" ? "pieces" : "pieces-shape"] || 0) : 0; }
   function refresh() {
     updates.forEach(f => f());
     if (!$("cost")) return;
@@ -298,7 +300,7 @@
       return;
     }
     if (sheet()) f.append("original", pics.front.file);
-    if (sheet()) for (const v of sheet()) { if (v.side === "front" || get("shape.model") === "trellis") f.append(v.side, new File([await asBlob(Views.turned(v))], v.side + ".png", { type: "image/png" })); }
+    if (sheet()) for (const v of sheet()) { if (v.side === "front" || several()) f.append(v.side, new File([await asBlob(Views.turned(v))], v.side + ".png", { type: "image/png" })); }
     else for (const s of SIDES) if (pics[s] && (sides() || s === "front")) f.append(s, pics[s].file);
     f.append("name", $("name").value); f.append("by", $("by").value);
     wishes(f, !!sheet());
@@ -686,7 +688,7 @@
       if (turn !== load) return;
       viewer.bed = [+info.view.bed_x, +info.view.bed_y, +info.view.bed_z];
       viewer.mode = mode;
-      viewer.show(mesh, color && m.stats ? [0, 0, m.stats.size[2] - base] : null, keep);
+      viewer.show(mesh, color && m.stats ? [0, 0, m.stats.size[2] - base] : null, keep, color && Array.isArray(m.upright) ? m.upright : null);
       if (mode === 4) { viewer.links = m.parts.links || []; viewer.away = Object.fromEntries(m.parts.parts.map(p => [p.n, p.away])); viewer.apart = apart.value / 100; viewer.draw(); }
       viewer.canvas.setAttribute("aria-label", "3D view of " + m.title);
       hint();
@@ -716,7 +718,7 @@
   // Everything a model was made with: written below it, those without effect left out.
   // What the 3D model of a statue will be made with: the settings on the left, until it is approved.
   function will(i) {
-    const n = i.sides && get("shape.model") === "trellis" ? i.sides.split(",").length : 1, el = made({ views: n, params: Object.fromEntries(Object.entries(values).map(([k, v]) => [k, k === "image.statue" ? "on" : k === "image.turn" ? i.turn : k === "image.base" ? (i.base ? "on" : "off") : k === "texture.enabled" ? (i.color ? v : "off") : k === "image.stages" && n > 1 && v === schema.values[k] ? "shape,tex" : v])) }, "The 3D model will use", "Change these on the left until you press \u201cLooks good\u201d.");
+    const n = i.sides && several() ? i.sides.split(",").length : 1, el = made({ views: n, params: Object.fromEntries(Object.entries(values).map(([k, v]) => [k, k === "image.statue" ? "on" : k === "image.turn" ? i.turn : k === "image.base" ? (i.base ? "on" : "off") : k === "texture.enabled" ? (i.color ? v : "off") : k === "image.stages" && n > 1 && get("shape.model") === "trellis" && v === schema.values[k] ? "shape,tex" : v])) }, "The 3D model will use", "Change these on the left until you press \u201cLooks good\u201d.");
     el.id = "will"; el.now = i;
     return el;
   }
@@ -993,7 +995,7 @@
         topic("files", "Files", missing.length ? `${missing.length} missing` : "All here", h("p", {}, "Click a size to download. Keep the name. Folder: " + w.folder),
           h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["File", "Needed for", ...w.types.map(t => t.id), "Here"].map(x => h("th", {}, x)))),
             h("tbody", {}, w.files.map(f => h("tr", {}, h("td", {}, h("b", {}, f.name), h("small", {}, f.does)), h("td", {}, f.need), w.types.map(t => h("td", {}, out(f.links[t.id], gb(f.sizes[t.id])))), h("td", { class: f.have ? "good" : "sub" }, !f.have ? "no" : f.have === "same" ? "yes" : f.have === "other" ? "yes, other size" : f.have))),
-              w.extras.map(x => x.files.map(f => h("tr", {}, h("td", {}, h("b", {}, f.name), h("small", {}, f.does)), h("td", {}, x.label), h("td", { colSpan: w.types.length }, out(f.link, gb(f.bytes))), h("td", { class: f.have ? "good" : "sub" }, f.have ? "yes" : "no")))))))),
+              w.extras.map(x => x.files.map(f => h("tr", {}, h("td", {}, h("b", {}, f.name), h("small", {}, f.does)), h("td", {}, x.label), h("td", { colSpan: w.types.length }, f.link ? out(f.link, gb(f.bytes)) : gb(f.bytes)), h("td", { class: f.have ? "good" : "sub" }, f.have ? "yes" : "no")))))))),
         topic("about", "Licenses", "Who made them", h("ul", { class: "plain" },
           h("li", {}, h("b", {}, aiName("trellis")), " ", out(w.model, REAL.trellis), ", MIT"), w.extras.map(x => h("li", {}, h("b", {}, x.label), " ", out(x.page, REAL[x.id]), ", MIT")),
           (art ? art.models : []).map(m => h("li", {}, h("b", {}, (PLAIN[m.id] || [m.label])[0]), " ", out(m.page, m.label), ". " + m.license)),

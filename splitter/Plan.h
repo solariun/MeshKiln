@@ -363,13 +363,24 @@ struct Planner {
         }
         return done;
     }
+    // Pieces the painter gave a colour of their own: the colour's number plus one, 0 for the others. Small is no
+    // reason to join them, and those of one colour count as one thing: three spears on a back are "the spears".
+    std::vector<int> keep;
     void shrink(double leastMm3, double leastLong, int most) {
         for (;;) {
             look();
-            int worst = -1, count = 0;
-            for (int a = 0; a < n; ++a) if (cells[a] > 0) { ++count; if (closest(a) >= 0 && (worst < 0 || cells[a] < cells[worst])) worst = a; }
-            if (worst < 0 || count <= 1) return;
-            bool small = count > most || cells[worst] * g.h * g.h * g.h < leastMm3;
+            const auto kept = [&](int a) { return (size_t)a < keep.size() ? keep[a] : 0; };
+            int worst = -1, least = -1, pieces = 0, count = 0;
+            std::vector<int> of;   // how many kept pieces each colour has
+            for (int a = 0; a < n; ++a) if (cells[a] > 0) { ++pieces; if (kept(a)) { if ((int)of.size() <= kept(a)) of.resize(kept(a) + 1, 0); if (!of[kept(a)]++) ++count; } else ++count; }
+            for (int a = 0; a < n; ++a) if (cells[a] > 0 && closest(a) >= 0) {
+                if (worst < 0 || cells[a] < cells[worst]) worst = a;
+                if (!kept(a) && (least < 0 || cells[a] < cells[least])) least = a;
+            }
+            if (worst < 0 || pieces <= 1) return;
+            bool small = cells[worst] * g.h * g.h * g.h < leastMm3 / 30;   // too little to hold, named or not
+            if (count > most) small = true;   // the smallest goes first, as it always did
+            if (!small && least >= 0 && cells[least] * g.h * g.h * g.h < leastMm3) { worst = least; small = true; }
             for (int a = 0; a < n && !small; ++a) if (cells[a] > 0 && closest(a) >= 0) {
                 Vec lo = {1e30, 1e30, 1e30}, hi = {-1e30, -1e30, -1e30};
                 for (size_t i : solid) if (g.part[i] == a) { const Vec c = g.center(i); lo = {std::min(lo.x, c.x), std::min(lo.y, c.y), std::min(lo.z, c.z)}; hi = {std::max(hi.x, c.x), std::max(hi.y, c.y), std::max(hi.z, c.z)}; }

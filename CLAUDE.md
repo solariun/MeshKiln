@@ -6,9 +6,10 @@ in `docs/API.md`.
 - The server is strict C++11 with no third-party library except stb (from the engine's tree).
   Only `engine/` is C++17, because the engine's headers are.
 - `external/trellis.cpp` stays unmodified. `engine/finish.cmake` adds our program from outside and
-  builds the engine with `engine/speed.patch` applied to copies of its files. After moving the
-  submodule, `make engine` must still say "engine/speed.patch applied"; a warning means it no
-  longer fits and the engine is slow.
+  builds the engine with `engine/speed.patch` and `engine/views.patch` applied to copies of its files.
+  After moving the submodule, `make engine` must still say "engine/speed.patch applied" and
+  "engine/views.patch applied"; a warning means that one no longer fits: without the first the engine
+  is slow, without the second Look-alike takes the front picture only.
 - `external/INIx` is its own repository. Change it there, with its tests and its own `spec.md`,
   then move the submodule here.
 - A new parameter is one entry in `src/Params.cpp`: label, help, group, effect, limits. The page,

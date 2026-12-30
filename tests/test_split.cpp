@@ -79,6 +79,27 @@ int main() {
     CHECK(readFile(d + "/log.txt", s) && s.find("stud") != std::string::npos && s.find("SLIPS") == std::string::npos);
     Mesh plate;
     CHECK(loadStl(d + "/thin/02.stl", plate, err) && measure(plate).watertight && measure(plate).size[2] > 4);   // it lies flat, the pins up
+    // A thin horn on the ball, painted in a colour of its own, is a piece of its own although it is under 1% of the surface.
+    line.pop_back();
+    line.push_back(std::make_pair(1.1, 32.6));
+    line.push_back(std::make_pair(0.9, 44.0));
+    line.push_back(std::make_pair(0.0, 45.0));
+    writeFile(d + "/horn.stl", lathe(line, 72));
+    makeDirs(d + "/horn");
+    {
+        const int w = 1024, cell = w / 2;
+        const auto row = [&](double h) { return (int)(cell / 2 + (22.5 - h) * 0.92 * cell / 52); };
+        std::string map = "P6 1024 1024 255\n";
+        for (int y = 0; y < w; ++y) for (int x = 0; x < w; ++x) map += y % cell > row(2.6) ? std::string("\xff\0\0", 3) : y % cell > row(32.8) ? std::string("\0\0\xff", 3) : std::string("\0\xff\0", 3);
+        writeFile(d + "/horn.ppm", map);
+    }
+    CHECK(std::system((program + " " + d + "/horn.stl " + d + "/horn --map " + d + "/horn.ppm --most 3 --threads 4 > " + d + "/log.txt 2>&1").c_str()) == 0);
+    CHECK(readFile(d + "/horn/parts.json", s) && Json::parse(s, j) && j.get("parts").size() == 3);
+    {
+        double least = 1e30;
+        for (size_t i = 0; i < j.get("parts").size(); ++i) least = std::min(least, j.get("parts").at(i).get("volume").asNumber());
+        CHECK(least > 0.01 && least < 0.06);   // cm3: the horn alone
+    }
     if (std::getenv("KEEP")) { std::printf("%s\n", d.c_str()); return 0; }
     writeFile(d + "/bad.stl", s = std::string(80, ' ') + std::string(4, '\0'));
     CHECK(std::system((program + " " + d + "/bad.stl " + d + "/out > /dev/null 2>&1").c_str()) != 0);

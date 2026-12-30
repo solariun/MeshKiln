@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "Convert.h"
 #include "Util.h"
 #include "Web.h"
 
@@ -22,13 +23,21 @@ int main(int argc, char** argv) {
             const std::string s = argv[++i];
             set[s.substr(0, s.find('='))] = s.substr(s.find('=') + 1);
         }
+        else if (!std::strcmp(argv[i], "--weights") && i + 5 < argc) {   // for tools/get-models.sh
+            std::string said, err;
+            if (!mk::convertWeights(argv[i + 1], argv[i + 2], argv[i + 3], argv[i + 4], argv[i + 5], said, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            std::printf("%s\n", said.c_str());
+            return 0;
+        }
         else if (!std::strcmp(argv[i], "--version")) { std::printf("meshkiln %s\n", MESHKILN_VERSION); return 0; }
         else {
             std::fprintf(stderr, "usage: meshkiln [-c FILE.ini] [--check] [--get KEY] [--set KEY=VALUE]... [--version]\n"
+                                 "       meshkiln --weights FROM.safetensors SETTINGS.json KIND NAME TO.gguf\n"
                                  "  -c FILE   settings (meshkiln.ini here; made with explained defaults if missing)\n"
                                  "  --check   report problems in the settings and the engine, then stop\n"
                                  "  --get     print one setting, such as engine.models\n"
-                                 "  --set     change settings in the file, all of them or none, then stop\n");
+                                 "  --set     change settings in the file, all of them or none, then stop\n"
+                                 "  --weights writes a network published as safetensors as the engine reads it\n");
             return 2;
         }
     }

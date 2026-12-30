@@ -287,8 +287,93 @@ private:
 };
 }  // namespace
 
+namespace {
+// The plane a model stands on: the lowest point in each cell of a grid under it, and the plane through the
+// cells that agree. Look-alike builds a model as the camera of its picture saw it, so a statue drawn from a
+// little above comes out leaning by as much: 13 and 14 degrees measured, where the other models stand level (E76).
+// False where nothing level enough to stand on is found, or the lean is too small or too large to be one.
+bool restPlane(const Mesh& m, double& a, double& b) {
+    const int G = 48;
+    float lo[3], hi[3];
+    bounds(m, lo, hi);
+    const double ex = hi[0] - lo[0], ey = hi[1] - lo[1], H = hi[2] - lo[2];
+    if (m.tri.empty() || !(ex > 0) || !(ey > 0) || !(H > 0)) return false;
+    std::vector<double> low(G * G, 1e300), px(G * G, 0), py(G * G, 0);   // the lowest point of each cell, and where it is
+    for (size_t t = 0; t + 2 < m.tri.size(); t += 3) {
+        const float* p = &m.pos[3 * (size_t)m.tri[t]], *q = &m.pos[3 * (size_t)m.tri[t + 1]], *r = &m.pos[3 * (size_t)m.tri[t + 2]];
+        // A triangle wider than a cell is sampled as finely as the grid, so a model of few triangles counts too.
+        const double wx = (std::max(p[0], std::max(q[0], r[0])) - std::min(p[0], std::min(q[0], r[0]))) / ex * G,
+                     wy = (std::max(p[1], std::max(q[1], r[1])) - std::min(p[1], std::min(q[1], r[1]))) / ey * G;
+        const int n = std::max(1, std::min(64, (int)std::ceil(std::max(wx, wy))));
+        for (int i = 0; i <= n; ++i) for (int j = 0; i + j <= n; ++j) {
+            const double u = (double)i / n, w = (double)j / n, s = 1 - u - w;
+            const double x = s * p[0] + u * q[0] + w * r[0], y = s * p[1] + u * q[1] + w * r[1], z = s * p[2] + u * q[2] + w * r[2];
+            const int ci = std::min(G - 1, std::max(0, (int)((x - lo[0]) / ex * G))), cj = std::min(G - 1, std::max(0, (int)((y - lo[1]) / ey * G)));
+            if (z < low[ci * G + cj]) { low[ci * G + cj] = z; px[ci * G + cj] = x - lo[0] - ex / 2; py[ci * G + cj] = y - lo[1] - ey / 2; }
+        }
+    }
+    std::vector<char> in(G * G, 0);
+    size_t filled = 0;
+    for (int c = 0; c < G * G; ++c) if (low[c] < 1e299) { ++filled; in[c] = low[c] < lo[2] + 0.15 * H; }
+    double c0 = 0, rms = 0;
+    size_t count = 0;
+    int x0 = G, x1 = -1, y0 = G, y1 = -1;
+    for (int round = 0; round < 8; ++round) {
+        double sxx = 0, sxy = 0, sx = 0, syy = 0, sy = 0, sxz = 0, syz = 0, sz = 0, n = 0;
+        for (int c = 0; c < G * G; ++c) if (in[c]) {
+            const double x = px[c], y = py[c], z = low[c];
+            sxx += x * x; sxy += x * y; sx += x; syy += y * y; sy += y; sxz += x * z; syz += y * z; sz += z; n += 1;
+        }
+        const double det = sxx * (syy * n - sy * sy) - sxy * (sxy * n - sy * sx) + sx * (sxy * sy - syy * sx);
+        if (n < 3 || std::fabs(det) < 1e-12 * (std::fabs(sxx * syy * n) + 1e-300)) return false;
+        a = (sxz * (syy * n - sy * sy) - sxy * (syz * n - sy * sz) + sx * (syz * sy - syy * sz)) / det;
+        b = (sxx * (syz * n - sy * sz) - sxz * (sxy * n - sy * sx) + sx * (sxy * sz - syz * sx)) / det;
+        c0 = (sxx * (syy * sz - sy * syz) - sxy * (sxy * sz - syz * sx) + sxz * (sxy * sy - syy * sx)) / det;
+        bool same = true;
+        count = 0; rms = 0; x0 = y0 = G; x1 = y1 = -1;
+        for (int c = 0; c < G * G; ++c) {
+            const double d = low[c] - (a * px[c] + b * py[c] + c0);
+            const char now = low[c] < 1e299 && std::fabs(d) < 0.015 * H;
+            if (now != in[c]) same = false;
+            in[c] = now;
+            if (now) { ++count; rms += d * d; x0 = std::min(x0, c / G); x1 = std::max(x1, c / G); y0 = std::min(y0, c % G); y1 = std::max(y1, c % G); }
+        }
+        if (same) break;
+    }
+    if (count < 12 || count * 30 < filled) return false;                                   // a tip or an edge is not a foot
+    if ((double)(x1 - x0 + 1) * (y1 - y0 + 1) < 0.09 * G * G) return false;                   // under a third of the footprint each way
+    if (std::sqrt(rms / count) > 0.006 * H) return false;                                  // not level in itself
+    const double lean = std::atan(std::sqrt(a * a + b * b)) * 180 / M_PI;
+    return lean >= 1 && lean <= 30;
+}
+}  // namespace
+
+double lean(const Mesh& m, double* up) {
+    double a = 0, b = 0;
+    if (!restPlane(m, a, b)) return 0;
+    const double l = std::sqrt(a * a + b * b + 1);
+    if (up) { up[0] = -a / l; up[1] = -b / l; up[2] = 1 / l; }
+    return std::atan(std::sqrt(a * a + b * b)) * 180 / M_PI;
+}
+
+// Turned until what it stands on lies level.
+bool upright(Mesh& m) {
+    double a = 0, b = 0;
+    if (!restPlane(m, a, b)) return false;
+    const double l = std::sqrt(a * a + b * b + 1), nx = -a / l, ny = -b / l, nz = 1 / l;   // the plane's own "up"
+    const double s = std::sqrt(nx * nx + ny * ny), kx = ny / s, ky = -nx / s;             // the axis it is turned about
+    for (size_t i = 0; i + 2 < m.pos.size(); i += 3) {
+        const double x = m.pos[i], y = m.pos[i + 1], z = m.pos[i + 2], along = (kx * x + ky * y) * (1 - nz);
+        m.pos[i] = (float)(x * nz + ky * z * s + kx * along);
+        m.pos[i + 1] = (float)(y * nz - kx * z * s + ky * along);
+        m.pos[i + 2] = (float)(z * nz + (kx * y - ky * x) * s);
+    }
+    return true;
+}
+
 bool place(Mesh& m, const Values& v, std::string& err) {
     if (!sane(m, err)) return false;
+    if (on(v, "print.upright")) upright(m);   // before the turns asked for, which then start from a standing model
     const double rx = real(v, "print.rotate_x") * M_PI / 180, ry = real(v, "print.rotate_y") * M_PI / 180,
                  rz = real(v, "print.rotate_z") * M_PI / 180;
     const double cx = std::cos(rx), sx = std::sin(rx), cy = std::cos(ry), sy = std::sin(ry), cz = std::cos(rz), sz = std::sin(rz);

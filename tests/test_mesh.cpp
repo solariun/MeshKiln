@@ -18,6 +18,39 @@ static Mesh box(float x, float y, float z) {
     m.tri.assign(t, t + 36);
     return m;
 }
+// A ball of latitude rings, and a table: a top on four legs.
+static Mesh ballFor() {
+    Mesh m;
+    const int R = 24, S = 48;
+    for (int r = 1; r < R; ++r) for (int k = 0; k < S; ++k) {
+        const double t = M_PI * r / R, a = 2 * M_PI * k / S;
+        m.pos.push_back((float)(10 * std::sin(t) * std::cos(a))); m.pos.push_back((float)(10 * std::sin(t) * std::sin(a))); m.pos.push_back((float)(-10 * std::cos(t)));
+    }
+    const unsigned lo = (unsigned)m.pos.size() / 3; m.pos.push_back(0); m.pos.push_back(0); m.pos.push_back(-10);
+    const unsigned hi = lo + 1; m.pos.push_back(0); m.pos.push_back(0); m.pos.push_back(10);
+    for (unsigned k = 0; k < (unsigned)S; ++k) {
+        const unsigned n = (k + 1) % S;
+        m.tri.push_back(lo); m.tri.push_back(n); m.tri.push_back(k);
+        m.tri.push_back(hi); m.tri.push_back((R - 2) * S + k); m.tri.push_back((R - 2) * S + n);
+        for (unsigned r = 0; r + 2 < (unsigned)R; ++r) {
+            const unsigned a = r * S + k, b = r * S + n, c = a + S, d = b + S;
+            m.tri.push_back(a); m.tri.push_back(b); m.tri.push_back(c); m.tri.push_back(b); m.tri.push_back(d); m.tri.push_back(c);
+        }
+    }
+    return m;
+}
+static void add(Mesh& m, float x, float y, float z, float w, float d, float h) {
+    const unsigned at = (unsigned)m.pos.size() / 3;
+    for (int i = 0; i < 8; ++i) { m.pos.push_back(x + (i & 1 ? w : 0)); m.pos.push_back(y + (i & 2 ? d : 0)); m.pos.push_back(z + (i & 4 ? h : 0)); }
+    const unsigned t[] = {0,2,1, 1,2,3, 4,5,6, 5,7,6, 0,1,4, 1,5,4, 2,6,3, 3,6,7, 0,4,2, 2,4,6, 1,3,5, 3,7,5};
+    for (int i = 0; i < 36; ++i) m.tri.push_back(at + t[i]);
+}
+static Mesh table() {
+    Mesh m;
+    add(m, 0, 0, 17, 40, 30, 3);
+    add(m, 0, 0, 0, 5, 5, 17); add(m, 35, 0, 0, 5, 5, 17); add(m, 0, 25, 0, 5, 5, 17); add(m, 35, 25, 0, 5, 5, 17);
+    return m;
+}
 static bool near(double a, double b) { return std::fabs(a - b) < 1e-3 * std::max(1.0, std::fabs(b)); }
 
 int main() {
@@ -95,6 +128,51 @@ int main() {
         CHECK(ripple[1] < 0.5 * ripple[0] && ripple[2] > 1.2 * ripple[0] && ripple[2] < 3 * ripple[0]);
         CHECK(ripple[3] < ripple[1] && ripple[1] < ripple[5] && ripple[5] < ripple[0] && ripple[4] > ripple[2]);
         std::printf("ripple %.3f, smoothed %.3f, sharpened %.3f\n", ripple[0], ripple[1], ripple[2]);
+    }
+    {   // A model that came out leaning is stood on what it stands on; one with nothing level under it is left alone.
+        Values u;
+        u["print.size"] = "60";
+        struct Turn { static Mesh of(Mesh b, double fwd, double side) {
+            const double rx = fwd * M_PI / 180, ry = side * M_PI / 180;
+            for (size_t i = 0; i < b.pos.size(); i += 3) {
+                double x = b.pos[i], y = b.pos[i + 1], z = b.pos[i + 2], t;
+                t = y * std::cos(rx) - z * std::sin(rx); z = y * std::sin(rx) + z * std::cos(rx); y = t;
+                t = x * std::cos(ry) + z * std::sin(ry); z = -x * std::sin(ry) + z * std::cos(ry); x = t;
+                b.pos[i] = (float)x; b.pos[i + 1] = (float)y; b.pos[i + 2] = (float)z;
+            }
+            return b;
+        } };
+        Mesh t = Turn::of(box(10, 20, 30), -14, 0);
+        CHECK(std::fabs(lean(t) - 14) < 0.3);
+        CHECK(place(t, u, err));
+        s = measure(t);
+        CHECK(std::fabs(s.size[0] - 20) < 0.1 && std::fabs(s.size[1] - 40) < 0.1 && near(s.size[2], 60) && s.watertight && near(s.volume, 48));
+        t = Turn::of(box(10, 20, 30), 9, -6);                    // both ways at once
+        CHECK(lean(t) > 10 && lean(t) < 11.5 && upright(t) && lean(t) == 0);
+        s = measure(t);
+        CHECK(std::fabs(s.size[2] - 30) < 0.05 && s.size[0] < 10.3 && s.size[1] < 20.3);   // the shortest turn leaves a small turn about the upright
+        t = Turn::of(box(10, 20, 30), -14, 0);
+        u["print.upright"] = "off";                              // asked to stay as it came
+        CHECK(place(t, u, err) && measure(t).size[1] > 45);
+        u["print.upright"] = "on"; u["print.rotate_x"] = "90";   // the turns asked for start from the standing model
+        t = Turn::of(box(10, 20, 30), -14, 0);
+        CHECK(place(t, u, err) && std::fabs(measure(t).size[1] / measure(t).size[2] - 1.5) < 0.01);
+        t = box(10, 20, 30);
+        CHECK(lean(t) == 0 && !upright(t));                      // level already
+        t = Turn::of(box(10, 20, 30), 0.5, 0);
+        CHECK(!upright(t));                                      // under a degree is the engine's noise, not a lean
+        t = Turn::of(box(10, 20, 30), 40, 0);
+        CHECK(!upright(t));                                      // too far to be a lean: lying, or meant
+        Mesh tip;                                                // a cone on its tip, cut slanted at the top: nothing to stand on
+        for (int i = 0; i < 64; ++i) { const double a = 2 * M_PI * i / 64; tip.pos.push_back((float)(10 * std::cos(a))); tip.pos.push_back((float)(10 * std::sin(a))); tip.pos.push_back((float)(30 + 2 * std::cos(a))); }
+        tip.pos.push_back(0); tip.pos.push_back(0); tip.pos.push_back(0);
+        tip.pos.push_back(0); tip.pos.push_back(0); tip.pos.push_back(30);
+        for (unsigned i = 0; i < 64; ++i) { const unsigned k = (i + 1) % 64; tip.tri.push_back(64); tip.tri.push_back(k); tip.tri.push_back(i); tip.tri.push_back(65); tip.tri.push_back(i); tip.tri.push_back(k); }
+        CHECK(lean(tip) == 0 && !upright(tip));
+        Mesh round = ballFor();                                  // a ball rests on a point
+        CHECK(lean(round) == 0 && !upright(round));
+        Mesh feet = Turn::of(table(), -12, 0);                   // four legs and no plate: the plane through the feet
+        CHECK(std::fabs(lean(feet) - 12) < 0.5 && upright(feet) && std::fabs(measure(feet).size[2] - 20) < 0.1);
     }
     Mesh flat = box(10, 10, 0);
     v["print.axis"] = "height";

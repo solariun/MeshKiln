@@ -206,7 +206,8 @@ double Queue::per12(const std::string& kind, int n) const {
     return 0;
 }
 
-// "512-4v" is made from four views. Not measured yet: between one view and the next number measured, or else every view in full.
+// "512-4v" is made from four views. Not measured yet: between one view and the next number measured, or else every view in full
+// (Everyday looks at each view in each step).
 double Queue::per12(const std::string& kind, size_t views, int n) const {
     const double one = per12(kind, n);
     if (views < 2) return one;
@@ -214,7 +215,8 @@ double Queue::per12(const std::string& kind, size_t views, int n) const {
         const double t = per12(kind + "-" + num((double)v) + "v", n);
         if (t > 0 && (v == views || one > 0)) return v == views ? t : one + std::max(0.0, t - one) * (double)(views - 1) / (double)(v - 1);
     }
-    return one * (double)views;
+    // Look-alike makes one description of all its views, so a step costs what it costs with one.
+    return kind.find("pixal3d") != std::string::npos ? one : one * (double)views;
 }
 
 double Queue::expected(const Job& j, int n) const {
@@ -381,7 +383,7 @@ Json Queue::list(const std::string& owner) {
     const char* const models[] = {"", "-direct3d", "-pixal3d"};
     for (int i = 0; i < 18; ++i) {   // what a request sent now would take
         const std::string k = std::string(details[i / 2 % 3]) + models[i / 6] + (i % 2 ? "-color" : "");
-        for (size_t views = 1; views <= (i < 6 ? 4u : 1u); ++views) {   // only TRELLIS.2 takes several
+        for (size_t views = 1; views <= (i / 6 != 1 ? 4u : 1u); ++views) {   // Sharpest takes the front only
             const double e = per12(k, views, std::max(n, std::min(limit, active + (int)w.size() + 1)));
             if (e > 0) times.set(views > 1 ? k + "-" + num((double)views) + "v" : k, e);
         }
@@ -539,6 +541,9 @@ std::vector<std::string> Queue::engineCommand(const Job& j, const std::string& d
     add("--models", text(s, "engine.models"));
     const std::string model = text(j.v, "shape.model");
     if (!model.empty() && model != "trellis") add("--model", model);   // empty in requests from before there was a choice
+    // Look-alike sees through the picture's own camera. With the engine's 49 degrees a statue drawn as if from far away
+    // came out leaning back 11 to 13 degrees, its underside slanted; with 20 it stands (E77).
+    if (model == "pixal3d") add("--fov", text(j.v, "shape.fov"));
     add("--res", text(j.v, "shape.resolution"));
     add("--steps", text(j.v, "shape.steps"));
     add("--seed", text(j.v, "shape.seed"));

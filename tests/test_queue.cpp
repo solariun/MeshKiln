@@ -177,11 +177,35 @@ int main() {
         std::string learned;   // under a second here, so only that it has a place of its own
         CHECK(readFile(d + "/work/times.json", learned) && learned.find("\"512-direct3d\"") != std::string::npos);
         CHECK(ann.get("/api/info").get("model_faults").get("direct3d").get("512").asString().empty() && !ann.get("/api/info").get("model_faults").get("direct3d").get("1024").asString().empty());
+        const std::string look = idOf(ann.send("near", pic, "shape.model", "pixal3d"));   // Look-alike is told the picture's lens
+        CHECK(!look.empty() && waitFor([&]() { return ann.get("/api/jobs/" + look).get("state").asString() == "done"; }));
+        CHECK(q.log(look, log) && log.find("--model pixal3d") != std::string::npos && log.find("--fov 20 ") != std::string::npos);
+        CHECK(q.log(d3, log) && log.find("--fov") == std::string::npos);                   // and only Look-alike
+        CHECK(ann.send("d", pic, "shape.fov", "9").status == 422 && ann.send("d", pic, "shape.fov", "91").status == 422);
         s.change({{"shape.model", "pixal3d"}}, p);   // as the server's default
         CHECK(ann.send("d", pic, "texture.enabled", "on").status == 422 && ann.send("d", pic, "shape.resolution", "1024").status == 503);
         CHECK(ann.send("d", pic, "mesh.faces", "99999").status == 422 && ann.send("d", pic, "mesh.faces", "2000001").status == 422);   // triangles: 100,000 to 2,000,000
         s.change({{"shape.model", "trellis"}}, p);
-        CHECK(ann.get("/api/weights").get("extras").size() == 2 && !ann.get("/api/weights").get("extras").at(0).get("ready").asBool());
+        CHECK(ann.get("/api/weights").get("extras").size() == 3 && !ann.get("/api/weights").get("extras").at(0).get("ready").asBool());
+        {   // Look-alike from several pictures: only by an engine built for it, which has the folder meshkiln-views beside it, and with its files
+            CHECK(ann.send("d", pic, "shape.model", "pixal3d", "back").status == 422 && !ann.get("/api/info").get("look_sides").asBool());
+            char here[4096];
+            const std::string built = d + "/engine/trellis-cli";
+            CHECK(makeDirs(d + "/engine/meshkiln-views") && getcwd(here, sizeof here) && symlink((std::string(here) + "/" + engine).c_str(), built.c_str()) == 0);
+            CHECK(s.change({{"engine.program", built}}, p));
+            const inix::Response no = ann.send("d", pic, "shape.model", "pixal3d", "back");
+            CHECK(no.status == 503 && no.body.find("pixal3d_mv_ss_flow.gguf for several pictures") != std::string::npos && !ann.get("/api/info").get("look_sides").asBool());
+            writeFile(d + "/models/pixal3d_mv_ss_flow.gguf", "x"); writeFile(d + "/models/pixal3d_mv_shape_flow_512.gguf", "x");
+            CHECK(ann.get("/api/info").get("look_sides").asBool() && ann.send("d", pic, "shape.model", "direct3d", "back").status == 422);   // Sharpest still takes the front only
+            const std::string both = idOf(ann.send("around", pic, "shape.model", "pixal3d", "back"));
+            CHECK(!both.empty() && ann.get("/api/jobs/" + both).get("views").asNumber() == 2);
+            CHECK(waitFor([&]() { return ann.get("/api/jobs/" + both).get("state").asString() == "done"; }));
+            CHECK(q.log(both, log) && log.find("--model pixal3d") != std::string::npos && log.find(":back") != std::string::npos && log.find("--fov 20 ") != std::string::npos);
+            CHECK(readFile(d + "/work/times.json", learned) && learned.find("\"512-pixal3d-2v\"") != std::string::npos);
+            CHECK(ann.send("d", pic, "shape.model", "pixal3d", "back").status == 202);   // (its times are under a second here, too short to check an estimate)
+            CHECK(waitFor([&]() { const Json j = ann.get("/api/jobs"); return j.get("running").size() == 0 && j.get("waiting").size() == 0; }) && ann.ask("DELETE", "/api/models/d").status == 200);
+            CHECK(s.change({{"engine.program", engine}}, p) && ann.send("d", pic, "shape.model", "pixal3d", "back").status == 422);
+        }
 
         // Failures reach the person in words.
         idOf(ann.send("oom", pic, "shape.seed", "13"));
@@ -484,6 +508,15 @@ int main() {
         const Json cutUp = ann.get("/api/jobs/" + many);
         CHECK(!cutUp.get("color").asBool());   // grey clay has no colors
         CHECK(cutUp.get("views").asNumber() == 3 && cutUp.get("params").get("image.stages").asString() == "shape,tex" && (alone.empty() || ann.get("/api/jobs/" + alone).get("views").asNumber() == 1));
+        {   // Look-alike gets the front of such a statue, or every side as it is where the engine and its files are for that
+            const std::string front = idOf(form(ann, "/api/jobs", {{"statue", sh}, {"shape.model", "pixal3d"}}));
+            CHECK(!front.empty() && ann.get("/api/jobs/" + front).get("views").asNumber() == 1);
+            CHECK(s.change({{"engine.program", d + "/engine/trellis-cli"}}, p));
+            const std::string sides = idOf(form(ann, "/api/jobs", {{"statue", sh}, {"shape.model", "pixal3d"}}));
+            const Json of = ann.get("/api/jobs/" + sides);
+            CHECK(!sides.empty() && of.get("views").asNumber() == 3 && of.get("params").get("image.stages").asString() == "all");
+            CHECK(s.change({{"engine.program", engine}}, p));
+        }
         {
             std::string cell;
             int cw = 0, ch = 0, aw = 0, ah = 0;

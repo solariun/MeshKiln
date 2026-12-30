@@ -29,6 +29,11 @@ struct Stats {
 bool loadGlb(const std::string& path, Mesh& m, std::string& err);   // converted to Z up
 bool loadStl(const std::string& path, Mesh& m, std::string& err);
 // Turns, mirrors, sizes and centers on the bed, then adds the base (print.* values).
+// The lean of what a model stands on, in degrees, where it has something level to stand on and leans between
+// 1 and 30 degrees; 0 otherwise. `upright` turns such a model until that lies level; `print.upright` asks for it.
+// `up` gets the direction that is straight up for what it stands on.
+double lean(const Mesh& m, double* up = NULL);
+bool upright(Mesh& m);
 bool place(Mesh& m, const Values& v, std::string& err);
 Stats measure(const Mesh& m);
 bool writeStl(const std::string& path, const Mesh& m, bool ascii);

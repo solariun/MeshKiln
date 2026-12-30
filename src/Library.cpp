@@ -32,7 +32,7 @@ Json printed(const Json& was, const Values& v) {
 }
 // Print settings that leave a shape as it is.
 void neutral(Values& v, const Mesh& m) {
-    const char* plain[][2] = {{"print.sharp", "0"}, {"print.axis", "height"}, {"print.base", "none"}, {"print.rotate_x", "0"}, {"print.rotate_y", "0"}, {"print.rotate_z", "0"}, {"print.mirror", "off"}};
+    const char* plain[][2] = {{"print.sharp", "0"}, {"print.axis", "height"}, {"print.base", "none"}, {"print.rotate_x", "0"}, {"print.rotate_y", "0"}, {"print.rotate_z", "0"}, {"print.mirror", "off"}, {"print.upright", "off"}};
     for (size_t i = 0; i < sizeof plain / sizeof plain[0]; ++i) v[plain[i][0]] = plain[i][1];
     v["print.size"] = num(std::max(1.0, measure(m).size[2]));
 }
@@ -127,13 +127,19 @@ std::string Library::file(const std::string& id, const std::string& kind) {
     return !p.empty() && exists(p) ? p : "";
 }
 
-// The list's picture: the colored copy when there is one, else the plain shape.
-void Library::picture(const std::string& id, const Mesh& m, const Values& v) {
+// The list's picture: the colored copy when there is one, else the plain shape. Returns what is straight up for a
+// colored copy that leans, for the page: it shows that copy as it came, and stands it up itself.
+Json Library::picture(const std::string& id, const Mesh& m, const Values& v) {
     Mesh c;
     Texture t;
     std::string err;
-    const bool colored = loadTexture(meta(id, ".tex.png"), t) && loadGlb(meta(id, ".color.glb"), c, err) && place(c, v, err);
+    Json up;
+    double u[3];
+    bool colored = loadTexture(meta(id, ".tex.png"), t) && loadGlb(meta(id, ".color.glb"), c, err);
+    if (colored && on(v, "print.upright") && lean(c, u) > 0) { up = Json::array(); for (int i = 0; i < 3; ++i) up.push(u[i]); }
+    colored = colored && place(c, v, err);
     writeThumbnail(meta(id, ".png"), colored ? c : m, colored ? &t : NULL, 320);
+    return up;
 }
 
 std::string Library::publish(const std::string& name, const std::string& glb, const std::string& colorGlb, const std::string& texture,
@@ -153,8 +159,8 @@ std::string Library::publish(const std::string& name, const std::string& glb, co
         if (!readFile(colorGlb, data) || !writeFile(meta(id, ".color.glb"), data)) return "";
     }
     if (!source.empty() && readFile(source, data)) writeFile(meta(id, endsWith(source, ".jpg") ? ".src.jpg" : ".src.png"), data);
-    picture(id, m, v);
     Json j = extra;
+    j.set("upright", picture(id, m, v));
     j.set("title", name).set("created", (long long)std::time(NULL)).set("params", printValues(v)).set("stats", statsJson(st));
     if (!writeFile(meta(id, ".json"), j.dump())) return "";
     if (!writeStl(dir() + "/" + id + ".stl", m, text(v, "print.format") == "ascii")) return "";
@@ -289,7 +295,7 @@ bool Library::resize(const std::string& id, const Values& changes, std::string& 
     const bool added = !exists(meta(id, ".glb"));
     if (added && !exists(meta(id, ".came.stl")) && (!readFile(stl, data) || !writeFile(meta(id, ".came.stl"), data))) { err = "The file could not be saved."; return false; }
     if (!writeStl(stl, m, text(v, "print.format") == "ascii")) { err = "The STL could not be written."; return false; }
-    picture(id, m, v);
+    j.set("upright", picture(id, m, v));
     removeTree(meta(id, ".parts"));   // cut at the old size
     j.set("params", added ? printed(j.get("params"), v) : printValues(v)).set("stats", statsJson(measure(m))).set("parts", Json()).set("parts_error", "");
     return writeFile(meta(id, ".json"), j.dump());

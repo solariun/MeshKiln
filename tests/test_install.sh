@@ -26,7 +26,7 @@ stub update-initramfs ''
 stub update-grub ''
 stub ryzenadj ''
 stub ss '[ -z "${FAKE_TAKEN:-}" ] || echo "LISTEN 0 128 0.0.0.0:80 0.0.0.0:* users:((\"$FAKE_TAKEN\",pid=1,fd=3))"'
-stub ufw '[ "$1" != status ] || [ -z "${FAKE_UFW:-}" ] || echo "Status: active"'
+stub ufw '[ "$1" != status ] || [ -z "${FAKE_UFW:-}" ] || { echo "Status: active"; [ "${2:-}" != numbered ] || printf "[ 1] 22/tcp ALLOW IN Anywhere\n[ 2] 8080/tcp ALLOW IN 10.0.0.0/8 # MeshKiln\n[ 3] 224.0.0.251 5353/udp ALLOW IN Anywhere # MeshKiln\n"; }'
 # A computer with a built-in AMD chip: GB of memory in all, GB the chip may use.
 amd() {
   d=$t/sys/class/drm/card0/device; mkdir -p "$d" "$t/mod" "$t/sys/devices/system/cpu/cpu0/cpufreq"
@@ -36,8 +36,11 @@ amd() {
 }
 stub nvidia-smi 'case "$*" in *compute_cap*) echo 8.9 ;; *) [ -n "${FAKE_NVIDIA:-}" ] && echo "GPU 0: stand-in" ;; esac'
 stub make 'mkdir -p build/engine; for f in trellis-cli meshkiln-finish; do printf "#!/bin/sh\n" > build/engine/$f; chmod +x build/engine/$f; done'
-# curl: headers (with a checksum if FAKE_SUM is set), a small file, or the page's answer.
-stub curl 'case "$*" in *sSI*) [ -z "${FAKE_SUM:-}" ] || echo "x-linked-etag: \"$FAKE_SUM\"" ;; esac; while [ $# -gt 0 ]; do [ "$1" = -o ] && [ "$2" != /dev/null ] && echo weights > "$2"; shift; done'
+# curl: headers (with a checksum if FAKE_SUM is set), a small file, or the page's answer. What is published as
+# safetensors only is a real one, of one table of four numbers, for bin/meshkiln to write as the engine reads it.
+j='{"w":{"dtype":"F32","shape":[2,2],"data_offsets":[0,16]}}'
+{ printf "\\$(printf %03o ${#j})\\0\\0\\0\\0\\0\\0\\0%s" "$j"; printf '\0\0\200\077\0\0\0\100\0\0\100\100\0\0\200\100'; } > "$t/tiny.safetensors"
+stub curl 'case "$*" in *sSI*) [ -z "${FAKE_SUM:-}" ] || echo "x-linked-etag: \"$FAKE_SUM\"" ;; esac; while [ $# -gt 0 ]; do [ "$1" = -o ] && [ "$2" != /dev/null ] && case "$2" in *_mv.safetensors.part) cp "'"$t"'/tiny.safetensors" "$2" ;; *) echo weights > "$2" ;; esac; shift; done'
 fresh() {
   rm -rf "$t/kiln" "$t/calls" "$t/units"; mkdir -p "$t/kiln/src" "$t/kiln/external/INIx" "$t/kiln/external/trellis.cpp" "$t/kiln/external/stable-diffusion.cpp" "$t/kiln/external/manifold" "$t/units"; : > "$t/calls"
   cp "$repo/install_linux.sh" "$t/kiln/"; cp -R "$repo/deploy" "$repo/tools" "$repo/bin" "$t/kiln/"
@@ -53,8 +56,9 @@ run --yes; ok "installs" '[ "$rc" -eq 0 ]'
 ok "f16 is turned on" '[ "$(get engine.models)" = models-f16 ]'
 ok "f16 starts with the usual 12 steps" '[ "$(get shape.steps)" = 12 ]'
 ok "the threads of all cores but one" '[ "$(get engine.threads)" = 6 ]'
-ok "all three types are complete" '[ "$(ls "$t/kiln/models-f16"/*.gguf | wc -l)" -eq 20 ] && [ "$(ls "$t/kiln/models-q4"/*.gguf | wc -l)" -eq 20 ] && [ "$(ls "$t/kiln/models-q8"/*.gguf | wc -l)" -eq 20 ]'
-ok "the other AI models, for every Detail, from their own places and stored once" 'calls "direct3d-v3-gguf/resolve/main/d3dv3_1536.gguf" && calls "vegax87/Pixal3D/resolve/main/pixal3d_naf.gguf" && calls "trellis2-gguf/resolve/main/shape_enc.gguf" && [ "$(ls "$t/kiln/models-extra"/*.gguf | wc -l)" -eq 10 ] && [ "$t/kiln/models-extra/d3dv3_512.gguf" -ef "$t/kiln/models-q4/d3dv3_512.gguf" ] && [ "$(grep -c "curl -fL.*d3dv3_512" "$t/calls")" -eq 1 ]'
+ok "all three types are complete" '[ "$(ls "$t/kiln/models-f16"/*.gguf | wc -l)" -eq 24 ] && [ "$(ls "$t/kiln/models-q4"/*.gguf | wc -l)" -eq 24 ] && [ "$(ls "$t/kiln/models-q8"/*.gguf | wc -l)" -eq 24 ]'
+ok "the other AI models, for every Detail, from their own places and stored once" 'calls "direct3d-v3-gguf/resolve/main/d3dv3_1536.gguf" && calls "vegax87/Pixal3D/resolve/main/pixal3d_naf.gguf" && calls "trellis2-gguf/resolve/main/shape_enc.gguf" && [ "$(ls "$t/kiln/models-extra"/*.gguf | wc -l)" -eq 14 ] && [ "$t/kiln/models-extra/d3dv3_512.gguf" -ef "$t/kiln/models-q4/d3dv3_512.gguf" ] && [ "$(grep -c "curl -fL.*d3dv3_512" "$t/calls")" -eq 1 ]'
+ok "Look-alike from several pictures: its makers' files, written as the engine reads them by MeshKiln itself, and not kept" 'calls "TencentARC/Pixal3D/resolve/main/ckpts/ss_flow_img_dit_1_3B_64_bf16_mv.safetensors" && calls "ckpts/slat_flow_imgshape2tex_dit_1_3B_1024_bf16_mv.json" && [ "$(head -c 4 "$t/kiln/models-extra/pixal3d_mv_ss_flow.gguf")" = GGUF ] && [ "$(tail -c 32 "$t/kiln/models-extra/pixal3d_mv_tex_flow_1024.gguf" | od -An -tx1 | tr -d " \n" | cut -c1-16)" = 003c004000420044 ] && [ "$t/kiln/models-extra/pixal3d_mv_shape_flow_512.gguf" -ef "$t/kiln/models-f16/pixal3d_mv_shape_flow_512.gguf" ] && [ -z "$(ls "$t/kiln/models-extra" | grep -v "gguf")" ]'
 ok "every picture model, and the program that draws, for this card" '[ "$(ls "$t/kiln/models-image" | wc -l)" -eq 10 ] && calls "Qwen-Image-2.1-Turbo-GGUF" && calls "leejet/Qwen-Image-2.1-GGUF/resolve/main/qwen_image_2.1-Q8_0.gguf" && calls "flux-3-image-klein-GGUF" && calls "make UPDATE=0 painter .*PAINTER_FLAGS=-DSD_VULKAN=ON" && [ "$(get draw.model)" = turbo ]'
 ok "the program that cuts, and the one that keeps the picture model" 'calls "make UPDATE=0 splitter"'
 ok "the shared files are stored once" '[ "$t/kiln/models-q4/birefnet.gguf" -ef "$t/kiln/models-q8/birefnet.gguf" ] && [ "$t/kiln/models-q4/ss_dec.gguf" -ef "$t/kiln/models-f16/ss_dec.gguf" ] && ! [ "$t/kiln/models-q4/ss_flow.gguf" -ef "$t/kiln/models-q8/ss_flow.gguf" ]'
@@ -69,10 +73,19 @@ ok "the service is started" 'calls "systemctl enable meshkiln" && calls "systemc
 : > "$t/calls"; run --yes; ok "a second run keeps later choices" '[ "$rc" -eq 0 ] && [ "$(get engine.models)" = models-q8 ] && [ "$(get server.host)" = 127.0.0.1 ] && [ "$(get server.port)" = 8123 ]'
 ok "and downloads nothing again" '! calls "gguf" && ! calls safetensors'
 rm -r "$t/kiln/models-f16" "$t/kiln/models-q8/dinov3.gguf"; : > "$t/kiln/models-q4/tex_dec.gguf"; : > "$t/calls"; run --yes
-ok "files that are missing or empty come on any run, and only those" '[ "$rc" -eq 0 ] && [ "$(ls "$t/kiln/models-f16"/*.gguf | wc -l)" -eq 20 ] && [ -s "$t/kiln/models-q8/dinov3.gguf" ] && [ -s "$t/kiln/models-q4/tex_dec.gguf" ] && [ "$(grep -c "curl -fL" "$t/calls")" -eq 10 ] && [ "$(get engine.models)" = models-q8 ]'
+ok "files that are missing or empty come on any run, and only those" '[ "$rc" -eq 0 ] && [ "$(ls "$t/kiln/models-f16"/*.gguf | wc -l)" -eq 24 ] && [ -s "$t/kiln/models-q8/dinov3.gguf" ] && [ -s "$t/kiln/models-q4/tex_dec.gguf" ] && [ "$(grep -c "curl -fL" "$t/calls")" -eq 10 ] && [ "$(get engine.models)" = models-q8 ]'
 run --yes --use q16 --no-service; ok "q16 means f16" '[ "$rc" -eq 0 ] && [ "$(get engine.models)" = models-f16 ]'
 run --yes --use q4 --port 8090; ok "--use and --port win" '[ "$(get engine.models)" = models-q4 ] && [ "$(get server.port)" = 8090 ]'
 run --uninstall; ok "--uninstall removes only the service" '[ "$rc" -eq 0 ] && [ ! -e "$u" ] && [ -e "$t/kiln/meshkiln.ini" ] && [ -e "$t/kiln/models-q4/ss_flow.gguf" ]'
+run --uninstall; ok "a second --uninstall finds nothing to do, and says so" '[ "$rc" -eq 0 ] && grep -q "was not installed" "$t/out" && [ -e "$t/kiln/models-q4/ss_flow.gguf" ]'
+run --yes --no-weights; mkdir -p "$t/kiln/converted" "$t/kiln/work/pictures"; echo solid > "$t/kiln/converted/mine.stl"; echo png > "$t/kiln/work/pictures/mine.png"
+run --uninstall-all; ok "--uninstall-all asks first, and changes nothing without an answer" '[ "$rc" -ne 0 ] && [ -e "$u" ] && [ -e "$t/kiln/models-q4/ss_flow.gguf" ] && grep -q "models-extra" "$t/out"'
+: > "$t/calls"; FAKE_UFW=1; export FAKE_UFW; run --uninstall-all --yes; unset FAKE_UFW
+ok "--uninstall-all removes the service and deletes the downloaded AI models" '[ "$rc" -eq 0 ] && [ ! -e "$u" ] && [ -z "$(ls -d "$t/kiln"/models-* 2>/dev/null)" ]'
+ok "and keeps the settings, the finished models, the pictures and the program" '[ -e "$t/kiln/meshkiln.ini" ] && [ -e "$t/kiln/converted/mine.stl" ] && [ -e "$t/kiln/work/pictures/mine.png" ] && [ -x "$t/kiln/bin/meshkiln" ]'
+ok "what the firewall let in for MeshKiln is taken back, the last first, and nothing else" 'grep -n "ufw --force delete" "$t/calls" | tr "\n" " " | grep -q "delete 3 .*delete 2 " && ! calls "ufw --force delete 1"'
+run --uninstall-all --yes; ok "a second --uninstall-all is harmless" '[ "$rc" -eq 0 ] && grep -q "no AI models to delete" "$t/out" && [ -e "$t/kiln/converted/mine.stl" ]'
+run --uninstall-all --yes --dir "$t/nowhere"; ok "--uninstall-all still means this copy, whatever --dir says" '[ "$rc" -eq 0 ]'
 
 fresh; rm "$t/dri/renderD128"; run --yes --no-weights --no-service --this-computer
 ok "no card: processor, said plainly" '[ "$rc" -eq 0 ] && [ "$(get engine.gpu)" = -1 ] && [ "$(get engine.require_gpu)" = off ] && grep -q "can take hours" "$t/out"'

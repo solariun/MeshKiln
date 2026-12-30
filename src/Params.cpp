@@ -52,28 +52,32 @@ inix::Schema build() {
     s.real("image.blend", 2).label("View blending").group("Several pictures")
         .effect("Sides melt into each other.", "Each side follows its own picture more sharply; seams can show.").range(0.1, 10).step(0.1)
         .help("Only with several views: higher trusts each view more strictly for the side it faces.")
-        .tag("generate").advanced();
+        .when("shape.model=trellis").tag("generate").advanced();
     s.real("image.yaw", 0).label("View angle offset").group("Several pictures").unit("\xC2\xB0").range(-180, 180).step(1)
         .help("Only with several views: added to every view's angle when the front picture is not straight on.")
-        .tag("generate").advanced();
+        .when("shape.model=trellis").tag("generate").advanced();
     s.toggle("image.turns", true).label("Views take turns").group("Several pictures")
         .effect("With all four sides, front and back guide one step and the two sides the next: about a fifth less time at Detail 512, more at 1024.", "Every view guides every step: slower, and it looked the same.")
         .help("Only with all four views. Each step costs the graphics chip one pass for each view it uses.")
-        .tag("generate").advanced();
+        .when("shape.model=trellis").tag("generate").advanced();
     s.choice("image.stages", "all").label("Views guide").group("Several pictures")
         .option("all", "Everything")
         .option("shape,tex", "Surface only")
         .option("ss,shape", "Shape only")
         .option("ss", "Rough form only")
         .help("Which steps use all the views; the others use the front one. Surface only: the pose comes from the front, so a back drawn in another pose adds an arm or a leg less often. Not never: look at the views first.")
-        .tag("generate").advanced();
+        .when("shape.model=trellis").tag("generate").advanced();
 
     s.choice("shape.model", "trellis").label("Made by").group("Model")
         .option("trellis", "Everyday", "Most things. Clean faces.")
         .option("pixal3d", "Look-alike", "Can add odd parts. Check all sides.")
         .option("direct3d", "Sharpest", "Fur, armor, fine detail. Slowest.")
-        .help("Which AI model makes the shape: TRELLIS.2 (Everyday), Pixal3D (Look-alike) or Direct3D-V3 (Sharpest). The last two use the front picture only.")
+        .help("Which AI model makes the shape: TRELLIS.2 (Everyday), Pixal3D (Look-alike) or Direct3D-V3 (Sharpest). Sharpest uses the front picture only; Look-alike takes more sides where its files for that are installed.")
         .tag("generate");
+    s.real("shape.fov", 20).label("Lens of the picture").group("Model")
+        .effect("A picture from far away, as statues are drawn.", "A picture from close by with a wide lens. With the wrong lens the model leans and its underside is slanted.").unit("\xC2\xB0").range(10, 90).step(1)
+        .help("Look-alike builds the shape through the camera that took the picture, so it has to be told how wide that camera saw. Statues drawn here look as if seen from far away: 20. A phone photo from close by is about 50 to 70.")
+        .when("shape.model=pixal3d").tag("generate").advanced();
     s.choice("shape.resolution", "512").label("Detail").group("Quality")
         .option("512", "512", "One network. A few minutes on a recent graphics chip, about 10 on an M2.")
         .option("1024", "1024", "Finer surface, a second network, far longer.")
@@ -158,6 +162,10 @@ inix::Schema build() {
         .effect("The plate ends close to the model.", "A wider plate that tips over less.").unit("mm").range(0, 100).step(0.5)
         .help("How far the plate reaches past the model.")
         .when("print.base!=none").tag("generate");
+    s.toggle("print.upright", true).label("Stand upright").group("Position")
+        .effect("As it came, even leaning.", "A leaning model is stood up straight.")
+        .help("Turns a model that came out leaning until what it stands on lies level. Look-alike models lean when the lens of their picture is not the one it was told. Left alone where there is nothing level to stand on.")
+        .tag("generate").advanced();
     s.real("print.rotate_x", 0).label("Tilt forward").group("Position")
         .effect("Leans back.", "Leans forward.").unit("\xC2\xB0").range(-180, 180).step(1)
         .help("Turn about the left-right axis.")

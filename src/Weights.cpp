@@ -37,8 +37,10 @@ struct Extra { const char *id, *label, *says, *page; };
 const Extra kExtras[] = {
     {"direct3d", "Sharpest", "Takes the shape TRELLIS.2 makes and works out its surface anew, for finer detail. Slower than TRELLIS.2 alone at Detail 512.", "https://huggingface.co/ilintar/direct3d-v3-gguf"},
     {"pixal3d", "Look-alike", "TRELLIS.2 trained further to keep every part where the picture shows it.", "https://huggingface.co/vegax87/Pixal3D"},
+    {"pixal3d-views", "Look-alike from several pictures", "Look-alike trained to build from the front, the back and the sides together. Its makers publish it in another form; the installer writes it as the engine reads it.", "https://huggingface.co/TencentARC/Pixal3D"},
 };
-// detail: from which Detail it is needed; color: only for color. Sizes as published on 2026-12-26.
+// detail: from which Detail it is needed; color: only for color. Sizes as published on 2026-12-26; those of
+// pixal3d-views as `meshkiln --weights` writes them, there being no file to download (an empty source).
 struct ExtraFile { const char *model, *source, *name, *does; int detail; bool color; double bytes; };
 const ExtraFile kExtraFiles[] = {
     {"direct3d", "https://huggingface.co/ilintar/direct3d-v3-gguf", "dinov3_vithplus", "Looks at the picture more closely.", 512, false, 1682365792},
@@ -51,6 +53,10 @@ const ExtraFile kExtraFiles[] = {
     {"pixal3d", "https://huggingface.co/vegax87/Pixal3D", "pixal3d_naf", "Sharpens what was seen in the picture.", 512, false, 1334656},
     {"pixal3d", "https://huggingface.co/vegax87/Pixal3D", "pixal3d_shape_flow_1024", "Finer detail.", 1024, false, 2775572064},
     {"pixal3d", "https://huggingface.co/vegax87/Pixal3D", "pixal3d_tex_flow_1024", "Works out the colors.", 1024, true, 2775670368},
+    {"pixal3d-views", "", "pixal3d_mv_ss_flow", "Works out the rough form in 3D.", 512, false, 2681053184},
+    {"pixal3d-views", "", "pixal3d_mv_shape_flow_512", "Works out the detail of the shape.", 512, false, 2775572608},
+    {"pixal3d-views", "", "pixal3d_mv_shape_flow_1024", "Finer detail.", 1024, false, 2775572608},
+    {"pixal3d-views", "", "pixal3d_mv_tex_flow_1024", "Works out the colors.", 1024, true, 2775670912},
 };
 const size_t kExtraCount = sizeof kExtras / sizeof kExtras[0], kExtraFileCount = sizeof kExtraFiles / sizeof kExtraFiles[0];
 const size_t kTypeCount = sizeof kTypes / sizeof kTypes[0], kFileCount = sizeof kFiles / sizeof kFiles[0];
@@ -85,19 +91,27 @@ std::string weightsFolder(const Values& v, const std::string& type) {
     return "";
 }
 
-std::string modelFault(const std::string& folder, const std::string& model, const std::string& detail, bool color, size_t pictures) {
+bool lookSides(const Values& v) {
+    const std::string program = text(v, "engine.program");
+    const size_t s = program.rfind('/');
+    return isDir((s == std::string::npos ? std::string() : program.substr(0, s + 1)) + "meshkiln-views");
+}
+
+std::string modelFault(const std::string& folder, const std::string& model, const std::string& detail, bool color, size_t pictures, bool sides) {
     if (model.empty() || model == "trellis") return "";
     std::string label = model;
     for (size_t i = 0; i < kExtraCount; ++i) if (model == kExtras[i].id) label = kExtras[i].label;
     const int cells = std::atoi(detail.c_str());
-    if (pictures > 1) return label + " uses the front picture only. Turn \"More sides\" off, or choose Everyday.";
+    const bool views = pictures > 1 && model == "pixal3d" && sides;
+    if (pictures > 1 && !views) return label + " uses the front picture only. Turn \"More sides\" off, or choose Everyday.";
     if (model == "pixal3d" && color && cells < 1024) return "Look-alike has no colors at Detail 512. Choose 4K or more, or turn Color off.";
     for (size_t i = 0; i < kExtraFileCount; ++i) {
         const ExtraFile& f = kExtraFiles[i];
         struct stat st;
-        if (model != f.model || cells < f.detail || (f.color && !color)) continue;
+        const bool more = views && std::string(f.model) == "pixal3d-views";   // beside its own files, those for several pictures
+        if ((model != f.model && !more) || cells < f.detail || (f.color && !color)) continue;
         if (stat((folder + "/" + f.name + ".gguf").c_str(), &st) != 0 || st.st_size == 0)
-            return label + " needs " + f.name + ".gguf, which is not on this server yet. Run install_linux.sh again, or see the AI model page.";
+            return label + " needs " + f.name + ".gguf" + (more ? " for several pictures" : "") + ", which is not on this server yet. Run install_linux.sh again, or see the AI model page.";
     }
     return "";
 }
@@ -159,7 +173,7 @@ Json weights(const Values& v) {
             struct stat st;
             const bool there = stat((folder + "/" + f.name + ".gguf").c_str(), &st) == 0 && (double)st.st_size == f.bytes;
             bytes += f.bytes; ++all; have += there;
-            list.push(one.set("name", std::string(f.name) + ".gguf").set("does", f.does).set("bytes", f.bytes).set("have", there).set("link", std::string(f.source) + "/resolve/main/" + f.name + ".gguf?download=true"));
+            list.push(one.set("name", std::string(f.name) + ".gguf").set("does", f.does).set("bytes", f.bytes).set("have", there).set("link", *f.source ? std::string(f.source) + "/resolve/main/" + f.name + ".gguf?download=true" : std::string()));
         }
         extras.push(o.set("id", id).set("label", kExtras[e].label).set("says", kExtras[e].says).set("page", kExtras[e].page).set("bytes", bytes)
             .set("ready", have == all).set("have", (double)have).set("files", list).set("command", "sh tools/get-models.sh " + id + " " + folder));

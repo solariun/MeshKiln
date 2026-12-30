@@ -154,9 +154,17 @@
       return { p, u: Object.fromEntries(unis.map(u => [u, gl.getUniformLocation(p, u)])) };
     }
     buffer(data) { const gl = this.gl, b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); return b; }
-    // mesh from readStl/readGlb; height scales a GLB to its printed size
-    show(mesh, size, keep) {
+    // mesh from readStl/readGlb; height scales a GLB to its printed size; up is what is straight up for a GLB that leans
+    show(mesh, size, keep, up) {
       const gl = this.gl, pos = mesh.pos, lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
+      const s = up ? Math.hypot(up[0], up[1]) : 0;
+      if (s > 1e-6) {   // the same turn as the server's `upright`
+        const c = up[2], kx = up[1] / s, ky = -up[0] / s;
+        for (let i = 0; i < pos.length; i += 3) {
+          const x = pos[i], y = pos[i + 1], z = pos[i + 2], along = (kx * x + ky * y) * (1 - c);
+          pos[i] = x * c + ky * z * s + kx * along; pos[i + 1] = y * c - kx * z * s + ky * along; pos[i + 2] = z * c + (kx * y - ky * x) * s;
+        }
+      }
       const range = () => { lo.fill(1e9); hi.fill(-1e9); for (let i = 0; i < pos.length; i++) { const c = i % 3; if (pos[i] < lo[c]) lo[c] = pos[i]; if (pos[i] > hi[c]) hi[c] = pos[i]; } };
       range();
       const k = size ? size[2] / (hi[2] - lo[2]) : 1, off = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]];

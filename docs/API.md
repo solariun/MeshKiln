@@ -60,7 +60,7 @@ curl -H "X-Browser: my-secret-1234" -F picture=@cat.png -F "prompt=The same cat 
 |---|---|
 | `GET /api/models?q=&filter=&sort=&page=&per=` | `filter`: `color`, `plain`, `tight`. `sort`: `new`, `name`, `size`. Answers `items, total, page, pages` |
 | `POST /api/models?name=NAME` | Add an STL; the body is the file |
-| `GET /api/models/ID` | Title, size in mm, volume in cm3, triangles, separate shells, `watertight`, `parts` (its pieces and pins) or `parts_error`, the settings it was made with (`params`) and the type of the AI files (`weights`, from 2026-12-26 on) |
+| `GET /api/models/ID` | Title, size in mm, volume in cm3, triangles, separate shells, `watertight`, `parts` (its pieces and pins) or `parts_error`, the settings it was made with (`params`), the type of the AI files (`weights`, from 2026-12-26 on) and `upright`: for a colored copy that came out leaning, the direction that is straight up for it as `[x, y, z]`, else null. `/glb` is the file as it came; the STL is already stood up |
 | `GET /api/models/ID/stl`, `/obj`, `/glb`, `/thumb`, `/source` | Files. `?download` names the file; `?v=VERSION` lets browsers keep it |
 | `POST /api/models/ID/print` | `{"print.size": "50", "print.base": "round"}` writes the STL again without the engine. A model in pieces is cut again; `cutting` is that request |
 | `POST /api/models/ID/copy` | Like `print`, but saved as a new model, `title` naming it; the first stays. The change is in the new shape, so its `print.sharp` is 0 again. Answers 201 with the model |
@@ -75,8 +75,9 @@ curl -H "X-Browser: my-secret-1234" -F picture=@cat.png -F "prompt=The same cat 
 `GET /api/info` tells what is missing (`faults`), whether color and high detail are installed,
 page preferences, whether there is a password and whether you have the right. `GET /api/weights`
 lists the AI model's files: types, sizes, links, which are installed (`ready`) and in use (`used`),
-and in `extras` the other AI models. `model_faults` in `/api/info` says, for each of those, what keeps it from
-working at a detail, with and without color; choose one per request with `shape.model`.
+and in `extras` the other AI models; a file there with an empty `link` is not downloaded as it is but written by the installer. `model_faults` in `/api/info` says, for each of those, what keeps it from
+working at a detail, with and without color; choose one per request with `shape.model`. `look_sides` in `/api/info` is true where Look-alike (`pixal3d`) takes several pictures:
+the engine was built for it and the files are here. Then `back`, `right` and `left` may be sent with it as with Everyday, and a statue brings all its sides; else such a request is refused (422, or 503 naming the missing file) and a statue gives its front.
 `GET /api/jobs` says in `ai` which type is in use, whether it works, and which are complete.
 `GET /api/memory` says how full the graphics chip and the memory are, in bytes, for everyone: `chip` with `total`, `used`, `other`, `free`
 and `parts`, one `{kind, bytes}` for each program the server started that holds some (`picture`: a picture model, `shape`: a 3D model being made);

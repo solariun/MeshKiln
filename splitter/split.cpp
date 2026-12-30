@@ -256,6 +256,30 @@ int run(int argc, char** argv) {
         for (int a = 0; a < (int)kind.size(); ++a) for (int b = 0; b < (int)kind.size(); ++b)
             if (a != b && plan.cells[a] > 0 && plan.cells[b] >= plan.cells[a] && color(a) >= 0 && color(a) == color(b) && plan.touch[a][b] > 0.15 * std::pow(plan.cells[a], 2.0 / 3)) { plan.join(a, b); break; }
     }
+    // What the painter gave a colour of its own stays a piece however small: a spear, a horn, a feather.
+    if (!paint.seen.empty()) {
+        const size_t K = paint.colors.size();
+        std::vector<double> shows(kind.size() * K, 0), used(K, 0), size(kind.size(), 0);
+        for (size_t i = 0; i < s.faces(); ++i) {
+            const double a = length(s.across(i)) / 2;
+            size[piece[i]] += a;
+            for (int k = 0; k < Views::kViews; ++k) if (paint.seen[i * 4 + k] >= 0) { shows[piece[i] * K + paint.seen[i * 4 + k]] += a; used[paint.seen[i * 4 + k]] += a; }
+        }
+        plan.keep.assign(kind.size(), 0);
+        for (size_t a = 0; a < kind.size(); ++a) {
+            const double* x = &shows[a * K];
+            double all = 0;
+            for (size_t k = 0; k < K; ++k) all += x[k];
+            const size_t m = std::max_element(x, x + K) - x;
+            if (all > 0.2 * size[a] && x[m] > 0.6 * all && x[m] > 0.15 * used[m]) plan.keep[a] = (int)m + 1;
+        }
+    }
+    {   // The smallest piece is meant for a model of 100 mm: a smaller model has smaller pieces.
+        Vec lo = s.v[0], hi = s.v[0];
+        for (const Vec& p : s.v) { lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)}; hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)}; }
+        const double tall = std::max({hi.x - lo.x, hi.y - lo.y, hi.z - lo.z}) / 100;
+        if (tall < 1) smallest *= tall * tall * tall;
+    }
     plan.tidy();
     plan.shrink(smallest, 5, most);
     plan.flatten(threads);
