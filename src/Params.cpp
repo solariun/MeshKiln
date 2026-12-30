@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "Params.h"
 
+#include <algorithm>
+#include <cctype>
+
 #include <cstdlib>
 
 namespace mk {
@@ -285,6 +288,16 @@ inix::Schema build() {
         .effect("By shape alone: seconds, but clothes stay with the body.", "The picture model colours each part first: a few minutes, better parts.")
         .help("The picture model paints the model from four sides, one colour for each part, and the cuts follow the colours. Without a picture model on this server, the shape alone decides.")
         .when("parts.cut!=off").tag("generate").advanced();
+    s.text("parts.list", "").length(0, 1500).label("The pieces").group("Pieces")
+        .help("What each piece is, in your own words, one colour for each: \"RED: the head with the helmet; BLUE: the body; ORANGE: the spears on the back\". "
+              "The picture model paints the model in these colours and the cuts follow them. Empty: the usual pieces of a model kit. "
+              "Colours: RED, BLUE, YELLOW, GREEN, MAGENTA, CYAN, ORANGE, PURPLE.")
+        .check([](const std::string& v) { std::vector<Piece> p; std::string e; return v.empty() || piecesOf(v, p, e) ? std::string() : e; })
+        .when("parts.cut!=off").when("parts.paint=on").tag("generate").advanced();
+    s.toggle("parts.first", false).label("Show the parts before cutting").group("Pieces")
+        .effect("Cut at once.", "The model is marked in colours and waits: you look, change the pieces if they are wrong, and then say cut.")
+        .help("The colours are kept with the model, so cutting afterwards takes seconds.")
+        .when("parts.cut!=off").when("parts.paint=on").tag("generate").advanced();
     s.real("parts.fit", 0.12).label("Room in the joints").group("Pieces")
         .effect("Tight: for a well tuned printer.", "Loose: goes together easily, may need a drop of glue.").unit("mm").range(0, 0.5).step(0.01)
         .help("The gap left on every side of a pin and between two pieces. The small test block that comes with the pieces shows which gap clicks and holds on your printer; its dots 1 to 5 mean 0.05, 0.10, 0.15, 0.20 and 0.28 mm.")
@@ -375,6 +388,47 @@ inix::Schema build() {
     return s;
 }
 }  // namespace
+
+const char* const kPaints[8][2] = {{"RED", "#ff0000"}, {"BLUE", "#0000ff"}, {"YELLOW", "#ffe600"}, {"GREEN", "#00c000"},
+                                   {"MAGENTA", "#ff00ff"}, {"CYAN", "#00ffff"}, {"ORANGE", "#ff8000"}, {"PURPLE", "#8000ff"}};
+
+std::string usualPieces(bool small) {
+    return std::string("RED: the whole head, with face, hair, helmet, hat and horns; ") +
+        (small ? "BLUE: the whole upper body, with neck, chest and belt; ORANGE: both arms, with shoulder armour, sleeves, elbows, gloves and hands; "
+               : "BLUE: the whole upper body, with neck, chest, both arms, sleeves, shoulder armour, elbows, gloves, hands and belt; ") +
+        "YELLOW: the whole lower body, with hips, skirt, both legs, trousers, knees, boots and feet; GREEN: the cape, cloak, wings or tail; "
+        "MAGENTA: every thing held in a hand, such as a sword or a shield, all of it; CYAN: the stand under the feet";
+}
+
+bool piecesOf(const std::string& list, std::vector<Piece>& out, std::string& err) {
+    out.clear();
+    for (size_t at = 0; at <= list.size();) {
+        const size_t end = std::min(list.find(';', at), list.size());
+        std::string one = list.substr(at, end - at);
+        at = end + 1;
+        const size_t a = one.find_first_not_of(" \t"), colon = one.find(':');
+        if (a == std::string::npos) continue;   // nothing between two semicolons
+        if (colon == std::string::npos) { err = "Give each piece a colour and what it is, like \"RED: the head\"."; return false; }
+        Piece p;
+        for (size_t i = a; i < colon; ++i) if (one[i] != ' ') p.color += (char)std::toupper((unsigned char)one[i]);
+        for (size_t i = colon + 1; i < one.size(); ++i) {
+            const unsigned char c = (unsigned char)one[i];
+            if (c < 32 || c == 127) continue;
+            if (c == ' ' && (p.words.empty() || p.words[p.words.size() - 1] == ' ')) continue;
+            p.words += (char)c;
+        }
+        while (!p.words.empty() && (p.words[p.words.size() - 1] == ' ' || p.words[p.words.size() - 1] == '.')) p.words.erase(p.words.size() - 1);
+        bool known = false;
+        for (size_t i = 0; i < sizeof kPaints / sizeof kPaints[0]; ++i) known = known || p.color == kPaints[i][0];
+        if (!known) { err = "\"" + p.color.substr(0, 20) + "\" is not one of the colours: RED, BLUE, YELLOW, GREEN, MAGENTA, CYAN, ORANGE, PURPLE."; return false; }
+        for (size_t i = 0; i < out.size(); ++i) if (out[i].color == p.color) { err = p.color + " is given twice. Each piece needs a colour of its own."; return false; }
+        if (p.words.empty()) { err = "Say what the " + p.color + " piece is."; return false; }
+        if (p.words.size() > 160) { err = "The " + p.color + " piece has too many words: 160 letters at most."; return false; }
+        out.push_back(p);
+    }
+    if (out.size() < 2 || out.size() > 8) { err = "Give two to eight pieces."; return false; }
+    return true;
+}
 
 const inix::Schema& schema() {
     static const inix::Schema s = build();

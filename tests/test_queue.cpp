@@ -650,7 +650,7 @@ int main() {
 
         // Pieces: cut with the model, again later, and at a new size; a failure leaves the model alone.
         {
-            q.painter([&](const std::string& sheet, bool small, const std::string& out, const std::string& l, const std::function<bool()>& halted, const std::function<void(double)>& tell) { return draw.colorParts(sheet, small, out, l, halted, tell); });
+            q.painter([&](const std::string& sheet, bool small, const std::string& list, int again, const std::string& out, const std::string& l, const std::function<bool()>& halted, const std::function<void(double)>& tell) { return draw.colorParts(sheet, small, list, again, out, l, halted, tell); });
             const auto state = [&](const std::string& id) { const Json r = ann.get("/api/jobs").get("recent"); for (size_t i = 0; i < r.size(); ++i) if (r.at(i).get("id").asString() == id) return r.at(i); return Json::object(); };
             const auto over = [&](const std::string& id) { return waitFor([&]() { return !state(id).get("state").asString().empty(); }); };
             const std::string job = idOf(ann.send("Cut me", pic, "parts.cut", "few"));
@@ -671,6 +671,26 @@ int main() {
             CHECK(zip.status == 200 && zip.type == "application/zip" && zip.body.compare(0, 4, "PK\3\4") == 0 && zip.body.find("01.stl") != std::string::npos && zip.body.find("How it goes together.txt") != std::string::npos);
             writeFile(d + "/p.zip", zip.body);
             CHECK(std::system(("command -v unzip > /dev/null || exit 0; unzip -tq " + d + "/p.zip > /dev/null").c_str()) == 0);
+            // The parts first: marked in colours with a person's own pieces, looked at, and then cut exactly so.
+            {
+                const std::string own = "RED: the head; BLUE: the body with both arms; ORANGE: the spears on the back", ask = "{\"parts.cut\":\"few\",\"parts.list\":\"" + own + "\"";
+                CHECK(Draw::partsWords("", false) == "The picture shows one grey statue from four sides: front, right, back, left. Repaint it with only six flat colours, as a map of its main body parts. RED: the whole head, with face, hair, helmet, hat and horns. BLUE: the whole upper body, with neck, chest, both arms, sleeves, shoulder armour, elbows, gloves, hands and belt. YELLOW: the whole lower body, with hips, skirt, both legs, trousers, knees, boots and feet. GREEN: the cape, cloak, wings or tail. MAGENTA: every thing held in a hand, such as a sword or a shield, all of it. CYAN: the stand under the feet. Each part is one solid colour from edge to edge, without any other colour inside it. The same part has the same colour in all four views. No shading, no light, no lines, no texture. Keep every outline, pose and position exactly as it is. White background.");   // the words measured with Turbo (D26)
+                CHECK(Draw::partsWords("", true).find("only seven flat colours") != std::string::npos && Draw::partsWords("", true).find("belt. ORANGE: both arms, with shoulder armour, sleeves, elbows, gloves and hands. YELLOW:") != std::string::npos);
+                CHECK(Draw::partsWords(own, false).find("only three flat colours, as a map of the pieces of a model kit. RED: the head. BLUE: the body with both arms. ORANGE: the spears on the back. Each piece is one solid") != std::string::npos);
+                CHECK(ann.ask("POST", at + "/cut", "{\"parts.list\":\"RED: the head\"}").status == 422 && ann.ask("POST", at + "/cut", "{\"parts.list\":\"RED: a; red: b\"}").status == 422 &&
+                      ann.ask("POST", at + "/cut", "{\"parts.list\":\"PINK: a; RED: b\"}").status == 422 && ann.ask("POST", at + "/cut", "{\"parts.list\":\"the head; the body\"}").status == 422);
+                CHECK(ann.get("/api/info").get("pieces").get("paints").size() == 8 && ann.get("/api/info").get("pieces").get("normal").asString().find("RED: the whole head") == 0 && ann.get("/api/info").get("pieces").get("many").asString().find("ORANGE: both arms") != std::string::npos);
+                CHECK(ann.ask("GET", at + "/map").status == 200 && ann.get(at).get("marked").get("key").asString() == "normal");   // every painted cut leaves its colours with the model
+                const std::string look = idOf(ann.ask("POST", at + "/cut", ask + ",\"parts.first\":\"on\"}"));
+                CHECK(over(look) && state(look).get("state").asString() == "done" && state(look).get("first").asBool());
+                CHECK(ann.get(at).get("marked").get("list").asString() == own && ann.get(at).get("marked").get("tries").asNumber() == 1 && ann.ask("GET", at + "/map").status == 200);
+                CHECK(ann.get(at).get("parts").get("parts").size() == 2 && ann.get(at).get("params").get("parts.list").asString().empty() && ann.ask("GET", "/api/jobs/" + look + "/log").body.find("--most ") == std::string::npos);   // nothing was cut
+                const std::string twice = idOf(ann.ask("POST", at + "/cut", ask + ",\"parts.first\":\"on\"}"));   // painted again, as another try
+                CHECK(over(twice) && state(twice).get("state").asString() == "done" && ann.get(at).get("marked").get("tries").asNumber() == 2);
+                const std::string so = idOf(ann.ask("POST", at + "/cut", ask + "}"));
+                CHECK(over(so) && state(so).get("state").asString() == "done" && !state(so).get("first").asBool() && ann.get(at).get("parts").get("parts").size() == 2 && ann.get(at).get("params").get("parts.list").asString() == own);
+                CHECK((log = ann.ask("GET", "/api/jobs/" + so + "/log").body).find("The parts as they were marked before.") != std::string::npos && log.find(m + ".map.png") != std::string::npos && ann.get(at).get("marked").get("tries").asNumber() == 2);
+            }
             const std::string many = idOf(ann.ask("POST", at + "/cut", "{\"parts.cut\":\"many\",\"parts.paint\":\"off\"}"));
             CHECK(over(many) && state(many).get("state").asString() == "failed" && state(many).get("error").asString().find("not closed") != std::string::npos && ann.ask("GET", at + "/stl").status == 200);
             CHECK(ann.ask("POST", at + "/cut", "{\"mesh.faces\":\"1\"}").status == 422 && ann.ask("GET", at + "/parts").status == 404 && !ann.get(at).get("parts_error").asString().empty());
@@ -678,6 +698,7 @@ int main() {
             CHECK(over(again) && state(again).get("state").asString() == "done" && ann.get(at).get("parts").get("parts").size() == 2);
             Json sized; Json::parse(host.ask("POST", at + "/print", "{\"print.size\":\"50\"}").body, sized);
             CHECK(!sized.get("cutting").asString().empty() && over(sized.get("cutting").asString()) && ann.get(at).get("parts").get("parts").size() == 2);
+            CHECK(ann.ask("GET", at + "/map").status == 404 && !ann.get(at).get("marked").isObject());   // the colours were for the old shape; this cut went by shape alone
             const std::string bad = idOf(ann.send("Whole", pic, "parts.cut", "many"));
             CHECK(over(bad) && state(bad).get("state").asString() == "done" && !ann.get("/api/models/" + state(bad).get("model").asString()).get("parts_error").asString().empty());
             // Saved as new: another model with the change in its shape, neutral itself; the first stays as it was.

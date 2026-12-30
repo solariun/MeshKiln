@@ -752,7 +752,23 @@ std::string Draw::run(const std::vector<std::string>& argv, const std::string& l
     return "";
 }
 
-std::string Draw::colorParts(const std::string& sheet, bool small, const std::string& out, const std::string& log,
+// A fixed legend, one colour for each part a model kit would have. Asked for "every separate part" the
+// model colours buckles and knee pads, and the pieces make no sense. A person's own list says "pieces" (E79).
+std::string Draw::partsWords(const std::string& list, bool small) {
+    std::vector<Piece> rows;
+    std::string err;
+    const bool own = !list.empty() && piecesOf(list, rows, err);
+    if (!own) piecesOf(usualPieces(small), rows, err);
+    const char* const count[] = {"", "", "two", "three", "four", "five", "six", "seven", "eight"};
+    const std::string part = own ? "piece" : "part";
+    std::string words = std::string("The picture shows one grey statue from four sides: front, right, back, left. Repaint it with only ") + count[rows.size()] + " flat colours, " +
+        (own ? "as a map of the pieces of a model kit. " : "as a map of its main body parts. ");
+    for (size_t i = 0; i < rows.size(); ++i) words += rows[i].color + ": " + rows[i].words + ". ";
+    return words + "Each " + part + " is one solid colour from edge to edge, without any other colour inside it. The same " + part + " has the same colour in all four views. "
+        "No shading, no light, no lines, no texture. Keep every outline, pose and position exactly as it is. White background.";
+}
+
+std::string Draw::colorParts(const std::string& sheet, bool small, const std::string& list, int again, const std::string& out, const std::string& log,
                              const std::function<bool()>& halted, const std::function<void(double)>& tell) const {
     // Measured with Turbo, which keeps every outline in place; the others only when it is not here.
     const Values s = settings_.all();
@@ -761,18 +777,9 @@ std::string Draw::colorParts(const std::string& sheet, bool small, const std::st
     const Painter* p = painter(model);
     if (!p || !lacks(*p, s).empty()) return "no picture model is on this server";
     if (access(text(s, "draw.program").c_str(), X_OK) != 0) return "the program that draws is not built";
-    // A fixed legend, one colour for each part a model kit would have. Asked for "every separate part" the
-    // model colours buckles and knee pads, and the pieces make no sense.
-    const std::string words = std::string("The picture shows one grey statue from four sides: front, right, back, left. Repaint it with only ") + (small ? "seven" : "six") + " flat colours, as a map of its main body parts. "
-        "RED: the whole head, with face, hair, helmet, hat and horns. " +
-        (small ? "BLUE: the whole upper body, with neck, chest and belt. ORANGE: both arms, with shoulder armour, sleeves, elbows, gloves and hands. "
-               : "BLUE: the whole upper body, with neck, chest, both arms, sleeves, shoulder armour, elbows, gloves, hands and belt. ") +
-        "YELLOW: the whole lower body, with hips, skirt, both legs, trousers, knees, boots and feet. GREEN: the cape, cloak, wings or tail. "
-        "MAGENTA: every thing held in a hand, such as a sword or a shield, all of it. CYAN: the stand under the feet. "
-        "Each part is one solid colour from edge to edge, without any other colour inside it. The same part has the same colour in all four views. No shading, no light, no lines, no texture. "
-        "Keep every outline, pose and position exactly as it is. White background.";
+    const std::string words = partsWords(list, small);
     std::remove(out.c_str());
-    const std::string fault = make(model, words, 1024, 1024, 0, 7, std::vector<std::string>(1, sheet), out, log, halted,
+    const std::string fault = make(model, words, 1024, 1024, 0, 7 + std::max(0, again), std::vector<std::string>(1, sheet), out, log, halted,
                                   [&](int step, double part) { tell(step == 2 ? 0.1 * part : step == 3 ? 0.1 + 0.05 * part : 0.15 + 0.8 * part); });
     if (queue_.busy() > 1 && !settings_.on("draw.beside")) keepers_[0].stop();   // another model is being made beside this one
     return fault.empty() && fileSize(out) <= 0 ? "no picture came out" : fault;

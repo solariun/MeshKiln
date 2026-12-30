@@ -87,6 +87,10 @@ Response Web::info(const Request& r) const {
     const std::string dir = text(v, "engine.models") + "/";
     j.set("name", "MeshKiln").set("version", MESHKILN_VERSION).set("faults", f).set("view", view);
     j.set("high_detail", exists(dir + "shape_flow_1024.gguf"));
+    // The pieces of a model kit, as a list to start from, and the colours a list may use.
+    Json paints = Json::array(), pieces = Json::object();
+    for (size_t i = 0; i < sizeof kPaints / sizeof kPaints[0]; ++i) { Json c = Json::object(); paints.push(c.set("name", kPaints[i][0]).set("show", kPaints[i][1])); }
+    j.set("pieces", pieces.set("normal", usualPieces(false)).set("many", usualPieces(true)).set("paints", paints));
     j.set("color", exists(dir + "tex_flow_512.gguf") && exists(dir + "tex_dec.gguf"));
     // For each other AI model, what keeps it from working, by detail and color.
     const char* const details[] = {"512", "1024", "1536"};
@@ -327,7 +331,7 @@ Response Web::models(const Request& r) {
     if (!info.isObject()) return Response::error(404, "That model is not here any more.");
     const std::string title = info.get("title").asString();
     if (r.method == "GET" && kind.empty()) return done(info);
-    if (r.method == "GET" && (kind == "stl" || kind == "glb" || kind == "thumb" || kind == "source")) {
+    if (r.method == "GET" && (kind == "stl" || kind == "glb" || kind == "thumb" || kind == "source" || kind == "map")) {
         Response a;
         a.file = library_.file(id, kind);
         if (a.file.empty()) return Response::error(404, "This model has no such file.");

@@ -29,6 +29,9 @@ public:
                         const std::string& source, const Values& v, const Json& extra, std::string& err);
     // The pieces made from a model: takes over the files in `from`; `fault` says why there are none.
     bool setParts(const std::string& id, const std::string& from, const std::string& fault, const Values& v, std::string& err);
+    // The parts as the picture model marked them, kept with the model until its STL is written again. key: what was asked for.
+    std::string map(const std::string& id, const std::string& key, int* tries = NULL);   // the picture made for that, or ""; tries: how often it was painted
+    bool setMap(const std::string& id, const std::string& png, const std::string& key, const std::string& list, const std::string& cut);
     std::string part(const std::string& id, int n);              // the STL of piece n, 0 the pins, -1 all in place; "" when missing
     bool partsZip(const std::string& id, std::string& zip);
     bool resize(const std::string& id, const Values& v, std::string& err);  // same shape, new print settings

@@ -125,6 +125,13 @@ numbered in the order they go together, the pins, one more of each size than nee
 What the map shows in a colour of its own is a piece of its own however thin: a spear, a horn, a staff. With "Few" the
 smallest of them go back into what they touch; "Normal" and "Many" keep more of them apart.
 
+**You say what the pieces are.** On the Pieces page and under "Cut into pieces" on a model, "The pieces" lists them, one
+colour each, in plain words: change a line ("the long spear held in the hand"), take one out, or add one ("the spears on
+the back"). "Show me the parts first" has the picture model paint the model in those colours, which takes a few minutes;
+you see it from four sides beside the list and choose "Cut it like this", "Change the pieces" or "Paint it again". The
+cut then takes seconds, because it follows the picture you saw. "Cut at once" skips the look. Up to eight pieces can be
+named; the server needs a picture model for this.
+
 Each pin has two prongs with a bulge at both ends: they close on the way in and open in a chamber inside the hole, which
 holds the piece. A piece too thin for a hole, such as a shield,
 a cape or a stand, has its pins built in, and they click into the thicker piece. The Pieces view opens a little apart and

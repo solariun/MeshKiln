@@ -36,9 +36,11 @@ public:
     std::string file(const std::string& id) const;                                     // the PNG, or empty
     // Turns another model on, then loads it and draws a small test, told step by step in state.
     bool use(const std::string& model, const std::string& precision, std::string& err);   // precision: standard, full, or empty for as it is
-    // One flat colour for each part of a grey model seen from four sides. The caller has the chip.
-    std::string colorParts(const std::string& sheet, bool small, const std::string& out, const std::string& log,
+    // One flat colour for each part of a grey model seen from four sides. The caller has the chip. list: the pieces
+    // a person asked for (Params.h), or empty for those of a model kit; try: 0, and one more for each time it is painted again.
+    std::string colorParts(const std::string& sheet, bool small, const std::string& list, int again, const std::string& out, const std::string& log,
                            const std::function<bool()>& halted, const std::function<void(double)>& tell) const;
+    static std::string partsWords(const std::string& list, bool small);   // what the picture model is asked for that
     std::vector<std::string> command(const std::string& model, const std::string& prompt, int w, int h, int steps, long long seed,
                                      const std::vector<std::string>& from, const std::string& out) const;
 

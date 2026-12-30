@@ -109,6 +109,7 @@ std::string Library::file(const std::string& id, const std::string& kind) {
     if (kind == "stl") return dir() + "/" + id + ".stl";
     if (kind == "glb") p = exists(meta(id, ".color.glb")) ? meta(id, ".color.glb") : meta(id, ".glb");
     if (kind == "source") { p = meta(id, ".src.png"); if (!exists(p)) p = meta(id, ".src.jpg"); }
+    if (kind == "map") p = meta(id, ".map.png");
     if (kind == "thumb") {
         p = meta(id, ".png");
         std::lock_guard<std::mutex> lock(m_);
@@ -217,10 +218,34 @@ bool Library::setParts(const std::string& id, const std::string& from, const std
     removeTree(dir);
     if (fault.empty() && std::rename(fresh.c_str(), dir.c_str()) != 0) { err = "The pieces could not be saved."; return false; }
     j.set("parts", parts).set("parts_error", fault);
+    Json marked = j.get("marked");   // the pieces follow the colours it has, or they do not
+    if (marked.isObject()) {
+        const std::map<std::string, std::string>::const_iterator list = v.find("parts.list"), cut = v.find("parts.cut"), paint = v.find("parts.paint");
+        const std::string key = list != v.end() && !list->second.empty() ? list->second : cut != v.end() && cut->second == "many" ? "many" : "normal";
+        j.set("marked", marked.set("done", fault.empty() && paint != v.end() && paint->second == "on" && marked.get("key").asString() == key));
+    }
     Json p = j.get("params");
     if (!p.isObject()) p = Json::object();
     for (Values::const_iterator i = v.begin(); i != v.end(); ++i) if (startsWith(i->first, "parts.") && schema().find(i->first)->hasTag("generate")) p.set(i->first, i->second);
     return writeFile(meta(id, ".json"), j.set("params", p).dump());
+}
+
+std::string Library::map(const std::string& id, const std::string& key, int* tries) {
+    std::lock_guard<std::mutex> lock(m_);
+    const Json j = info(id), m = j.isObject() ? j.get("marked") : Json();
+    const bool same = m.isObject() && m.get("key").asString() == key && exists(meta(id, ".map.png"));
+    if (tries) *tries = same ? (int)m.get("tries").asNumber() : 0;
+    return same ? meta(id, ".map.png") : "";
+}
+
+bool Library::setMap(const std::string& id, const std::string& png, const std::string& key, const std::string& list, const std::string& cut) {
+    std::lock_guard<std::mutex> lock(m_);
+    Json j = info(id), m = Json::object();
+    std::string data;
+    if (!j.isObject() || !readFile(png, data) || !writeFile(meta(id, ".map.png"), data)) return false;
+    const Json old = j.get("marked");
+    m.set("key", key).set("list", list).set("cut", cut).set("done", false).set("tries", old.isObject() && old.get("key").asString() == key ? (int)old.get("tries").asNumber() + 1 : 1);
+    return writeFile(meta(id, ".json"), j.set("marked", m).dump());
 }
 
 std::string Library::part(const std::string& id, int n) {
@@ -297,7 +322,8 @@ bool Library::resize(const std::string& id, const Values& changes, std::string& 
     if (!writeStl(stl, m, text(v, "print.format") == "ascii")) { err = "The STL could not be written."; return false; }
     j.set("upright", picture(id, m, v));
     removeTree(meta(id, ".parts"));   // cut at the old size
-    j.set("params", added ? printed(j.get("params"), v) : printValues(v)).set("stats", statsJson(measure(m))).set("parts", Json()).set("parts_error", "");
+    std::remove(meta(id, ".map.png").c_str());   // and marked on the old shape
+    j.set("params", added ? printed(j.get("params"), v) : printValues(v)).set("stats", statsJson(measure(m))).set("parts", Json()).set("parts_error", "").set("marked", Json());
     return writeFile(meta(id, ".json"), j.dump());
 }
 
@@ -363,7 +389,7 @@ bool Library::remove(const std::string& id, std::string& err) {
         err = "The model could not be moved to the trash.";
         return false;
     }
-    const char* ext[] = {".json", ".png", ".glb", ".color.glb", ".tex.png", ".src.png", ".src.jpg", ".came.stl", ".parts"};
+    const char* ext[] = {".json", ".png", ".glb", ".color.glb", ".tex.png", ".src.png", ".src.jpg", ".came.stl", ".parts", ".map.png"};
     for (size_t i = 0; i < sizeof ext / sizeof ext[0]; ++i) std::rename(meta(id, ext[i]).c_str(), (trash + "/" + id + ext[i]).c_str());
     return true;
 }

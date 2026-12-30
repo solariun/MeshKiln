@@ -324,7 +324,7 @@ Json Queue::view(const Job& j, const std::string& owner) const {
     o.set("id", j.id).set("name", j.name).set("by", j.by).set("mine", !owner.empty() && j.owner == owner).set("state", j.state);
     o.set("created", j.created).set("started", j.started).set("finished", j.finished).set("stage", j.stage).set("progress", j.progress);
     o.set("error", j.error).set("model", j.model).set("views", j.pictures.size());
-    o.set("of", j.of).set("cut", cuts(j.v) ? text(j.v, "parts.cut") : "").set("tail", j.tail);
+    o.set("of", j.of).set("cut", cuts(j.v) ? text(j.v, "parts.cut") : "").set("first", cuts(j.v) && on(j.v, "parts.first") && on(j.v, "parts.paint")).set("tail", j.tail);
     o.set("detail", text(j.v, "shape.resolution")).set("ai", text(j.v, "shape.model")).set("steps", real(j.v, "shape.steps")).set("color", on(j.v, "texture.enabled"));
     return o;
 }
@@ -610,7 +610,8 @@ std::vector<std::string> Queue::cutCommand(const Job& j, const std::string& stl,
 }
 
 // The pieces of a finished model, left in dir/parts.
-std::string Queue::cut(const Job& j, const std::string& model, const std::string& dir, const std::atomic<bool>& halt) {
+std::string Queue::cut(const Job& j, const std::string& model, const std::string& dir, const std::atomic<bool>& halt, bool& marked, bool& kept) {
+    marked = kept = false;
     const Values s = settings_.all();
     const double begin = j.of.empty() ? j.share : 0;
     FILE* lf = std::fopen((dir + "/log.txt").c_str(), "ab");
@@ -665,19 +666,36 @@ std::string Queue::cut(const Job& j, const std::string& model, const std::string
             }
         }
     }
+    const bool first = on(j.v, "parts.first") && on(j.v, "parts.paint");   // only mark the parts, for somebody to look at
     if (fault.empty() && painter_ && on(j.v, "parts.paint")) {
-        show(0, "Looking at it from four sides");
-        std::vector<std::string> a;
-        a.push_back(text(s, "parts.program")); a.push_back("--sheet"); a.push_back(stl); a.push_back(dir + "/sheet.png");
-        const ProcessResult r = runProcess(a, priority, limit, halt, line);
-        if (r.code == 0 && !r.signal && !halt) {
-            show(0.02, "Marking the parts");
-            const std::string no = painter_(dir + "/sheet.png", text(j.v, "parts.cut") == "many", dir + "/map.png", dir + "/paint.txt", [&]() { return (bool)halt; }, [&](double p) { show(0.02 + 0.8 * p, ""); });
-            if (no.empty()) { map = dir + "/map.png"; from = 0.82; }
-            else if (lf) std::fprintf(lf, "No colours for the parts (%s); the shape alone decides.\n", no.c_str());
+        // What was asked for: a person's own pieces, or those of a model kit with or without the arms apart.
+        const bool small = text(j.v, "parts.cut") == "many";
+        const std::string list = text(j.v, "parts.list"), key = list.empty() ? (small ? "many" : "normal") : list;
+        int tries = 0;
+        const std::string before = library_.map(model, key, &tries);
+        if (!before.empty() && !first) {   // looked at and found good: the cut follows exactly that
+            map = before; kept = true;
+            if (lf) std::fprintf(lf, "The parts as they were marked before.\n");
+        } else {
+            show(0, "Looking at it from four sides");
+            std::vector<std::string> a;
+            a.push_back(text(s, "parts.program")); a.push_back("--sheet"); a.push_back(stl); a.push_back(dir + "/sheet.png");
+            const ProcessResult r = runProcess(a, priority, limit, halt, line);
+            std::string no = r.code == 0 && !r.signal ? "" : "the model could not be drawn from four sides";
+            if (no.empty() && !halt) {
+                show(0.02, "Marking the parts");
+                no = painter_(dir + "/sheet.png", small, list, tries, dir + "/map.png", dir + "/paint.txt", [&]() { return (bool)halt; }, [&](double p) { show(0.02 + (first ? 0.97 : 0.8) * p, ""); });
+                if (no.empty()) { map = dir + "/map.png"; from = 0.82; library_.setMap(model, map, key, list.empty() ? usualPieces(small) : list, text(j.v, "parts.cut")); }
+            }
+            if (!no.empty() && !halt) {
+                if (first) fault = "The parts could not be marked in colours: " + no + ".";
+                else if (lf) std::fprintf(lf, "No colours for the parts (%s); the shape alone decides.\n", no.c_str());
+            }
         }
     }
-    if (fault.empty() && !halt) {
+    if (fault.empty() && !halt && first && map.empty()) fault = "The parts could not be marked in colours: no picture model is on this server.";
+    if (fault.empty() && !halt && first) marked = true;
+    else if (fault.empty() && !halt) {
         const ProcessResult r = runProcess(cutCommand(j, stl, map, out, s), priority, limit, halt, line);
         if (r.timedOut) fault = "Cutting took longer than the limit in Settings.";
         else if (r.signal) fault = "The program that cuts crashed (signal " + num(r.signal) + ").";
@@ -801,15 +819,17 @@ void Queue::run(const std::string& id) {
     }
     const long long made = now();
     std::string uncut;
+    bool marked = false, kept = false;
     if (pieces && error.empty() && !halted && !model.empty()) {
         if (!only) {   // from here on a restart only has the pieces left to do
             std::lock_guard<std::mutex> lock(m_);
             for (Jobs::iterator i = jobs_.begin(); i != jobs_.end(); ++i) if (i->id == id) { i->model = i->of = model; saveJob(*i); }
         }
-        uncut = cut(j, model, dir, halt);
+        uncut = cut(j, model, dir, halt, marked, kept);
         halted = halt;
         std::string no;
-        if (!halted && !library_.setParts(model, dir + "/parts", uncut, j.v, no) && uncut.empty()) uncut = no;
+        // Only marked: the pieces it may have stay as they are until somebody says cut.
+        if (!halted && !(marked && uncut.empty()) && !library_.setParts(model, dir + "/parts", uncut, j.v, no) && uncut.empty()) uncut = no;
         if (only) error = uncut;
     }
     over = true;
@@ -827,8 +847,8 @@ void Queue::run(const std::string& id) {
         if (i->state == "done") {
             i->progress = 1;
             if (!only) learn(*i, (double)(made - i->started), peak, most);
-            if (pieces && !halted && uncut.empty()) {
-                const std::string k = on(i->v, "parts.paint") ? "pieces" : "pieces-shape";
+            if (pieces && !halted && uncut.empty() && !marked) {
+                const std::string k = on(i->v, "parts.paint") && !kept ? "pieces" : "pieces-shape";   // with the colours there already it is as quick as by shape
                 const double t = (double)(now() - (only ? i->started : made)), old = times_.get(k).asNumber();
                 times_.set(k, old > 0 ? 0.6 * old + 0.4 * t : t);
                 writeFile(settings_.get("folders.work") + "/times.json", times_.dump());

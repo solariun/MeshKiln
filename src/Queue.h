@@ -44,9 +44,9 @@ public:
     void stop();   // running jobs go back to the front of the line
     std::string add(const std::string& name, const std::string& by, const std::string& owner, const Values& v,
                     const std::vector<Picture>& pics, std::string& err, const std::string& of = "");
-    // Paints the four views of a model, one colour for each part (small: the arms too), for the cuts to follow. Called with the
-    // chip in hand. Returns the fault in words, or empty.
-    typedef std::function<std::string(const std::string& sheet, bool small, const std::string& out, const std::string& log,
+    // Paints the four views of a model, one colour for each part (small: the arms too; list: a person's own pieces; again: which
+    // try this is, from 0), for the cuts to follow. Called with the chip in hand. Returns the fault in words, or empty.
+    typedef std::function<std::string(const std::string& sheet, bool small, const std::string& list, int again, const std::string& out, const std::string& log,
                                       const std::function<bool()>& halted, const std::function<void(double)>& tell)> Painter;
     void painter(const Painter& p) { painter_ = p; }
     // The main subject of every picture, for the engine; what it writes is picture `i`.cut.png.
@@ -90,7 +90,8 @@ private:
     void loop();
     void run(const std::string& id);
     std::vector<Jobs::iterator> line();         // waiting jobs in the order they will be made
-    std::string cut(const Job& j, const std::string& model, const std::string& dir, const std::atomic<bool>& halt);   // the fault, or empty
+    // The fault, or empty. marked: the parts were coloured and nothing was cut, as asked; kept: the colours were there already.
+    std::string cut(const Job& j, const std::string& model, const std::string& dir, const std::atomic<bool>& halt, bool& marked, bool& kept);
     void prune();
     void progress(const std::string& id, double p, const std::string& stage);
     // Seconds with `n` models made at the same time; 0 when nothing like it ran yet.

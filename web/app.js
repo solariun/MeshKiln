@@ -135,7 +135,32 @@
     set(v);
     return { id, set, el: h("div", { class: "gauge" }, r, h("div", {}, h("span", {}, g.ends[0]), say, h("span", {}, g.ends[1]))) };
   };
+  // The pieces as a list: a colour and what it is, one to a row. Empty means the usual pieces of a model kit.
+  const paintOf = n => ((info.pieces.paints.find(c => c.name === n)) || {}).show || "#888";
+  const rowsOf = list => (list || "").split(";").map(r => r.trim()).filter(Boolean).map(r => { const i = r.indexOf(":"); return { color: r.slice(0, i).trim().toUpperCase(), words: r.slice(i + 1).trim() }; });
+  function piecesEdit(v, kind, put) {
+    const el = h("div", { class: "kit" });
+    let rows, usual;
+    const out = () => { const s = rows.filter(r => r.words.trim()).map(r => `${r.color}: ${r.words.trim().replace(/[;:]/g, ",").replace(/\.+$/, "")}`).join("; "); return s === usual ? "" : s; };
+    const draw = () => el.replaceChildren(h("ul", {}, rows.map((r, i) => h("li", {}, h("i", { style: `background:${paintOf(r.color)}`, title: r.color }),
+        h("input", { type: "text", value: r.words, maxLength: 160, "aria-label": `The ${r.color.toLowerCase()} piece`, placeholder: "What this piece is, in your words", oninput: e => { r.words = e.target.value; put(out()); } }),
+        h("button", { type: "button", class: "link", title: "Take this piece out", "aria-label": `Take the ${r.color.toLowerCase()} piece out`, disabled: rows.length <= 2, onclick: () => { rows.splice(i, 1); draw(); put(out()); } }, "\u00d7")))),
+      h("div", { class: "under" }, h("button", { type: "button", class: "link", disabled: rows.length >= info.pieces.paints.length, onclick: () => { rows.push({ color: info.pieces.paints.find(c => !rows.some(r => r.color === c.name)).name, words: "" }); draw(); el.querySelector("li:last-child input").focus(); } }, "Add a piece"),
+        h("button", { type: "button", class: "link", onclick: () => { rows = rowsOf(usual); draw(); put(""); } }, "The usual pieces")));
+    const set = (x, k) => { usual = info.pieces[k === "many" ? "many" : "normal"]; rows = rowsOf(x || usual); draw(); };
+    set(v, kind);
+    return { el, set };
+  }
+  const KIT = "One colour for each piece. Say in your own words what belongs to it: a spear, a tail, a hat.";
   function field(p) {
+    if (p.key === "parts.list") {
+      const c = piecesEdit(get(p.key), get("parts.cut"), v => { values[p.key] = v; refresh(); });
+      let was = get("parts.cut");
+      controls[p.key] = { set: x => c.set(x, get("parts.cut")) };
+      const el = h("div", { class: "field" }, h("div", { class: "name" }, h("label", {}, p.label)), h("p", { class: "sub" }, KIT), c.el);
+      updates.push(() => { el.hidden = !active(p, get, params); if (get("parts.cut") !== was) { was = get("parts.cut"); if (!get(p.key)) c.set("", was); } });
+      return el;
+    }
     const err = h("p", { class: "err", role: "alert" }), help = h("p", { hidden: true }, p.help || "");
     const c = knob(p, get(p.key), v => { values[p.key] = v; refresh(); }, { narrow: true });
     controls[p.key] = c;
@@ -361,20 +386,24 @@
     bringWords.replaceChildren(h("b", {}, bringing ? `Sending ${bringing}\u2026` : m ? "Add another STL" : "Add an STL"), bringing ? "" : "Drop it here, or click. Or pick a model from the list.");
     if (!m || bringing) { bringForm.replaceChildren(); return; }
     for (const p of schema.params) if (p.key.startsWith("parts.") && (p.tags || []).includes("generate")) if (cutFor !== m.id) cutV[p.key] = (m.params || {})[p.key] || schema.values[p.key];
+    if (cutFor !== m.id && m.marked && !m.marked.done) { cutV["parts.list"] = /^(normal|many)$/.test(m.marked.key) ? "" : m.marked.key; cutV["parts.cut"] = m.marked.cut; }   // as it was marked last
     cutFor = m.id;
     if (cutV["parts.cut"] === "off") cutV["parts.cut"] = "normal";
     const may = info.anyone_deletes || host(), was = Math.round(tall * 10) / 10, size = h("input", { type: "number", id: "cut-tall", min: 1, max: 2000, step: "any", value: was, disabled: !may, oninput: () => check() });
     const cut = params["parts.cut"], why = h("p", { class: "sub" }), warn = h("p", { class: "err", role: "alert" }), rows = [];
-    const go = h("button", { type: "button", class: "go", onclick: tell(async () => {
-      const v = { ...cutV }, mm = +size.value;
+    const send = first => tell(async () => {
+      const v = { ...cutV, "parts.first": first ? "on" : "off" }, mm = +size.value;
       // A model made here may be sized along another side, so its own number is scaled.
       if (Math.abs(mm - was) > 0.04) v["print.size"] = String(+(((m.params || {})["print.size"] ? +m.params["print.size"] : tall) * mm / tall).toFixed(3));
       go.disabled = true; go.textContent = v["print.size"] ? "Setting the size\u2026" : "Sending\u2026";
-      try { const j = await api("POST", `/models/${encodeURIComponent(m.id)}/cut`, v); await poll(); if (v["print.size"]) models(); choose("job:" + j.id); toast("In the queue. The pieces open here when they are ready."); }
-      finally { go.textContent = "Cut into pieces"; check(); }
-    }) }, "Cut into pieces");
-    const some = cut.options.filter(o => o.value !== "off").map(o => { const b = h("button", { type: "button", onclick: () => { cutV["parts.cut"] = o.value; check(); } }, h("i", { class: "bits b-" + o.value, "aria-hidden": "true" }, h("u"), h("u"), h("u"), h("u")), o.label); rows.push(() => b.setAttribute("aria-pressed", String(cutV["parts.cut"] === o.value))); return b; });
-    const more = schema.params.filter(p => p.key !== "parts.cut" && p.key in cutV).map(p => {
+      try { const j = await api("POST", `/models/${encodeURIComponent(m.id)}/cut`, v); await poll(); if (v["print.size"]) models(); choose("job:" + j.id); toast(first ? "In the queue. The model shows here in its colours, for you to look at before it is cut." : "In the queue. The pieces open here when they are ready."); }
+      finally { check(); }
+    });
+    // By colour, the parts are shown first: a wrong piece is put right in words, before anything is cut.
+    const go = h("button", { type: "button", class: "go", onclick: () => send(cutV["parts.paint"] === "on")() }), now = h("button", { type: "button", class: "link", onclick: () => send(false)() }, "Cut at once, without looking");
+    const kit = piecesEdit(cutV["parts.list"], cutV["parts.cut"], x => { cutV["parts.list"] = x; }), kitBox = h("section", { class: "cut" }, h("h3", {}, "The pieces"), h("p", { class: "sub" }, KIT), kit.el);
+    const some = cut.options.filter(o => o.value !== "off").map(o => { const b = h("button", { type: "button", onclick: () => { cutV["parts.cut"] = o.value; if (!cutV["parts.list"]) kit.set("", o.value); check(); } }, h("i", { class: "bits b-" + o.value, "aria-hidden": "true" }, h("u"), h("u"), h("u"), h("u")), o.label); rows.push(() => b.setAttribute("aria-pressed", String(cutV["parts.cut"] === o.value))); return b; });
+    const more = schema.params.filter(p => p.key !== "parts.cut" && p.key !== "parts.list" && p.key !== "parts.first" && p.key in cutV).map(p => {
       const c = control(p, cutV[p.key], x => { cutV[p.key] = x; check(); }), err = h("p", { class: "err" }), flat = p.type === "switch";
       rows.push(() => { err.textContent = fault(p, cutV[p.key]); });
       return h("div", { class: "field" + (flat ? " flat" : "") }, h("div", { class: "name" }, h("label", { htmlFor: c.id }, p.label), flat ? c.el : null), flat ? null : c.el, h("p", {}, p.help || ""), err);
@@ -385,11 +414,13 @@
       why.textContent = cut.options.find(o => o.value === cutV["parts.cut"]).help + (t ? ` About ${span(t)}.` : "");
       const big = mm > +info.view.bed_z;
       warn.textContent = !info.splitter ? "The program that cuts is not built. On the server, run: make splitter" : !(mm >= 1 && mm <= 2000) ? "Give a height from 1 to 2000 mm." : mm < 40 ? "This is small for pins. 80 mm or more holds better." : big ? "Taller than your printer as a whole. The pieces may still fit." : "";
-      go.disabled = !info.splitter || !(mm >= 1 && mm <= 2000) || more.some(r => r.querySelector(".err").textContent);
+      const paint = cutV["parts.paint"] === "on";
+      go.textContent = paint ? "Show me the parts first" : "Cut into pieces"; now.hidden = kitBox.hidden = !paint;
+      go.disabled = now.disabled = !info.splitter || !(mm >= 1 && mm <= 2000) || more.some(r => r.querySelector(".err").textContent);
     }
     bringForm.replaceChildren(h("h3", {}, m.title), m.stats && !m.stats.watertight ? h("p", { class: "sub" }, "Its surface has holes. They are closed before cutting; your file stays as it is.") : "",
       h("div", { class: "field" }, h("div", { class: "name" }, h("label", { htmlFor: "cut-tall" }, "Height to print, mm")), size),
-      h("section", { class: "cut" }, h("h3", { id: "bring-title" }, "How many pieces"), h("div", { class: "presets", role: "group", "aria-labelledby": "bring-title" }, some), why), warn, go,
+      h("section", { class: "cut" }, h("h3", { id: "bring-title" }, "How many pieces"), h("div", { class: "presets", role: "group", "aria-labelledby": "bring-title" }, some), why), kitBox, warn, go, h("p", { class: "sub alone" }, now),
       h("details", { class: "advanced" }, h("summary", {}, "Advanced"), more));
     check();
   }
@@ -703,16 +734,45 @@
     return h("li", {}, h("button", { type: "button", title: "Download this piece", onmouseenter: show(p.n), onmouseleave: show(0), onfocus: show(p.n), onblur: show(0), onclick: () => h("a", { href: `${url(m.id, "part")}?n=${p.n}&download`, download: "" }).click() },
       h("i", { style: `background:${MeshView.PIECES[(p.n - 1) % MeshView.PIECES.length]}` }), h("b", {}, p.n), h("span", {}, p.size.map(v => nice(v)).join(" \u00d7 ") + " mm", h("small", {}, p.glue ? "glue it on" : holds || "the others go onto it"))));
   }), m.parts.test ? h("li", {}, h("button", { type: "button", title: "Five holes with five gaps, and two pins. The tightest that clicks and holds is right for your printer.", onclick: () => h("a", { href: `${url(m.id, "part")}?n=100&download`, download: "" }).click() }, h("b", {}, "?"), h("span", {}, "Snap test", h("small", {}, "print this first")))) : "");
-  function cutNow() {
-    const v = {}, ps = schema.params.filter(p => p.key.startsWith("parts.") && (p.tags || []).includes("generate")), rows = [];
-    for (const p of ps) v[p.key] = (model.params || {})[p.key] || schema.values[p.key];
+  // What a cut of this model starts from: its last one, or the colours it was marked with since.
+  function cutValues(m) {
+    const v = {};
+    for (const p of schema.params) if (p.key.startsWith("parts.") && (p.tags || []).includes("generate")) v[p.key] = (m.params || {})[p.key] || schema.values[p.key];
+    if (m.marked && !m.marked.done) { v["parts.list"] = /^(normal|many)$/.test(m.marked.key) ? "" : m.marked.key; v["parts.cut"] = m.marked.cut; v["parts.paint"] = "on"; }
     if (v["parts.cut"] === "off") v["parts.cut"] = "normal";
+    return v;
+  }
+  const cutSend = async (id, v, first) => { const j = await api("POST", `/models/${encodeURIComponent(id)}/cut`, { ...v, "parts.first": first ? "on" : "off" }); await poll(); choose("job:" + j.id); toast(first ? "In the queue. The model shows here in its colours, for you to look at before it is cut." : "In the queue. The pieces open here when they are ready."); };
+  function cutNow() {
+    const v = cutValues(model), ps = schema.params.filter(p => p.key in v && p.key !== "parts.first"), rows = [], id = model.id;
+    let kit = null;
     const body = h("div", { class: "ix-kit" }, h("p", { class: "sub" }, "The whole model stays. Its pieces are added beside it."), ps.map(p => {
-      const q = p.key === "parts.cut" ? { ...p, options: p.options.filter(o => o.value !== "off") } : p, c = control(q, v[p.key], x => { v[p.key] = x; rows.forEach(r => r()); }), err = h("p", { class: "err" });
+      if (p.key === "parts.list") {
+        kit = piecesEdit(v[p.key], v["parts.cut"], x => { v[p.key] = x; });
+        const el = h("div", { class: "field" }, h("div", { class: "name" }, h("label", {}, p.label)), h("p", { class: "sub" }, KIT), kit.el);
+        rows.push(() => { el.hidden = v["parts.paint"] !== "on"; });
+        return el;
+      }
+      const q = p.key === "parts.cut" ? { ...p, options: p.options.filter(o => o.value !== "off") } : p, c = control(q, v[p.key], x => { v[p.key] = x; if (p.key === "parts.cut" && kit && !v["parts.list"]) kit.set("", x); rows.forEach(r => r()); }), err = h("p", { class: "err" });
       rows.push(() => { err.textContent = fault(q, v[p.key]); });
       return h("div", { class: "field" }, h("div", { class: "name" }, h("label", { htmlFor: c.id }, p.label)), c.el, err);
-    })), id = model.id;
-    dialog("Cut into pieces", body, "Cut it", async () => { const j = await api("POST", `/models/${encodeURIComponent(id)}/cut`, v); await poll(); choose("job:" + j.id); });
+    }));
+    rows.forEach(r => r());
+    dialog("Cut into pieces", body, "Show me the parts first", () => cutSend(id, v, v["parts.paint"] === "on"), false, { name: "Cut at once", run: () => cutSend(id, v, false) });
+  }
+  // The model in the colours of its pieces, as the picture model marked them: to look at before the cut, and to put right in words.
+  function marked(m) {
+    const k = m.marked;
+    if (!k || !k.list) return "";
+    const src = url(m.id, "map", `${m.version}-${k.tries}`), id = m.id, v = cutValues(m), same = { ...v, "parts.list": /^(normal|many)$/.test(k.key) ? "" : k.key, "parts.cut": k.cut || v["parts.cut"], "parts.paint": "on" };
+    const large = () => dialog("The parts, as they are marked", h("img", { class: "map-large", src, alt: "The model from four sides, each piece in its colour" }), "", null, true);
+    const legend = h("ul", { class: "legend" }, rowsOf(k.list).map(r => h("li", {}, h("i", { style: `background:${paintOf(r.color)}` }), r.words)));
+    const picture = h("button", { type: "button", class: "map", title: "Click to see it large", onclick: large }, h("img", { src, alt: "The model from four sides, each piece in its colour", loading: "lazy" }));
+    if (k.done) return h("details", { class: "marked" }, h("summary", {}, "How its parts were marked"), h("div", { class: "pair" }, picture, legend));
+    return h("section", { class: "marked", "aria-label": "The parts, marked in colours" }, h("h3", {}, "Are these the right pieces?"),
+      h("p", { class: "sub" }, "Each colour becomes one piece. Nothing is cut yet."), h("div", { class: "pair" }, picture, legend),
+      h("div", { class: "acts" }, h("button", { type: "button", class: "go", onclick: tell(() => cutSend(id, same, false)) }, "Cut it like this"),
+        h("button", { type: "button", onclick: cutNow }, "Change the pieces"), h("button", { type: "button", class: "link", title: "The same pieces, painted once more: it may come out better", onclick: tell(() => cutSend(id, same, true)) }, "Paint it again")));
   }
 
   // Everything a model was made with: written below it, those without effect left out.
@@ -748,7 +808,7 @@
     if (m.by) add("By", m.by);
     const get2 = (k, t) => h("button", { type: "button", class: k === "stl" ? "go" : "", onclick: () => { h("a", { href: url(m.id, k) + "?download", download: "" }).click(); } }, t);
     const may = info.anyone_deletes || host();
-    $("about").replaceChildren(h("div", { class: "top" }, m.source ? h("img", { class: "src", src: url(m.id, "source", m.version), alt: "The picture it was made from" }) : "", h("h2", {}, m.title), m.color ? get2("glb", "GLB with color") : "", get2("obj", "OBJ"), cutUp(m) ? h("button", { type: "button", onclick: () => get2("stl").click() }, "Whole STL") : get2("stl", "Download STL"), cutUp(m) ? h("button", { type: "button", class: "go", onclick: () => h("a", { href: url(m.id, "parts"), download: "" }).click() }, "Download pieces") : ""), parted(m),
+    $("about").replaceChildren(h("div", { class: "top" }, m.source ? h("img", { class: "src", src: url(m.id, "source", m.version), alt: "The picture it was made from" }) : "", h("h2", {}, m.title), m.color ? get2("glb", "GLB with color") : "", get2("obj", "OBJ"), cutUp(m) ? h("button", { type: "button", onclick: () => get2("stl").click() }, "Whole STL") : get2("stl", "Download STL"), cutUp(m) ? h("button", { type: "button", class: "go", onclick: () => h("a", { href: url(m.id, "parts"), download: "" }).click() }, "Download pieces") : ""), info.splitter ? marked(m) : "", parted(m),
       h("dl", { class: "facts" }, facts),
       h("div", { class: "under" }, info.splitter ? h("button", { type: "button", class: "link", onclick: cutNow }, cutUp(m) ? "Cut it again" : "Cut into pieces") : "", m.shape ? h("button", { type: "button", class: "link", onclick: resize }, "Sharpness and size") : "", m.params && m.params["shape.model"] ? h("button", { type: "button", class: "link", onclick: () => { set(m.params); toast("Its settings are on the left now, seed included."); } }, "Use its settings") : "",
         h("button", { type: "button", class: "link", title: "Another one just like it, whose sharpness starts at \u201cAs made\u201d", onclick: duplicate }, "Duplicate"), may ? h("button", { type: "button", class: "link", onclick: rename }, "Rename") : "", may ? h("button", { type: "button", class: "link", onclick: () => remove(model) }, "Delete") : ""), made(m));
@@ -844,7 +904,7 @@
   let seen = null;
   const what = j => [j.ai && j.ai !== "trellis" ? aiName(j.ai) : "", j.detail, j.steps + " steps", j.color ? "color" : "", j.views > 1 ? j.views + " sides" : "", j.by ? "by " + j.by : ""].filter(Boolean).join(", ");
   // What sort of task it is, in words anybody knows.
-  const sort = t => t.statue === undefined ? (t.of ? "Cut into pieces" : t.cut ? "3D model, cut into pieces" : "3D model") : t.statue ? (t.color ? "Colored statue" : "Grey statue") + (t.sides ? `, ${t.sides} views` : "") : t.from ? "Changed picture" : "Picture from words";
+  const sort = t => t.statue === undefined ? (t.of ? (t.first ? "Parts marked in colours" : "Cut into pieces") : t.cut ? "3D model, cut into pieces" : "3D model") : t.statue ? (t.color ? "Colored statue" : "Grey statue") + (t.sides ? `, ${t.sides} views` : "") : t.from ? "Changed picture" : "Picture from words";
   const tag = t => h("span", { class: "sort " + (t.statue === undefined ? t.of ? "cut" : "solid" : t.statue ? "clay" : "") }, sort(t));
   const called = t => t.name ? t.name + (t.mine ? " (yours)" : "") : t.mine ? "Yours" : "Somebody else\u2019s";
   const dropPic = (p, t, link) => h("button", { type: "button", class: link ? "link" : "", onclick: tell(async () => { await api("DELETE", "/pictures/" + p.id); await poll(); pollArt(); }) }, t);

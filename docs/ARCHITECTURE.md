@@ -154,9 +154,11 @@ it is sized again, the file as it came is kept as `.meshkiln/NAME.came.stl`, and
 `splitter/` is a program of its own (C++17, with Manifold for the cutting). `Queue::cut` runs it on the finished
 STL, after the model is in the library, so a failure never costs the model.
 
-1. `--sheet` draws the model from four sides, grey, in one picture. The picture model repaints it with a fixed
+1. `--sheet` draws the model from four sides, grey, in one picture. The picture model repaints it with a
    legend (`Draw::colorParts`): one colour for the head, one for the upper body, and so on, as a model kit is
-   divided. The colours are read back onto the triangles (`Labels.h`).
+   divided, or the pieces a person named (`parts.list`, checked by `piecesOf` in `Params.cpp`). The picture stays
+   with the model (`Library::setMap`), so that somebody can look at it first (`parts.first`) and the cut that
+   follows uses that very picture. The colours are read back onto the triangles (`Labels.h`).
 2. `Shape.h` starts from 1500 patches. First the two sides of anything thin become one, then what has one colour,
    whatever its shape; then the least separate parts join until few enough are left. Without paint, thickness
    and creases decide. A small part that holds a good share of one colour is a thing the painter named (a spear,
