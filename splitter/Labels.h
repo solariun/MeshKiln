@@ -61,18 +61,20 @@ inline Neighbours neighbours(const Surface& s) {
 struct Painted {
     std::vector<int8_t> seen;     // per face and view: the colour it has there, -1 when that view does not show it
     std::vector<Color> colors;
+    std::vector<double> share;    // how much of what the sheet shows each colour has
     // Did the painter part these two faces? Only within one view: it may colour the back another way.
     // 1 yes, 0 no, -1 no view shows both.
     int parted(size_t a, size_t b) const {
         if (seen.empty()) return -1;
         int same = 0, other = 0;
         for (int k = 0; k < Views::kViews; ++k) { const int x = seen[a * 4 + k], y = seen[b * 4 + k]; if (x >= 0 && y >= 0) { if (x == y) ++same; else ++other; } }
-        return same + other == 0 ? -1 : other > same;
+        return same + other == 0 ? -1 : other >= same;   // a border one view draws is one, unless more views show none
     }
 };
 
-// rgb: the painted sheet, w * w.
-inline Painted read(const Surface& s, const Views& v, const unsigned char* rgb, int w, int most, int threads) {
+// rgb: the painted sheet, w * w. paints: the colours the painter was asked to use, when they are known: every
+// colour of the sheet is then one of them or none, however it was shaded, and one named thing has one colour.
+inline Painted read(const Surface& s, const Views& v, const unsigned char* rgb, int w, int most, int threads, const std::vector<Color>& paints = std::vector<Color>()) {
     Painted out;
     const int side = 2 * v.cell;
     const auto colorAt = [&](int k, int x, int y) {
@@ -114,10 +116,38 @@ inline Painted read(const Surface& s, const Views& v, const unsigned char* rgb, 
         if (best < 20 || (int)labs.size() >= most) { share[near] += b[0]; continue; }
         labs.push_back(l); out.colors.push_back(c); share.push_back(b[0]);
     }
-    // One that hardly shows is noise or a blend between two others.
-    for (size_t i = labs.size(); i-- > 0;) if (share[i] < total * 0.004 && labs.size() > 1) { labs.erase(labs.begin() + i); out.colors.erase(out.colors.begin() + i); share.erase(share.begin() + i); }
+    // One that hardly shows is noise or a blend between two others; a shade of a colour that was asked for is kept.
+    for (size_t i = labs.size(); i-- > 0;) if (share[i] < total * (paints.empty() ? 0.004 : 0.0015) && labs.size() > 1) { labs.erase(labs.begin() + i); out.colors.erase(out.colors.begin() + i); share.erase(share.begin() + i); }
+    // The painter's own shades of one colour that was asked for are that colour; what is like none of them is no colour.
+    std::vector<int> name(labs.size());
+    for (size_t i = 0; i < labs.size(); ++i) name[i] = (int)i;
+    if (!paints.empty()) {
+        std::vector<double> has(paints.size(), 0);
+        // By hue: a shade keeps its hue however dark the painter made it. A paint without hue, a grey, goes by lightness.
+        const auto hue = [](Vec l) { return std::atan2(l.z, l.y) * 180 / M_PI; };
+        const auto strong = [](Vec l) { return std::sqrt(l.y * l.y + l.z * l.z); };
+        for (size_t i = 0; i < labs.size(); ++i) {
+            double best = 30;
+            name[i] = -1;
+            for (size_t k = 0; k < paints.size(); ++k) {
+                const Vec q = lab(paints[k]);
+                if (strong(q) < 22) { if (strong(labs[i]) < 22 && std::fabs(labs[i].x - q.x) < 30) { name[i] = (int)k; best = 0; } continue; }
+                if (strong(labs[i]) < 22) continue;
+                double e = std::fabs(hue(labs[i]) - hue(q));
+                if (e > 180) e = 360 - e;
+                if (e < best) { best = e; name[i] = (int)k; }
+            }
+            if (name[i] >= 0) has[name[i]] += share[i];
+        }
+        std::vector<int> to(paints.size(), -1);
+        out.colors.clear(); share.clear();
+        for (size_t k = 0; k < paints.size(); ++k) if (has[k] >= total * 0.0015) { to[k] = (int)out.colors.size(); out.colors.push_back(paints[k]); share.push_back(has[k]); }
+        for (int& x : name) if (x >= 0) x = to[x];
+    }
     const int K = (int)labs.size();
-    if (!K) return out;
+    if (!K || out.colors.empty()) { out.colors.clear(); return out; }
+    out.share.assign(share.begin(), share.end());
+    for (double& x : out.share) x /= std::max(1.0, total);
 
     out.seen.assign(s.faces() * 4, -1);
     parallel((int64_t)s.faces(), threads, [&](int64_t a, int64_t b) {
@@ -131,7 +161,7 @@ inline Painted read(const Surface& s, const Views& v, const unsigned char* rgb, 
                 if (v.depth[((size_t)k * v.cell + y) * v.cell + x] > p.z + 1.5 / v.scale) continue;   // something is in front
                 const Vec l = lab(colorAt(k, x, y));
                 double best = 30 * 30;
-                for (int j = 0; j < K; ++j) { const Vec d = labs[j] - l; const double e = 0.35 * d.x * d.x + d.y * d.y + d.z * d.z; if (e < best) { best = e; out.seen[i * 4 + k] = (int8_t)j; } }
+                for (int j = 0; j < K; ++j) { const Vec d = labs[j] - l; const double e = 0.35 * d.x * d.x + d.y * d.y + d.z * d.z; if (e < best) { best = e; out.seen[i * 4 + k] = (int8_t)name[j]; } }
             }
         }
     });

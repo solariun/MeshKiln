@@ -51,7 +51,7 @@ public:
     void painter(const Painter& p) { painter_ = p; }
     // The main subject of every picture, for the engine; what it writes is picture `i`.cut.png.
     std::vector<std::string> subjectCommand(const Job& j, const std::string& dir, const Values& s) const;
-    std::vector<std::string> cutCommand(const Job& j, const std::string& stl, const std::string& map, const std::string& out, const Values& now) const;
+    std::vector<std::string> cutCommand(const Job& j, const std::string& stl, const std::string& map, const std::string& paints, const std::string& out, const Values& now) const;
     Json list(const std::string& owner);
     Json one(const std::string& id, const std::string& owner);   // with everything it is made with; null when unknown
     // rights: may act on anybody's request

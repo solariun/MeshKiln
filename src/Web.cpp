@@ -333,7 +333,7 @@ Response Web::models(const Request& r) {
     if (r.method == "GET" && kind.empty()) return done(info);
     if (r.method == "GET" && (kind == "stl" || kind == "glb" || kind == "thumb" || kind == "source" || kind == "map")) {
         Response a;
-        a.file = library_.file(id, kind);
+        a.file = kind == "map" && r.query.count("n") ? library_.mapOf(id, std::atoi(r.param("n").c_str())) : library_.file(id, kind);
         if (a.file.empty()) return Response::error(404, "This model has no such file.");
         a.type = inix::mimeOf(a.file);
         if (r.query.count("download")) a.headers["Content-Disposition"] = attachment(title, a.file.substr(a.file.rfind('.')));
@@ -365,6 +365,12 @@ Response Web::models(const Request& r) {
         a.type = "application/zip";
         a.headers["Content-Disposition"] = attachment(title + " pieces", ".zip");
         return a;
+    }
+    if (r.method == "POST" && kind == "map") {   // which of the kept paintings the cut follows
+        Json in;
+        if (!Json::parse(r.body, in) || !in.isObject()) return Response::error(400, "Expected a JSON object.");
+        if (!library_.useMap(id, (int)in.get("use").asNumber())) return Response::error(404, "That painting is not kept any more.");
+        return done(library_.info(id));
     }
     if (r.method == "POST" && kind == "cut") {   // a request in the queue, like a new model
         Json in;

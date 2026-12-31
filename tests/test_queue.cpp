@@ -678,8 +678,8 @@ int main() {
                 CHECK(Draw::partsWords("", true).find("only seven flat colours") != std::string::npos && Draw::partsWords("", true).find("belt. ORANGE: both arms, with shoulder armour, sleeves, elbows, gloves and hands. YELLOW:") != std::string::npos);
                 CHECK(Draw::partsWords(own, false).find("only three flat colours, as a map of the pieces of a model kit. RED: the head. BLUE: the body with both arms. ORANGE: the spears on the back. Each piece is one solid") != std::string::npos);
                 CHECK(ann.ask("POST", at + "/cut", "{\"parts.list\":\"RED: the head\"}").status == 422 && ann.ask("POST", at + "/cut", "{\"parts.list\":\"RED: a; red: b\"}").status == 422 &&
-                      ann.ask("POST", at + "/cut", "{\"parts.list\":\"PINK: a; RED: b\"}").status == 422 && ann.ask("POST", at + "/cut", "{\"parts.list\":\"the head; the body\"}").status == 422);
-                CHECK(ann.get("/api/info").get("pieces").get("paints").size() == 8 && ann.get("/api/info").get("pieces").get("normal").asString().find("RED: the whole head") == 0 && ann.get("/api/info").get("pieces").get("many").asString().find("ORANGE: both arms") != std::string::npos);
+                      ann.ask("POST", at + "/cut", "{\"parts.list\":\"PINK: a; RED: b\"}").status == 422 && ann.ask("POST", at + "/cut", "{\"parts.list\":\"PURPLE: a; RED: b\"}").status == 422 && ann.ask("POST", at + "/cut", "{\"parts.list\":\"the head; the body\"}").status == 422);
+                CHECK(ann.get("/api/info").get("pieces").get("paints").size() == 7 && paintsOf("RED: a; blue: b; ORANGE: c") == "ff0000,0060ff,ff8000" && paintsOf("RED: a") == "" && ann.get("/api/info").get("pieces").get("normal").asString().find("RED: the whole head") == 0 && ann.get("/api/info").get("pieces").get("many").asString().find("ORANGE: both arms") != std::string::npos);
                 CHECK(ann.ask("GET", at + "/map").status == 200 && ann.get(at).get("marked").get("key").asString() == "normal");   // every painted cut leaves its colours with the model
                 const std::string look = idOf(ann.ask("POST", at + "/cut", ask + ",\"parts.first\":\"on\"}"));
                 CHECK(over(look) && state(look).get("state").asString() == "done" && state(look).get("first").asBool());
@@ -687,9 +687,12 @@ int main() {
                 CHECK(ann.get(at).get("parts").get("parts").size() == 2 && ann.get(at).get("params").get("parts.list").asString().empty() && ann.ask("GET", "/api/jobs/" + look + "/log").body.find("--most ") == std::string::npos);   // nothing was cut
                 const std::string twice = idOf(ann.ask("POST", at + "/cut", ask + ",\"parts.first\":\"on\"}"));   // painted again, as another try
                 CHECK(over(twice) && state(twice).get("state").asString() == "done" && ann.get(at).get("marked").get("tries").asNumber() == 2);
+                // The first painting is still there, and the cut follows the one that is picked.
+                CHECK(ann.get(at).get("marked").get("kept").size() == 2 && ann.get(at).get("marked").get("use").asNumber() == 2 && ann.ask("GET", at + "/map?n=1").status == 200 && ann.ask("GET", at + "/map?n=3").status == 404);
+                CHECK(ann.ask("POST", at + "/map", "{\"use\":9}").status == 404 && ann.ask("POST", at + "/map", "{\"use\":1}").status == 200 && ann.get(at).get("marked").get("use").asNumber() == 1 && ann.ask("GET", at + "/map").body == ann.ask("GET", at + "/map?n=1").body);
                 const std::string so = idOf(ann.ask("POST", at + "/cut", ask + "}"));
                 CHECK(over(so) && state(so).get("state").asString() == "done" && !state(so).get("first").asBool() && ann.get(at).get("parts").get("parts").size() == 2 && ann.get(at).get("params").get("parts.list").asString() == own);
-                CHECK((log = ann.ask("GET", "/api/jobs/" + so + "/log").body).find("The parts as they were marked before.") != std::string::npos && log.find(m + ".map.png") != std::string::npos && ann.get(at).get("marked").get("tries").asNumber() == 2);
+                CHECK((log = ann.ask("GET", "/api/jobs/" + so + "/log").body).find("The parts as they were marked before.") != std::string::npos && log.find(m + ".map.png --paints ff0000,0060ff,ff8000") != std::string::npos && ann.get(at).get("marked").get("tries").asNumber() == 2 && ann.get(at).get("marked").get("use").asNumber() == 1);
             }
             const std::string many = idOf(ann.ask("POST", at + "/cut", "{\"parts.cut\":\"many\",\"parts.paint\":\"off\"}"));
             CHECK(over(many) && state(many).get("state").asString() == "failed" && state(many).get("error").asString().find("not closed") != std::string::npos && ann.ask("GET", at + "/stl").status == 200);
@@ -698,7 +701,7 @@ int main() {
             CHECK(over(again) && state(again).get("state").asString() == "done" && ann.get(at).get("parts").get("parts").size() == 2);
             Json sized; Json::parse(host.ask("POST", at + "/print", "{\"print.size\":\"50\"}").body, sized);
             CHECK(!sized.get("cutting").asString().empty() && over(sized.get("cutting").asString()) && ann.get(at).get("parts").get("parts").size() == 2);
-            CHECK(ann.ask("GET", at + "/map").status == 404 && !ann.get(at).get("marked").isObject());   // the colours were for the old shape; this cut went by shape alone
+            CHECK(ann.ask("GET", at + "/map").status == 404 && ann.ask("GET", at + "/map?n=1").status == 404 && !ann.get(at).get("marked").isObject());   // the colours were for the old shape; this cut went by shape alone
             const std::string bad = idOf(ann.send("Whole", pic, "parts.cut", "many"));
             CHECK(over(bad) && state(bad).get("state").asString() == "done" && !ann.get("/api/models/" + state(bad).get("model").asString()).get("parts_error").asString().empty());
             // Saved as new: another model with the change in its shape, neutral itself; the first stays as it was.

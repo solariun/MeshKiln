@@ -238,14 +238,54 @@ std::string Library::map(const std::string& id, const std::string& key, int* tri
     return same ? meta(id, ".map.png") : "";
 }
 
+// The last few paintings stay, since the next one is not always the better one: <id>.map.<n>.png, n as in tries, and
+// <id>.map.png is the one the cut follows.
+static const size_t kMaps = 4;
+
+static std::string mapFile(const std::string& base, int n) { return base + ".map." + num(n) + ".png"; }
+
+static void dropMaps(const std::string& base, const Json& marked) {
+    const Json kept = marked.isObject() ? marked.get("kept") : Json();
+    for (size_t i = 0; i < kept.size(); ++i) std::remove(mapFile(base, (int)kept.at(i).asNumber()).c_str());
+}
+
 bool Library::setMap(const std::string& id, const std::string& png, const std::string& key, const std::string& list, const std::string& cut) {
     std::lock_guard<std::mutex> lock(m_);
     Json j = info(id), m = Json::object();
-    std::string data;
-    if (!j.isObject() || !readFile(png, data) || !writeFile(meta(id, ".map.png"), data)) return false;
+    const std::string base = meta(id, "");
+    std::string data, was;
+    if (!j.isObject() || !readFile(png, data)) return false;
     const Json old = j.get("marked");
-    m.set("key", key).set("list", list).set("cut", cut).set("done", false).set("tries", old.isObject() && old.get("key").asString() == key ? (int)old.get("tries").asNumber() + 1 : 1);
+    const bool same = old.isObject() && old.get("key").asString() == key;
+    const int before = same ? (int)old.get("tries").asNumber() : 0;
+    std::vector<int> kept;
+    if (same) for (size_t i = 0; i < old.get("kept").size(); ++i) kept.push_back((int)old.get("kept").at(i).asNumber());
+    else dropMaps(base, old);
+    if (same && kept.empty() && before > 0 && readFile(meta(id, ".map.png"), was) && writeFile(mapFile(base, before), was)) kept.push_back(before);   // one from before they were kept
+    if (!writeFile(meta(id, ".map.png"), data) || !writeFile(mapFile(base, before + 1), data)) return false;
+    kept.push_back(before + 1);
+    while (kept.size() > kMaps) { std::remove(mapFile(base, kept[0]).c_str()); kept.erase(kept.begin()); }
+    Json all = Json::array();
+    for (size_t i = 0; i < kept.size(); ++i) all.push(Json(kept[i]));
+    m.set("key", key).set("list", list).set("cut", cut).set("done", false).set("tries", before + 1).set("kept", all).set("use", before + 1);
     return writeFile(meta(id, ".json"), j.set("marked", m).dump());
+}
+
+std::string Library::mapOf(const std::string& id, int n) {
+    std::lock_guard<std::mutex> lock(m_);
+    const Json j = info(id), kept = j.isObject() ? j.get("marked").get("kept") : Json();
+    for (size_t i = 0; i < kept.size(); ++i) if ((int)kept.at(i).asNumber() == n && exists(mapFile(meta(id, ""), n))) return mapFile(meta(id, ""), n);
+    return "";
+}
+
+bool Library::useMap(const std::string& id, int n) {
+    const std::string from = mapOf(id, n);
+    std::lock_guard<std::mutex> lock(m_);
+    Json j = info(id);
+    std::string data;
+    if (from.empty() || !j.isObject() || !readFile(from, data) || !writeFile(meta(id, ".map.png"), data)) return false;
+    Json m = j.get("marked");
+    return writeFile(meta(id, ".json"), j.set("marked", m.set("use", n).set("done", false)).dump());   // the pieces it has followed another one
 }
 
 std::string Library::part(const std::string& id, int n) {
@@ -323,6 +363,7 @@ bool Library::resize(const std::string& id, const Values& changes, std::string& 
     j.set("upright", picture(id, m, v));
     removeTree(meta(id, ".parts"));   // cut at the old size
     std::remove(meta(id, ".map.png").c_str());   // and marked on the old shape
+    dropMaps(meta(id, ""), j.get("marked"));
     j.set("params", added ? printed(j.get("params"), v) : printValues(v)).set("stats", statsJson(measure(m))).set("parts", Json()).set("parts_error", "").set("marked", Json());
     return writeFile(meta(id, ".json"), j.dump());
 }
@@ -389,6 +430,7 @@ bool Library::remove(const std::string& id, std::string& err) {
         err = "The model could not be moved to the trash.";
         return false;
     }
+    dropMaps(meta(id, ""), info(id).get("marked"));
     const char* ext[] = {".json", ".png", ".glb", ".color.glb", ".tex.png", ".src.png", ".src.jpg", ".came.stl", ".parts", ".map.png"};
     for (size_t i = 0; i < sizeof ext / sizeof ext[0]; ++i) std::rename(meta(id, ext[i]).c_str(), (trash + "/" + id + ext[i]).c_str());
     return true;

@@ -596,7 +596,7 @@ std::vector<std::string> Queue::subjectCommand(const Job& j, const std::string& 
     return a;
 }
 
-std::vector<std::string> Queue::cutCommand(const Job& j, const std::string& stl, const std::string& map, const std::string& out, const Values& s) const {
+std::vector<std::string> Queue::cutCommand(const Job& j, const std::string& stl, const std::string& map, const std::string& paints, const std::string& out, const Values& s) const {
     const std::string c = text(j.v, "parts.cut");
     std::vector<std::string> a;
     a.push_back(text(s, "parts.program"));
@@ -605,6 +605,7 @@ std::vector<std::string> Queue::cutCommand(const Job& j, const std::string& stl,
     const std::string o[] = {"--most", c == "few" ? "6" : c == "many" ? "16" : "10", "--fit", text(j.v, "parts.fit")};
     a.insert(a.end(), o, o + sizeof o / sizeof o[0]);
     if (!map.empty()) { a.push_back("--map"); a.push_back(map); }
+    if (!map.empty() && !paints.empty()) { a.push_back("--paints"); a.push_back(paints); }   // what was asked for, so that a shade is not taken for a part
     if (integer(s, "engine.threads") > 0) { a.push_back("--threads"); a.push_back(num(std::min(8, integer(s, "engine.threads")))); }
     return a;
 }
@@ -696,7 +697,8 @@ std::string Queue::cut(const Job& j, const std::string& model, const std::string
     if (fault.empty() && !halt && first && map.empty()) fault = "The parts could not be marked in colours: no picture model is on this server.";
     if (fault.empty() && !halt && first) marked = true;
     else if (fault.empty() && !halt) {
-        const ProcessResult r = runProcess(cutCommand(j, stl, map, out, s), priority, limit, halt, line);
+        const std::string asked = text(j.v, "parts.list");
+        const ProcessResult r = runProcess(cutCommand(j, stl, map, paintsOf(asked.empty() ? usualPieces(text(j.v, "parts.cut") == "many") : asked), out, s), priority, limit, halt, line);
         if (r.timedOut) fault = "Cutting took longer than the limit in Settings.";
         else if (r.signal) fault = "The program that cuts crashed (signal " + num(r.signal) + ").";
         else if (r.code != 0) fault = why.empty() ? "The program that cuts stopped with code " + num(r.code) + "." : why;

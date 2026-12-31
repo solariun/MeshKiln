@@ -100,6 +100,46 @@ int main() {
         for (size_t i = 0; i < j.get("parts").size(); ++i) least = std::min(least, j.get("parts").at(i).get("volume").asNumber());
         CHECK(least > 0.01 && least < 0.06);   // cm3: the horn alone
     }
+    // The painter shades one colour: the ball light blue above and dark blue below is one ball when the cutter knows
+    // which colours were asked for, and two parts when it does not.
+    {
+        const int w = 1024, cell = w / 2;
+        const auto row = [&](double h) { return (int)(cell / 2 + (16.25 - h) * 0.92 * cell / 52); };
+        std::string map = "P6 1024 1024 255\n";
+        for (int y = 0; y < w; ++y) for (int x = 0; x < w; ++x) map += y % cell > row(2.6) ? std::string("\xe8\0\x03", 3) : y % cell > row(17) ? std::string("\x01\x27\xa8", 3) : std::string("\0\x56\xfb", 3);
+        writeFile(d + "/shade.ppm", map);
+    }
+    makeDirs(d + "/shade"); makeDirs(d + "/named");
+    CHECK(std::system((program + " " + d + "/plate.stl " + d + "/shade --map " + d + "/shade.ppm --most 3 --threads 4 > " + d + "/log.txt 2>&1").c_str()) == 0);
+    const auto largest = [&]() { double most = 0; for (size_t i = 0; i < j.get("parts").size(); ++i) most = std::max(most, j.get("parts").at(i).get("volume").asNumber()); return most; };
+    CHECK(readFile(d + "/shade/parts.json", s) && Json::parse(s, j) && j.get("parts").size() == 3 && largest() < 12);   // cm3: the ball is in two
+    CHECK(std::system((program + " " + d + "/plate.stl " + d + "/named --map " + d + "/shade.ppm --paints ff0000,0060ff,00c000 --most 3 --threads 4 > " + d + "/log.txt 2>&1").c_str()) == 0);
+    CHECK(readFile(d + "/named/parts.json", s) && Json::parse(s, j) && largest() > 16);   // the ball whole
+    CHECK(readFile(d + "/log.txt", s) && s.find("colour 2: 0060ff") != std::string::npos && s.find("colour 3") == std::string::npos);   // green was asked for and is not there
+    // A rod through a bead, the rod in one colour on both sides: one rod that slides out, and a bead with a hole.
+    line.clear();
+    line.push_back(std::make_pair(0.0, 0.0));
+    line.push_back(std::make_pair(1.1, 0.0));
+    for (int i = 4; i < 37; ++i) { const double a = M_PI * i / 40; line.push_back(std::make_pair(std::max(1.1, 4 * std::sin(a)), 41 - 4 * std::cos(a))); }
+    line.push_back(std::make_pair(1.1, 82.0));
+    line.push_back(std::make_pair(0.0, 82.0));
+    writeFile(d + "/rod.stl", lathe(line, 72));
+    makeDirs(d + "/rod");
+    {
+        const int w = 1024, cell = w / 2;
+        const auto row = [&](double h) { return (int)(cell / 2 + (41 - h) * 0.92 * cell / 82); };
+        std::string map = "P6 1024 1024 255\n";
+        for (int y = 0; y < w; ++y) for (int x = 0; x < w; ++x) map += y % cell > row(37.2) || y % cell < row(44.8) ? std::string("\0\xc0\0", 3) : std::string("\0\x60\xff", 3);
+        writeFile(d + "/rod.ppm", map);
+    }
+    CHECK(std::system((program + " " + d + "/rod.stl " + d + "/rod --map " + d + "/rod.ppm --paints 0060ff,00c000 --most 6 --threads 4 > " + d + "/log.txt 2>&1").c_str()) == 0);
+    CHECK(readFile(d + "/rod/parts.json", s) && Json::parse(s, j) && j.get("parts").size() == 2);
+    {
+        double longest = 0;
+        for (size_t i = 0; i < j.get("parts").size(); ++i) for (int k = 0; k < 3; ++k) longest = std::max(longest, j.get("parts").at(i).get("size").at(k).asNumber());
+        CHECK(longest > 78);   // mm: the rod in one, from end to end
+        CHECK(readFile(d + "/log.txt", s) && s.find("one long thing of two") != std::string::npos && s.find("cannot") == std::string::npos);
+    }
     if (std::getenv("KEEP")) { std::printf("%s\n", d.c_str()); return 0; }
     writeFile(d + "/bad.stl", s = std::string(80, ' ') + std::string(4, '\0'));
     CHECK(std::system((program + " " + d + "/bad.stl " + d + "/out > /dev/null 2>&1").c_str()) != 0);

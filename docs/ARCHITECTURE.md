@@ -158,7 +158,10 @@ STL, after the model is in the library, so a failure never costs the model.
    legend (`Draw::colorParts`): one colour for the head, one for the upper body, and so on, as a model kit is
    divided, or the pieces a person named (`parts.list`, checked by `piecesOf` in `Params.cpp`). The picture stays
    with the model (`Library::setMap`), so that somebody can look at it first (`parts.first`) and the cut that
-   follows uses that very picture. The colours are read back onto the triangles (`Labels.h`).
+   follows uses that very picture; the last four paintings stay, and `useMap` picks another. The colours are read
+   back onto the triangles (`Labels.h`). The cutter is told which colours were asked for (`--paints`, from
+   `paintsOf`): each shade of the picture gets the name of the one nearest in hue, or none, so that a darker
+   shade of one colour is no part of its own (D68).
 2. `Shape.h` starts from 1500 patches. First the two sides of anything thin become one, then what has one colour,
    whatever its shape; then the least separate parts join until few enough are left. Without paint, thickness
    and creases decide. A small part that holds a good share of one colour is a thing the painter named (a spear,
@@ -166,7 +169,9 @@ STL, after the model is in the library, so a failure never costs the model.
 3. `Plan.h` fills a grid with the parts. A thin part lying on a body owns only its own thickness of the inside, two
    areas of one colour that meet inside become one part, and thin films of one piece on another go (`fins`). Then it
    finds an order in which each slides out in a straight line. A part that is caught gives cells to its neighbours;
-   one that still is stays joined.
+   one that still is stays joined. Before that, `thread` joins two parts of one long thin thing that lie on one
+   line with what holds it between them, a spear in a fist: the holder gets a hole, the shadow of the thinner half
+   along the line, and the rod comes out along itself only (D68).
 4. `Joint.h` places loose pins, as large as both sides allow, and the holes for them. A pin that clicks has two prongs
    at each end with a bulge that opens in a chamber inside the hole; the prongs are thin enough to bend 2.5 % (up
    to about 3.5 % on the smallest). Where nothing that clicks fits it places a plain peg.

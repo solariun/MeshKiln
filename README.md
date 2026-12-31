@@ -129,8 +129,10 @@ smallest of them go back into what they touch; "Normal" and "Many" keep more of 
 colour each, in plain words: change a line ("the long spear held in the hand"), take one out, or add one ("the spears on
 the back"). "Show me the parts first" has the picture model paint the model in those colours, which takes a few minutes;
 you see it from four sides beside the list and choose "Cut it like this", "Change the pieces" or "Paint it again". The
-cut then takes seconds, because it follows the picture you saw. "Cut at once" skips the look. Up to eight pieces can be
-named; the server needs a picture model for this.
+cut then takes seconds, because it follows the picture you saw. "Cut at once" skips the look. Up to seven pieces can be
+named; the server needs a picture model for this. Painting again keeps the earlier pictures, the last four: they show
+below the list, and a click picks the one the cut follows. A long thin thing held in a hand, such as a spear, stays one
+piece: the hand gets a hole and the spear slides through it.
 
 Each pin has two prongs with a bulge at both ends: they close on the way in and open in a chamber inside the hole, which
 holds the piece. A piece too thin for a hole, such as a shield,

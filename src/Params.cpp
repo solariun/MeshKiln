@@ -291,7 +291,7 @@ inix::Schema build() {
     s.text("parts.list", "").length(0, 1500).label("The pieces").group("Pieces")
         .help("What each piece is, in your own words, one colour for each: \"RED: the head with the helmet; BLUE: the body; ORANGE: the spears on the back\". "
               "The picture model paints the model in these colours and the cuts follow them. Empty: the usual pieces of a model kit. "
-              "Colours: RED, BLUE, YELLOW, GREEN, MAGENTA, CYAN, ORANGE, PURPLE.")
+              "Colours: RED, BLUE, YELLOW, GREEN, MAGENTA, CYAN, ORANGE.")
         .check([](const std::string& v) { std::vector<Piece> p; std::string e; return v.empty() || piecesOf(v, p, e) ? std::string() : e; })
         .when("parts.cut!=off").when("parts.paint=on").tag("generate").advanced();
     s.toggle("parts.first", false).label("Show the parts before cutting").group("Pieces")
@@ -389,8 +389,18 @@ inix::Schema build() {
 }
 }  // namespace
 
-const char* const kPaints[8][2] = {{"RED", "#ff0000"}, {"BLUE", "#0000ff"}, {"YELLOW", "#ffe600"}, {"GREEN", "#00c000"},
-                                   {"MAGENTA", "#ff00ff"}, {"CYAN", "#00ffff"}, {"ORANGE", "#ff8000"}, {"PURPLE", "#8000ff"}};
+// Seven that the cutter tells apart by hue however the picture model shades them. Purple is not among them: it comes
+// out as blue (spec.md, E87).
+const char* const kPaints[7][2] = {{"RED", "#ff0000"}, {"BLUE", "#0060ff"}, {"YELLOW", "#ffe600"}, {"GREEN", "#00c000"},
+                                   {"MAGENTA", "#ff00ff"}, {"CYAN", "#00ffff"}, {"ORANGE", "#ff8000"}};
+
+std::string paintsOf(const std::string& list) {
+    std::vector<Piece> p;
+    std::string err, out;
+    if (!piecesOf(list, p, err)) return "";
+    for (size_t i = 0; i < p.size(); ++i) for (size_t k = 0; k < sizeof kPaints / sizeof kPaints[0]; ++k) if (p[i].color == kPaints[k][0]) out += (out.empty() ? "" : ",") + std::string(kPaints[k][1] + 1);
+    return out;
+}
 
 std::string usualPieces(bool small) {
     return std::string("RED: the whole head, with face, hair, helmet, hat and horns; ") +
@@ -420,13 +430,13 @@ bool piecesOf(const std::string& list, std::vector<Piece>& out, std::string& err
         while (!p.words.empty() && (p.words[p.words.size() - 1] == ' ' || p.words[p.words.size() - 1] == '.')) p.words.erase(p.words.size() - 1);
         bool known = false;
         for (size_t i = 0; i < sizeof kPaints / sizeof kPaints[0]; ++i) known = known || p.color == kPaints[i][0];
-        if (!known) { err = "\"" + p.color.substr(0, 20) + "\" is not one of the colours: RED, BLUE, YELLOW, GREEN, MAGENTA, CYAN, ORANGE, PURPLE."; return false; }
+        if (!known) { err = "\"" + p.color.substr(0, 20) + "\" is not one of the colours: RED, BLUE, YELLOW, GREEN, MAGENTA, CYAN, ORANGE."; return false; }
         for (size_t i = 0; i < out.size(); ++i) if (out[i].color == p.color) { err = p.color + " is given twice. Each piece needs a colour of its own."; return false; }
         if (p.words.empty()) { err = "Say what the " + p.color + " piece is."; return false; }
         if (p.words.size() > 160) { err = "The " + p.color + " piece has too many words: 160 letters at most."; return false; }
         out.push_back(p);
     }
-    if (out.size() < 2 || out.size() > 8) { err = "Give two to eight pieces."; return false; }
+    if (out.size() < 2 || out.size() > sizeof kPaints / sizeof kPaints[0]) { err = "Give two to seven pieces."; return false; }
     return true;
 }
 

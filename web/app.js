@@ -764,13 +764,18 @@
   function marked(m) {
     const k = m.marked;
     if (!k || !k.list) return "";
-    const src = url(m.id, "map", `${m.version}-${k.tries}`), id = m.id, v = cutValues(m), same = { ...v, "parts.list": /^(normal|many)$/.test(k.key) ? "" : k.key, "parts.cut": k.cut || v["parts.cut"], "parts.paint": "on" };
+    const src = url(m.id, "map", `${m.version}-${k.tries}-${k.use || 0}`), id = m.id, v = cutValues(m), same = { ...v, "parts.list": /^(normal|many)$/.test(k.key) ? "" : k.key, "parts.cut": k.cut || v["parts.cut"], "parts.paint": "on" };
     const large = () => dialog("The parts, as they are marked", h("img", { class: "map-large", src, alt: "The model from four sides, each piece in its colour" }), "", null, true);
     const legend = h("ul", { class: "legend" }, rowsOf(k.list).map(r => h("li", {}, h("i", { style: `background:${paintOf(r.color)}` }), r.words)));
     const picture = h("button", { type: "button", class: "map", title: "Click to see it large", onclick: large }, h("img", { src, alt: "The model from four sides, each piece in its colour", loading: "lazy" }));
     if (k.done) return h("details", { class: "marked" }, h("summary", {}, "How its parts were marked"), h("div", { class: "pair" }, picture, legend));
+    // Painting it again does not throw the earlier ones away: the last few stay, to pick the best of.
+    const pick = n => tell(async () => { await api("POST", `/models/${encodeURIComponent(id)}/map`, { use: n }); await poll(); await open(id); });
+    const tries = (k.kept || []).length < 2 ? "" : h("div", { class: "tries" }, h("p", { class: "sub" }, "Painted more than once. Pick the one that is right:"),
+      h("ul", {}, k.kept.map((n, i) => h("li", {}, h("button", { type: "button", class: "try", "aria-pressed": String(n === k.use), title: n === k.use ? "The cut follows this one" : "Cut by this one", onclick: n === k.use ? null : pick(n) },
+        h("img", { src: `/api/models/${encodeURIComponent(id)}/map?n=${n}&v=${m.version}`, alt: `Painting ${i + 1}`, loading: "lazy" }))))));
     return h("section", { class: "marked", "aria-label": "The parts, marked in colours" }, h("h3", {}, "Are these the right pieces?"),
-      h("p", { class: "sub" }, "Each colour becomes one piece. Nothing is cut yet."), h("div", { class: "pair" }, picture, legend),
+      h("p", { class: "sub" }, "Each colour becomes one piece. Nothing is cut yet."), h("div", { class: "pair" }, picture, legend), tries,
       h("div", { class: "acts" }, h("button", { type: "button", class: "go", onclick: tell(() => cutSend(id, same, false)) }, "Cut it like this"),
         h("button", { type: "button", onclick: cutNow }, "Change the pieces"), h("button", { type: "button", class: "link", title: "The same pieces, painted once more: it may come out better", onclick: tell(() => cutSend(id, same, true)) }, "Paint it again")));
   }

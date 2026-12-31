@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 //
 //   meshkiln-split --sheet IN.stl OUT.png            the model from four sides, for the picture model to paint
-//   meshkiln-split IN.stl OUT_DIR [--map PNG] [--most N] [--fit MM] [--smallest MM3] [--cells N] [--threads N]
+//   meshkiln-split IN.stl OUT_DIR [--map PNG] [--paints rrggbb,...] [--most N] [--fit MM] [--smallest MM3] [--cells N] [--threads N]
 //
 // OUT_DIR gets NN.stl (each piece as it should lie on the bed), pins.stl, assembled.stl (all pieces in
 // place; the two spare bytes of each face hold the piece's number) and parts.json.
@@ -178,12 +178,13 @@ int run(int argc, char** argv) {
         }
         return stbi_write_png(argv[3], w, w, 3, out.data(), 0) ? 0 : 1;
     }
-    if (argc < 3) { std::fprintf(stderr, "usage: meshkiln-split --sheet IN.stl OUT.png\n       meshkiln-split IN.stl OUT_DIR [--map PNG] [--most N] [--fit MM] [--smallest MM3] [--cells N] [--threads N]\n"); return 2; }
+    if (argc < 3) { std::fprintf(stderr, "usage: meshkiln-split --sheet IN.stl OUT.png\n       meshkiln-split IN.stl OUT_DIR [--map PNG] [--paints rrggbb,...] [--most N] [--fit MM] [--smallest MM3] [--cells N] [--threads N]\n"); return 2; }
     const std::string in = argv[1], dir = argv[2];
     std::string map;
     int most = 12, cells = 240, threads = std::max(1, std::min(8, (int)std::thread::hardware_concurrency() - 1));
     double fit = 0.12, smallest = 60;
     bool verify = false;
+    std::vector<Color> paints;
     for (int i = 3; i + 1 < argc; i += 2) {
         const std::string a = argv[i], v = argv[i + 1];
         if (a == "--map") map = v;
@@ -192,6 +193,12 @@ int run(int argc, char** argv) {
         else if (a == "--smallest") smallest = std::atof(v.c_str());
         else if (a == "--cells") cells = std::atoi(v.c_str());
         else if (a == "--verify") verify = v == "on";
+        else if (a == "--paints") {   // the colours the painter was asked for: rrggbb,rrggbb
+            for (size_t at = 0; at + 6 <= v.size(); at += 7) {
+                const unsigned long x = std::strtoul(v.substr(at, 6).c_str(), NULL, 16);
+                paints.push_back(Color{(double)(x >> 16 & 255), (double)(x >> 8 & 255), (double)(x & 255)});
+            }
+        }
         else if (a == "--threads") threads = std::max(1, std::atoi(v.c_str()));
         else { std::fprintf(stderr, "[split] unknown option %s\n", a.c_str()); return 2; }
     }
@@ -220,8 +227,9 @@ int run(int argc, char** argv) {
         int w = 0, h = 0, c = 0;
         unsigned char* rgb = stbi_load(map.c_str(), &w, &h, &c, 3);
         if (!rgb || w != h) { std::fprintf(stderr, "[split] cannot read %s\n", map.c_str()); return 1; }
-        paint = read(s, Views(s, 1024), rgb, w, 16, threads);
+        paint = read(s, Views(s, 1024), rgb, w, 16, threads, paints);
         stbi_image_free(rgb);
+        for (size_t k = 0; k < paint.colors.size(); ++k) std::printf("      colour %d: %02x%02x%02x, %.1f%% of the sheet\n", (int)k + 1, (int)paint.colors[k].r, (int)paint.colors[k].g, (int)paint.colors[k].b, k < paint.share.size() ? 100 * paint.share[k] : 0.0);
     }
     if (paint.colors.size() < 2) { paint = Painted(); std::printf("      by shape alone\n"); }
     double area = 0;
@@ -287,6 +295,7 @@ int run(int argc, char** argv) {
     plan.tidy();
     plan.fins(threads); plan.tidy();
     plan.shrink(smallest, 5, most);
+    if (!plan.keep.empty()) plan.thread();
     const std::vector<Step> steps = plan.takeApart(0.12);
     if (steps.empty()) { std::fprintf(stderr, "[split] This model has no parts that come apart. Try more pieces, or print it whole.\n"); return 3; }
 

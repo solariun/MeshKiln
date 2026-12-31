@@ -9,6 +9,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <set>
 
 #include "Labels.h"
 
@@ -390,6 +391,123 @@ struct Planner {
             join(worst, closest(worst));
         }
     }
+    // A long thin thing held in the middle by another part, a spear in a fist, is one thing: two kept pieces of one
+    // colour that lie on one line take the cells between them, and what held them gets a hole. rod: the line of
+    // such a piece, the only way it comes out; ring: the line of the rod a piece is around, along which it comes off
+    // when the rod is what stays.
+    std::vector<Vec> rod, ring;
+    int thread() {
+        rod.assign(n, Vec{0, 0, 0});
+        ring.assign(n, Vec{0, 0, 0});
+        int done = 0;
+        for (bool again = true; again;) {
+            again = false;
+            look();
+            struct Line { Vec mid, d; double lo, hi, wide; bool is; std::vector<Vec> at; };
+            std::vector<Line> line(n);
+            for (size_t i : solid) { const int a = g.part[i]; line[a].at.push_back(g.center(i)); }   // named or not: the line says it
+            for (int a = 0; a < n; ++a) {
+                Line& l = line[a];
+                l.is = false;
+                if (l.at.size() < 12) continue;
+                l.mid = Vec{0, 0, 0};
+                for (const Vec& q : l.at) l.mid = l.mid + q * (1.0 / l.at.size());
+                double m[3][3] = {{0}};
+                for (const Vec& q : l.at) { const double v[3] = {q.x - l.mid.x, q.y - l.mid.y, q.z - l.mid.z}; for (int r = 0; r < 3; ++r) for (int c = 0; c < 3; ++c) m[r][c] += v[r] * v[c]; }
+                Vec d = unit(Vec{1, 0.7, 0.4});
+                for (int k = 0; k < 60; ++k) d = unit(Vec{m[0][0] * d.x + m[0][1] * d.y + m[0][2] * d.z, m[1][0] * d.x + m[1][1] * d.y + m[1][2] * d.z, m[2][0] * d.x + m[2][1] * d.y + m[2][2] * d.z});
+                l.d = d; l.lo = 1e30; l.hi = -1e30;
+                double off = 0;
+                for (const Vec& q : l.at) { const double t = dot(q - l.mid, d); l.lo = std::min(l.lo, t); l.hi = std::max(l.hi, t); off += dot(q - l.mid, q - l.mid) - t * t; }
+                l.wide = 2 * std::sqrt(std::max(0.0, off / l.at.size()));
+                l.is = l.hi - l.lo > 4 * l.wide && l.hi - l.lo > 10 * g.h;
+            }
+            for (int a = 0; a < n && !again; ++a) for (int b = a + 1; b < n && !again; ++b) {
+                const Line& x = line[a]; const Line& y = line[b];
+                if (!x.is || !y.is || x.wide > 2.5 * y.wide || y.wide > 2.5 * x.wide) continue;
+                Vec d = unit(y.mid - x.mid);
+                if (std::fabs(dot(d, x.d)) < 0.97 || std::fabs(dot(d, y.d)) < 0.97) continue;   // each lies along the line between them
+                // Where one ends and the other begins, along that line from the first one's middle.
+                double end = -1e30, begin = 1e30;
+                for (const Vec& q : x.at) end = std::max(end, dot(q - x.mid, d));
+                for (const Vec& q : y.at) begin = std::min(begin, dot(q - x.mid, d));
+                const double gap = begin - end, both = (x.hi - x.lo) + (y.hi - y.lo);
+                if (gap < -2 * g.h || gap > 0.35 * both) continue;
+                // The line itself, from the shaft on both sides of the gap: a blade at one end pulls a middle off it.
+                Line z;
+                {
+                    std::vector<Vec> near;
+                    for (const Vec& q : x.at) if (dot(q - x.mid, d) > end - 0.4 * (x.hi - x.lo)) near.push_back(q);
+                    for (const Vec& q : y.at) if (dot(q - x.mid, d) < begin + 0.4 * (y.hi - y.lo)) near.push_back(q);
+                    z.mid = Vec{0, 0, 0};
+                    for (const Vec& q : near) z.mid = z.mid + q * (1.0 / near.size());
+                    double m[3][3] = {{0}};
+                    for (const Vec& q : near) { const double v[3] = {q.x - z.mid.x, q.y - z.mid.y, q.z - z.mid.z}; for (int r = 0; r < 3; ++r) for (int c = 0; c < 3; ++c) m[r][c] += v[r] * v[c]; }
+                    Vec e = d;
+                    for (int k = 0; k < 60; ++k) e = unit(Vec{m[0][0] * e.x + m[0][1] * e.y + m[0][2] * e.z, m[1][0] * e.x + m[1][1] * e.y + m[1][2] * e.z, m[2][0] * e.x + m[2][1] * e.y + m[2][2] * e.z});
+                    if (dot(e, d) < 0.97) continue;
+                    end += dot(x.mid - z.mid, d); begin += dot(x.mid - z.mid, d);
+                    d = e;
+                }
+                const Line& from = z;
+                // How thick it is where it goes in and comes out. Only a thing far longer than thick is taken for one:
+                // two arms held out, or two horns, also lie on one line, and a body is no fist.
+                std::vector<double> off;
+                for (const Vec& q : x.at) { const double t = dot(q - from.mid, d); if (t > end - 8 * g.h) off.push_back(length(q - from.mid - d * t)); }
+                for (const Vec& q : y.at) { const double t = dot(q - from.mid, d); if (t < begin + 8 * g.h) off.push_back(length(q - from.mid - d * t)); }
+                if (off.empty()) continue;
+                std::nth_element(off.begin(), off.begin() + off.size() / 2, off.end());
+                const double thick = 2 * std::max(0.6 * g.h, 1.41 * off[off.size() / 2]);   // the middle cell of a round rod is at 0.71 of its radius
+                if (both + gap < 20 * thick) continue;
+                // Something must hold it there, air between two things in a row is no fist, and what holds it wraps
+                // around it: from the line it is not far to the air.
+                const Vec u = unit(cross(d, std::fabs(d.z) < 0.9 ? Vec{0, 0, 1} : Vec{1, 0, 0})), w = cross(d, u);
+                int in = 0, all = 0;
+                std::vector<double> deep;
+                for (double t = end; t <= begin; t += 0.5 * g.h) {
+                    const Vec at = from.mid + d * t;
+                    ++all;
+                    if (g.find(at) < 0) continue;
+                    ++in;
+                    double least = 1e30;
+                    for (int k = 0; k < 8; ++k) {
+                        const Vec side = u * std::cos(k * M_PI / 4) + w * std::sin(k * M_PI / 4);
+                        double far = 0.5 * g.h;
+                        while (far < 4 * thick && g.find(at + side * far) >= 0) far += 0.5 * g.h;
+                        least = std::min(least, far);
+                    }
+                    deep.push_back(least);
+                }
+                if (all > 0 && in < 0.6 * all) continue;
+                if (!deep.empty()) { std::nth_element(deep.begin(), deep.begin() + deep.size() / 2, deep.end()); if (deep[deep.size() / 2] > 2 * thick + g.h) continue; }
+                // The thinner side goes through: the hole is its shadow along the line, rings and knobs included, so
+                // that nothing of it is shaved off on the way. Put together, the outside is as it was.
+                const auto reach = [&](const std::vector<Vec>& at) { double far = 0; for (const Vec& q : at) { const Vec o = q - from.mid; far = std::max(far, length(o - d * dot(o, d))); } return far; };
+                const bool first = reach(x.at) <= reach(y.at);   // the first one passes through, the other leads the way out
+                std::set<std::pair<int, int>> shadow;
+                for (const Vec& q : first ? x.at : y.at) {
+                    const Vec o = q - from.mid;
+                    const int cu = (int)std::floor(dot(o, u) / g.h), cw = (int)std::floor(dot(o, w) / g.h);
+                    for (int du = -1; du <= 1; ++du) for (int dw = -1; dw <= 1; ++dw) shadow.insert({cu + du, cw + dw});
+                }
+                std::vector<size_t> take;
+                const double more = std::max(6 * g.h, 0.5 * gap);   // fingers reach along the shaft on both sides
+                for (size_t i : solid) if (g.part[i] != a && g.part[i] != b) {
+                    const Vec q = g.center(i) - from.mid;
+                    const double t = dot(q, d);
+                    if (t > end - more && t < begin + more && shadow.count({(int)std::floor(dot(q, u) / g.h), (int)std::floor(dot(q, w) / g.h)})) take.push_back(i);
+                }
+                for (size_t i : take) { ring[g.part[i]] = d; g.part[i] = (int16_t)a; }
+                for (size_t i : solid) if (g.part[i] == b) g.part[i] = (int16_t)a;
+                for (int& t : into) if (t == b) t = a;
+                rod[a] = first ? d : d * -1; rod[b] = Vec{0, 0, 0};
+                std::printf("      one long thing of two: pieces %d and %d, %.1f mm thick and %.0f mm long, through what holds it for %.1f mm\n", a, b, thick, both + gap, std::max(0.0, gap));
+                ++done; again = true;
+            }
+        }
+        look();
+        return done;
+    }
     // The pieces of `set` that hang together with its first one.
     std::vector<int> bodyOf(const std::vector<int>& set) const {
         std::vector<int> seen(1, set[0]);
@@ -447,6 +565,10 @@ struct Planner {
             }
             std::vector<Vec> tries = ways;
             for (int a : set) if (free[a] && length(normal[a]) > 0.5) tries.push_back(normal[a]);
+            const auto through = [&](int a) { return (size_t)a < rod.size() && length(rod[a]) > 0.5; };
+            const auto around = [&](int a) { return (size_t)a < ring.size() && length(ring[a]) > 0.5; };
+            for (int a : set) if (free[a] && through(a)) tries.push_back(rod[a]);
+            for (int a : set) if (free[a] && around(a)) { tries.push_back(ring[a]); tries.push_back(ring[a] * -1); }
             std::vector<std::vector<double>> stuck(tries.size(), std::vector<double>(n, 0));
             const int threads = std::max(1, (int)std::thread::hardware_concurrency() / 2);
             parallel((int64_t)tries.size(), std::min(threads, 8), [&](int64_t from, int64_t to) {
@@ -462,9 +584,9 @@ struct Planner {
             });
             int best = -1; size_t way = 0; double least = 1e30, held = 1;
             for (int a : set) if (free[a]) for (size_t k = 0; k < tries.size(); ++k) {
-                const double b = stuck[k][a] / cells[a], along = dot(tries[k], normal[a]);
+                const double b = stuck[k][a] / cells[a], along = through(a) ? (dot(tries[k], rod[a]) > 0.9999 ? 1.0 : 0.0) : around(a) && std::fabs(dot(tries[k], ring[a])) > 0.9999 ? 1.0 : dot(tries[k], normal[a]);   // a rod comes out along itself only, and what is around one may come off along it
                 if (along < 0.3) continue;   // it would scrape along the joint, and no pin would hold
-                const double score = (b > mayGive ? 10 + 10 * b : b) + 0.3 * (1 - along) + 0.05 * cells[a] / cells[root];
+                const double score = (b > mayGive ? 10 + 10 * b : b) + 0.3 * (1 - along) + 0.05 * cells[a] / cells[root] - (through(a) ? 0.5 : 0);   // a rod first, before what holds it
                 if (score < least) { least = score; best = a; way = k; held = b; }
             }
             if (best < 0 || held > mayGive) {   // nothing slides out: the worst case is a piece to paint in place
